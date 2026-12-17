@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2 (2026-12-17)
+
+- **First release on nuget.org.** Releases are published through nuget.org trusted publishing; no API key is stored.
+  The code is unchanged from 1.1.1.
+
 ## 1.1.1 (2026-12-17)
 
 - **A quoted string field value is refused at load.** `field "folder" type="string" initial="'inbox'"` loaded, and its
