@@ -7,6 +7,13 @@
   `self is pA` / `self in (pA, pB)` when the names are instances rather than states. A name that is both still
   reads as the state. Before, `self is pA` was refused (`machine 'Poll' has no state 'pA'`), and the workaround was
   one machine per instance with every action duplicated. (standardbeagle/testwalk#6)
+- **Statewalk.Seams: pause points, supported.** A new package for driving race models through real code.
+  `Seams.At("point")` is compiled out of every build that does not define `STATEWALK_SEAMS`
+  (`-p:StatewalkSeams=true`), so a shipped build carries no seam, not even a disabled check. `SeamControl` parks
+  and releases in-process threads by scenario actor (an `AsyncLocal` tag) and says whether an actor parked, ended or
+  is blocked (neither within 400 ms), on signals rather than a poll. `SeamDirectory` does the same across processes,
+  through files and change events. `SeamsAbsence.Assert` is the test that proves a normal build carries none of it.
+  Extracted from the hand-built seams in tman and BeagleTerm.
 
 ## 1.1.2 (2026-12-17)
 

@@ -170,6 +170,16 @@ Python driver that drives a running web app over HTTP. statewalk never
 waits on a timer. Waiting for the product is the driver's job, done on events such as a Playwright wait
 for a state with a deadline.
 
+
+### Races: pause points
+
+A race model's actors are threads or processes, and each of its actions is one atomic step (a lock, a
+compare-and-swap, a rename, a timer). To drive its interleavings through the real code, put a pause point between
+the steps with [Statewalk.Seams](src/Statewalk.Seams/README.md): `Seams.At("lease.proven")` is compiled out of every
+normal build, and the driver's `SeamControl` (in process) or `SeamDirectory` (across processes) parks each actor at
+the point its next step begins. `SeamsAbsence.Assert` proves a shipped build carries none of it. The guide:
+[Finding races with pause points](https://dev.standardbeagle.com/testwalk/models/races/).
+
 ## Try it
 
 ```

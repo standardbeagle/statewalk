@@ -1,0 +1,16 @@
+<Project>
+  <!--
+    Statewalk.Seams in a consumer's build. With -p:StatewalkSeams=true (or a configuration that sets it) the build
+    defines STATEWALK_SEAMS, so each Seams.At("point") call is compiled in and the package's assembly ships with the
+    build. Without it, every Seams.At call is removed by the compiler ([Conditional("STATEWALK_SEAMS")]), the
+    product assembly references nothing of the package, and the package's assembly is not copied to the output.
+  -->
+  <PropertyGroup Condition="'$(StatewalkSeams)' == 'true'">
+    <DefineConstants>$(DefineConstants);STATEWALK_SEAMS</DefineConstants>
+  </PropertyGroup>
+  <Target Name="StatewalkSeamsStayOut" AfterTargets="ResolvePackageAssets" Condition="'$(StatewalkSeams)' != 'true'">
+    <ItemGroup>
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'Statewalk.Seams'" />
+    </ItemGroup>
+  </Target>
+</Project>

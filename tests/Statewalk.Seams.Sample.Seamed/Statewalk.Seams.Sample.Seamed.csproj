@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A product built the way a driver builds it: pause points kept. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);STATEWALK_SEAMS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Statewalk.Seams/Statewalk.Seams.csproj" />
+  </ItemGroup>
+</Project>

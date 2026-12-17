@@ -2,9 +2,13 @@
   <Folder Name="/src/">
     <Project Path="src/Statewalk/Statewalk.csproj" />
     <Project Path="src/Statewalk.DriverKit/Statewalk.DriverKit.csproj" />
+    <Project Path="src/Statewalk.Seams/Statewalk.Seams.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Statewalk.Tests/Statewalk.Tests.csproj" />
+    <Project Path="tests/Statewalk.Seams.Tests/Statewalk.Seams.Tests.csproj" />
+    <Project Path="tests/Statewalk.Seams.Sample.Seamed/Statewalk.Seams.Sample.Seamed.csproj" />
+    <Project Path="tests/Statewalk.Seams.Sample.Plain/Statewalk.Seams.Sample.Plain.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/order/Order.Driver/Order.Driver.csproj" />
