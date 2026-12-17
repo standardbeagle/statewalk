@@ -15,10 +15,8 @@ concurrency:
 
 jobs:
   test:
-    # A fork's pull request runs on a GitHub-hosted runner; everything else on the project's self-hosted
-    # runners. See "CI runners" in CONTRIBUTING.md: the runner's job-started hook is what keeps a fork off
-    # them, since a pull request can edit this file.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "build3"]') }}
+    # Public repository: GitHub-hosted runners are free and need nothing from the project's own machines.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
