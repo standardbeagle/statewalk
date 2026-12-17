@@ -54,7 +54,8 @@ public sealed class SeamDirectory : IDisposable
         {
             var parts = System.IO.Path.GetFileName(hit).Split('.');
             // actor . point (may hold dots) . pid . hit
-            if (parts.Length >= 4 && int.TryParse(parts[^2], out var pid))
+            // A hit with its go beside it was let go: the process is on its way and removes the hit first.
+            if (parts.Length >= 4 && int.TryParse(parts[^2], out var pid) && !System.IO.File.Exists(System.IO.Path.ChangeExtension(hit, ".go")))
                 return (string.Join('.', parts[1..^2]), pid);
         }
         return null;
@@ -113,7 +114,8 @@ public sealed class SeamDirectory : IDisposable
             watcher.EnableRaisingEvents = true;
             if (!System.IO.File.Exists(go)) arrived.Wait(Seams.MaxPause);
         }
-        foreach (var file in new[] { go, hit })
+        // The hit first: while it is there, its go beside it says it was let go (SeamDirectory.ParkedAt).
+        foreach (var file in new[] { hit, go })
         {
             try { System.IO.File.Delete(file); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
