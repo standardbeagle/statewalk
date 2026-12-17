@@ -139,7 +139,10 @@ instance, actor and role. A call the user makes on a returned function is a cust
 `save: ({ result }) => { result.save(); }`.
 
 After every action the kit drains promise callbacks, React's act queue and zero-delay timers (TanStack
-Query notifies through `setTimeout(0)`), so an observation sees the settled screen.
+Query notifies through `setTimeout(0)`, on fake timers or real ones), then keeps rendering until two rounds in a row
+change nothing: no render, no new request, no timer due. A step's consequences land in it: a read answered at mount
+renders, and the write its effect starts is request 1 by the time the mount is observed. Nothing in TanStack Query
+needs configuring for this (`test/settle.test.tsx`).
 
 ## What the kit controls
 
@@ -190,7 +193,9 @@ the line elsewhere.
 ## Routers
 
 A spec's `router` puts the hook inside one; `navigate`, `back` and `forward` drive it, and
-`kit.router.location()` is the current path for an observation.
+`kit.router.location()` is the current path for an observation. The spec's `wrapper` wraps the router, so a page the
+route table renders beside the hook (a dialog, a form the hook drives) has the same providers without wrapping it
+again; a provider that needs the router's own context goes in the route table, around the hook.
 
 - `virtualRouter(module, { initial })` takes `@standardbeagle/virtual-router` (or any module with its
   shape: a `PathProvider` and `useNavigation()`). It has no replace, so `navigate` with `replace` answers
