@@ -180,7 +180,7 @@ invariant over the same field says why, in the model.
 | `duplicateListeners` | (target, event) pairs holding two of the hook's listeners | a StrictMode remount that subscribed twice; a cleanup that removes a different function |
 | `stale` | 1 when the shown request (`observe`'s `shown`) is older than one that has resolved since | out-of-order responses: the latest request must win |
 | `cleanupFaults` | a cleanup that ran twice for one effect run | |
-| `churn` | effect runs caused by `rerender_same` | unstable dependencies: an object or function recreated every render |
+| `churn` | runs of effects with a dependency array caused by `rerender_same` (an effect with no array runs every render by design and is not counted) | unstable dependencies: an object or function recreated every render |
 | `renderErrors` | 1 when a render threw (the state is then `Crashed`) | |
 
 Raw counts ride beside them for models that want them: `liveTimers`, `liveListeners`, `liveObservers`,
