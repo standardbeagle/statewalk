@@ -132,3 +132,24 @@ describe('requests', () => {
     await s.handle({ op: 'bye' });
   });
 });
+
+describe('attribution', () => {
+  it("the kit's own listener on a hook's AbortSignal is never the hook's leak", async () => {
+    function useOnce() {
+      const [v, setV] = useState<unknown>(null);
+      useEffect(() => {
+        const c = new AbortController();
+        fetch('/x', { signal: c.signal }).then((r) => r.json()).then(setV, () => {});
+      }, []);
+      return v;
+    }
+    const s = new HookSession(defineHookDriver({ name: 'once', setup: (kit) => kit.installFetch(), hook: useOnce }));
+    await s.handle({ op: 'reset' });
+    await s.handle({ op: 'perform', action: 'mount', machine: 'Hook', instance: 'h1', args: {} });
+    await s.handle({ op: 'perform', action: 'resolve', machine: 'Request', instance: 'r1', args: {} });
+    await s.handle({ op: 'perform', action: 'unmount', machine: 'Hook', instance: 'h1', args: {} });
+    const obs = await s.handle({ op: 'observe', machine: 'Hook', instance: 'h1' });
+    expect((obs.fields as Record<string, number>).leaks).toBe(0);
+    await s.handle({ op: 'bye' });
+  });
+});
