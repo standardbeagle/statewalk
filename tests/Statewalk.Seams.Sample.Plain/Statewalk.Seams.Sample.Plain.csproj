@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The same product built normally: STATEWALK_SEAMS undefined, so every Seams.At call is compiled out. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Statewalk.Seams/Statewalk.Seams.csproj" />
+  </ItemGroup>
+</Project>

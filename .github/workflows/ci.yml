@@ -33,3 +33,4 @@ jobs:
         run: |
           dotnet pack src/Statewalk -c Release --no-build -o nupkg
           dotnet pack src/Statewalk.DriverKit -c Release --no-build -o nupkg
+          dotnet pack src/Statewalk.Seams -c Release --no-build -o nupkg

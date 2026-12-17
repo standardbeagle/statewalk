@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Statewalk.Seams</RootNamespace>
+    <Description>Pause points for driving statewalk race models through real code: Seams.At("point") compiles to nothing unless STATEWALK_SEAMS is defined, a controller parks and releases threads by scenario actor, and a check proves a normal build carries none of it.</Description>
+    <PackageTags>model-based-testing;concurrency;race;statewalk;testing</PackageTags>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/standardbeagle/statewalk</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/standardbeagle/statewalk</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReleaseNotes>https://github.com/standardbeagle/statewalk/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Authors>Standard Beagle</Authors>
+    <Copyright>Copyright 2026 Standard Beagle</Copyright>
+    <PackageId>Statewalk.Seams</PackageId>
+    <IsPackable>true</IsPackable>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Statewalk.Seams.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="../../assets/icon.png" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-MIT" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-APACHE" Pack="true" PackagePath="/" />
+    <None Include="build/Statewalk.Seams.targets" Pack="true" PackagePath="build/" />
+  </ItemGroup>
+</Project>
