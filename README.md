@@ -88,7 +88,10 @@ Here is what the model language covers:
   - `roles`;
   - `requires "<expression>"`, or `requires "<expression>" bound=#true` when it states the model's own
     limit rather than a product rule, so that it is never probed. `self` is the acting instance
-    (`self is Stopped`), except on a creating action;
+    (`self is Stopped`), except on a creating action. A guard can also name which instance acts, for two
+    instances of one machine that share an action (two threads, two requests): `self == pA`, `self != pA`,
+    or `self is pA` / `self in (pA, pB)` when the names are instances rather than states (a name that is
+    both reads as the state);
   - `effect instance=` or `effect machine=`, which change other instances (the machine form changes the
     machine's other instances);
   - `param "name" type= default=` with a typed domain: `int`/`minutes` take `min=`/`max=`, `string` takes

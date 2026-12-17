@@ -170,6 +170,10 @@ public static class ModelLoader
         foreach (var dup in states.GroupBy(s => s.Name).Where(g => g.Count() > 1)) problem(n, $"machine '{machineName}' declares state '{dup.Key}' twice");
         foreach (var dup in actions.GroupBy(s => s.Name).Where(g => g.Count() > 1)) problem(n, $"machine '{machineName}' declares action '{dup.Key}' twice");
         foreach (var dup in fields.GroupBy(s => s.Name).Where(g => g.Count() > 1)) problem(n, $"machine '{machineName}' declares field '{dup.Key}' twice");
+        // A guard may name the acting instance: self is pA, where pA is an instance of this machine and not one of its states.
+        var stateNames = states.Select(st => st.Name).ToHashSet();
+        var instanceNames = instances.Select(i => i.Name).ToHashSet();
+        actions = [.. actions.Select(a => a.Requires is null ? a : a with { Requires = SelfIs.Resolve(a.Requires, stateNames.Contains, instanceNames.Contains) })];
         return new MachineDef(machineName, states, instances, actions) { Fields = fields };
     }
 
@@ -553,7 +557,13 @@ public static class ModelLoader
                     problems.Add($"{where}: unknown instance '{name}'");
                     break;
                 case "state" when scope == "self" && selfMachine != null && !model.Machine(selfMachine).HasState(name):
-                    problems.Add($"{where}: machine '{selfMachine}' has no state '{name}'");
+                    problems.Add($"{where}: machine '{selfMachine}' has no state or instance '{name}'");
+                    break;
+                case "self-instance" when selfMachine == null:
+                    problems.Add($"{where}: 'self' names the acting instance, and only an action's guard has one");
+                    break;
+                case "self-instance" when model.Machine(selfMachine!).Instances.All(i => i.Name != name):
+                    problems.Add($"{where}: machine '{selfMachine}' has no instance '{name}'");
                     break;
                 case "state" when scope != null && scope != "self" && model.IndexOf(scope) >= 0 && !model.MachineOf(scope).HasState(name):
                     problems.Add($"{where}: '{scope}' has no state '{name}'");

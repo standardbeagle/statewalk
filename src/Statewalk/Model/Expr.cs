@@ -116,6 +116,31 @@ public sealed record InState(string Instance, IReadOnlyList<string> States) : Ex
         new[] { ("instance", Instance, (string?)null) }.Concat(States.Select(st => ("state", st, (string?)Instance)));
 }
 
+/// <summary>
+/// <c>self == pA</c>, <c>self != pA</c>, or <c>self is pA</c> / <c>self in (pA, pB)</c> when the names are instances of the
+/// acting machine rather than its states: whether the acting instance is one of <see cref="Instances"/>.
+/// </summary>
+public sealed record SelfIs(IReadOnlyList<string> Instances, bool Negated = false) : Expr
+{
+    public override object Eval(IEnv env) => env.Self is { } self ? Instances.Contains(self) != Negated : Unknown.Value;
+
+    public override IEnumerable<(string, string, string?)> Names() => Instances.Select(i => ("self-instance", i, (string?)null));
+
+    /// <summary>
+    /// <paramref name="e"/> with each <c>self is X</c> whose names are instances of the acting machine, not its states,
+    /// read as <see cref="SelfIs"/>. A name that is both reads as the state, as it always has.
+    /// </summary>
+    public static Expr Resolve(Expr e, Func<string, bool> isState, Func<string, bool> isInstance) => e switch
+    {
+        InState { Instance: "self" } s when s.States.Any(n => !isState(n) && isInstance(n)) =>
+            s.States.Where(isState).ToList() is { Count: > 0 } states
+                ? new Logic("or", new InState("self", states), new SelfIs([.. s.States.Where(n => !isState(n))]))
+                : new SelfIs([.. s.States]),
+        Logic l => l with { Left = Resolve(l.Left, isState, isInstance), Right = l.Right is null ? null : Resolve(l.Right, isState, isInstance) },
+        _ => e,
+    };
+}
+
 /// <summary><c>count(Machine, A, B)</c>: how many instances of the machine are in any of the states.</summary>
 public sealed record Count(string Machine, IReadOnlyList<string> States) : Expr
 {
@@ -382,6 +407,13 @@ public sealed class ExprParser
             }
             Expect(")");
             return new InState(instance, states);
+        }
+        // self == pA / self != pA: which instance acts.
+        if (Peek == "self" && PeekAt(1) is "==" or "!=" && PeekAt(2) is { } who && IsIdent(who))
+        {
+            _i++;
+            var negated = Next() == "!=";
+            return new SelfIs([Next()], negated);
         }
         var left = Term();
         var op = Peek == null ? throw new ExprException("the expression ends early") : Next();
