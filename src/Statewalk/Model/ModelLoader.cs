@@ -1,0 +1,584 @@
+using System.Globalization;
+using Statewalk.Kdl;
+
+namespace Statewalk.Model;
+
+public sealed class ModelException(IReadOnlyList<string> problems) : Exception(string.Join(Environment.NewLine, problems))
+{
+    public IReadOnlyList<string> Problems { get; } = problems;
+}
+
+/// <summary>
+/// Reads a model file. Every problem is collected and reported at once (file:line: what is wrong),
+/// so an author fixes a model in one pass.
+/// </summary>
+public static class ModelLoader
+{
+    public static Model Load(string path) => Parse(File.ReadAllText(path), path);
+
+    public static Model Parse(string text, string file = "<model>")
+    {
+        IReadOnlyList<KdlNode> nodes;
+        try
+        {
+            nodes = KdlParser.Parse(text, file);
+        }
+        catch (KdlException e)
+        {
+            throw new ModelException([e.Message]);
+        }
+        var problems = new List<string>();
+        void Problem(KdlNode n, string message) => problems.Add($"{file}:{n.Line}: {message}");
+
+        string? name = null;
+        string? fixture = null;
+        var machines = new List<MachineDef>();
+        var actors = new List<ActorDef>();
+        var invariantNodes = new List<(KdlNode Node, string? Machine)>();
+        foreach (var n in nodes)
+        {
+            switch (n.Name)
+            {
+                case "model":
+                    name = n.Arg(0);
+                    break;
+                case "fixture":
+                    fixture = n.Arg(0);
+                    break;
+                case "actor":
+                    var role = n.Prop("role");
+                    if (n.Arg(0) is not { } actorName || role == null) Problem(n, "an actor needs a name and role=\"...\"");
+                    else actors.Add(new ActorDef(actorName, role));
+                    break;
+                case "invariant":
+                    invariantNodes.Add((n, null));
+                    break;
+                case "machine":
+                    machines.Add(ReadMachine(n, Problem, invariantNodes));
+                    break;
+                default:
+                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, machine, actor or invariant)");
+                    break;
+            }
+        }
+        if (name == null) problems.Add($"{file}: the model needs a name: model \"...\"");
+        if (machines.Count == 0) problems.Add($"{file}: the model declares no machine");
+
+        Duplicates(machines.Select(m => m.Name), "machine", problems, file);
+        Duplicates(machines.SelectMany(m => m.Instances).Select(i => i.Name), "instance", problems, file);
+        Duplicates(actors.Select(a => a.Name), "actor", problems, file);
+
+        var invariants = new List<InvariantDef>();
+        foreach (var (n, machine) in invariantNodes)
+        {
+            var invName = n.Arg(0);
+            var text2 = n.Arg(1);
+            if (invName == null || text2 == null)
+            {
+                Problem(n, "an invariant needs a name and an expression: invariant \"name\" \"expression\"");
+                continue;
+            }
+            try
+            {
+                invariants.Add(new InvariantDef(invName, text2, ExprParser.Parse(text2), machine));
+            }
+            catch (ExprException e)
+            {
+                Problem(n, $"invariant '{invName}': {e.Message}");
+            }
+        }
+        Duplicates(invariants.Select(i => i.Name), "invariant", problems, file);
+
+        var model = new Model(name ?? "", fixture, machines, actors, invariants, file);
+        if (problems.Count == 0) Validate(model, problems);
+        if (problems.Count > 0) throw new ModelException(problems);
+        return model;
+    }
+
+    private static IReadOnlyList<string> List(string? text) =>
+        text == null ? [] : text.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static long? Long(KdlNode n, string key, Action<KdlNode, string> problem)
+    {
+        if (!n.Props.TryGetValue(key, out var v) || v == null) return null;
+        if (v is long l) return l;
+        if (v is string s && long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var p)) return p;
+        problem(n, $"{key}= must be a whole number, not '{v}'");
+        return null;
+    }
+
+    private static MachineDef ReadMachine(KdlNode n, Action<KdlNode, string> problem, List<(KdlNode, string?)> invariantNodes)
+    {
+        var machineName = n.Arg(0) ?? "";
+        if (machineName.Length == 0) problem(n, "a machine needs a name");
+        var states = new List<StateDef>();
+        var instanceNodes = new List<KdlNode>();
+        var actions = new List<ActionDef>();
+        var fields = new List<FieldDef>();
+        string? initial = null;
+        foreach (var c in n.Children)
+        {
+            switch (c.Name)
+            {
+                case "state":
+                    var sn = c.Arg(0);
+                    if (sn == null)
+                    {
+                        problem(c, "a state needs a name");
+                        break;
+                    }
+                    if (c.Flag("initial"))
+                    {
+                        if (initial != null) problem(c, $"machine '{machineName}' marks more than one state initial");
+                        initial = sn;
+                    }
+                    states.Add(new StateDef(sn, c.Flag("terminal"), c.Flag("unborn"), c.Prop("observe-as") ?? sn, c.Prop("description"), c.Prop("observe")));
+                    break;
+                case "instance":
+                    instanceNodes.Add(c);
+                    break;
+                case "action":
+                    actions.Add(ReadAction(c, machineName, problem));
+                    break;
+                case "field":
+                    if (ReadField(c, machineName, problem) is { } f) fields.Add(f);
+                    break;
+                case "invariant":
+                    invariantNodes.Add((c, machineName));
+                    break;
+                default:
+                    problem(c, $"unknown node '{c.Name}' in machine '{machineName}' (expected state, field, instance, action or invariant)");
+                    break;
+            }
+        }
+        initial ??= states.FirstOrDefault()?.Name;
+        var instances = new List<InstanceDef>();
+        foreach (var c in instanceNodes)
+        {
+            var iname = c.Arg(0);
+            if (iname == null)
+            {
+                problem(c, "an instance needs a name");
+                continue;
+            }
+            var init = c.Prop("initial") ?? initial ?? "";
+            if (!states.Any(s => s.Name == init)) problem(c, $"instance '{iname}' starts in '{init}', which machine '{machineName}' does not declare");
+            instances.Add(new InstanceDef(iname, machineName, init));
+        }
+        if (states.Count == 0) problem(n, $"machine '{machineName}' declares no state");
+        if (instances.Count == 0) problem(n, $"machine '{machineName}' declares no instance");
+        foreach (var dup in states.GroupBy(s => s.Name).Where(g => g.Count() > 1)) problem(n, $"machine '{machineName}' declares state '{dup.Key}' twice");
+        foreach (var dup in actions.GroupBy(s => s.Name).Where(g => g.Count() > 1)) problem(n, $"machine '{machineName}' declares action '{dup.Key}' twice");
+        foreach (var dup in fields.GroupBy(s => s.Name).Where(g => g.Count() > 1)) problem(n, $"machine '{machineName}' declares field '{dup.Key}' twice");
+        return new MachineDef(machineName, states, instances, actions) { Fields = fields };
+    }
+
+    private static FieldDef? ReadField(KdlNode c, string machine, Action<KdlNode, string> problem)
+    {
+        var name = c.Arg(0);
+        if (name == null)
+        {
+            problem(c, "a field needs a name");
+            return null;
+        }
+        var type = c.Prop("type") ?? "string";
+        if (type is not ("int" or "minutes" or "string"))
+        {
+            problem(c, $"field '{name}' has type '{type}' (expected int, minutes or string)");
+            return null;
+        }
+        var isInt = type is "int" or "minutes";
+        object initial = isInt ? 0L : "";
+        if (c.Props.TryGetValue("initial", out var iv) && iv is string quoted && !isInt && Unquoted(quoted) is { } bare)
+        {
+            // Quotes mark a string inside an expression (set's value, a requires); a field's initial is the value itself,
+            // so quotes here would be compared as part of it and every observation would differ by them.
+            problem(c, $"field '{name}': initial={Kdl(quoted)} is quoted, so the quotes would be part of the value; write initial={Kdl(bare)}");
+        }
+        if (c.Props.TryGetValue("initial", out iv) && iv != null && !(iv is string q && !isInt && Unquoted(q) is not null))
+        {
+            var parsed = iv is long l ? (isInt ? l : l.ToString(CultureInfo.InvariantCulture)) : Values.Parse(type, iv.ToString());
+            if (parsed == null) problem(c, $"field '{name}': initial '{iv}' is not a {type}");
+            else initial = parsed;
+        }
+        var tolerance = Long(c, "tolerance", problem) ?? 0;
+        var bound = Long(c, "bound", problem);
+        if (!isInt && (tolerance != 0 || bound != null)) problem(c, $"field '{name}': tolerance= and bound= apply to int and minutes fields only");
+        if (tolerance < 0) problem(c, $"field '{name}': tolerance= cannot be negative");
+        return new FieldDef(name, machine, type, initial, tolerance, bound, c.Prop("observe"), c.Prop("description"));
+    }
+
+    /// <summary>The text inside a value wholly wrapped in one kind of quote (<c>'inbox'</c>, <c>"inbox"</c>); null otherwise.</summary>
+    private static string? Unquoted(string value) =>
+        value.Length >= 2 && value[0] is '\'' or '"' && value[^1] == value[0] ? value[1..^1] : null;
+
+    private static string Kdl(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    private static DataOp? ReadDataOp(KdlNode c, string action, Action<KdlNode, string> problem)
+    {
+        var target = c.Arg(0);
+        if (target == null)
+        {
+            problem(c, $"action '{action}': {c.Name} needs a field: {c.Name} \"field\" or {c.Name} \"instance.field\"");
+            return null;
+        }
+        var dot = target.IndexOf('.');
+        var (inst, field) = dot < 0 ? ((string?)null, target) : (target[..dot], target[(dot + 1)..]);
+        if (inst == "self") inst = null;
+        Expr? value = null;
+        string? valueText = null;
+        if (c.Name != "keep")
+        {
+            var raw = c.Args.Count > 1 ? c.Args[1] : null;
+            if (raw == null)
+            {
+                problem(c, $"action '{action}': {c.Name} {target} needs a value");
+                return null;
+            }
+            valueText = raw is string s ? s : Convert.ToString(raw, CultureInfo.InvariantCulture);
+            try
+            {
+                value = raw is long l ? new IntLit(l) : ExprParser.ParseValue(valueText!);
+            }
+            catch (ExprException e)
+            {
+                problem(c, $"action '{action}': {c.Name} {target}: {e.Message}");
+                return null;
+            }
+        }
+        else if (c.Args.Count > 1) problem(c, $"action '{action}': keep takes no value");
+        var cap = Long(c, "cap", problem);
+        if (cap != null && c.Name != "add") problem(c, $"action '{action}': cap= applies to add only");
+        return new DataOp(c.Name, inst, field, value, valueText, cap, c.Line);
+    }
+
+    private static ActionDef ReadAction(KdlNode n, string machine, Action<KdlNode, string> problem)
+    {
+        var name = n.Arg(0) ?? "";
+        if (name.Length == 0) problem(n, "an action needs a name");
+        var moves = new List<Move>();
+        var roles = new List<string>();
+        var effects = new List<Effect>();
+        var parameters = new List<ParamDef>();
+        var dataOps = new List<DataOp>();
+        var reports = new List<ReportDef>();
+        var refusals = new List<RefusalDef>();
+        var controls = new List<ControlDef>();
+        var noRoute = new List<string>();
+        Expr? requires = null;
+        string? requiresText = null;
+        var requiresIsBound = false;
+        ClockDef? clock = null;
+        foreach (var c in n.Children)
+        {
+            switch (c.Name)
+            {
+                case "move":
+                    var from = c.Prop("from");
+                    var to = c.Prop("to");
+                    var moveOps = new List<DataOp>();
+                    var moveEffects = new List<Effect>();
+                    foreach (var d in c.Children)
+                    {
+                        if (d.Name is "set" or "add" or "keep")
+                        {
+                            if (ReadDataOp(d, name, problem) is { } op) moveOps.Add(op);
+                        }
+                        else if (d.Name == "effect")
+                        {
+                            if (ReadEffect(d, name, problem) is { } me) moveEffects.Add(me);
+                        }
+                        else problem(d, $"action '{name}': a move holds only set, add, keep and effect, not '{d.Name}'");
+                    }
+                    var surface = c.Prop("surface") is { } sf ? List(sf) : null;
+                    if (surface is { Count: 0 }) problem(c, $"action '{name}': surface names the adapters that can perform the move (surface=\"api\")");
+                    if (from == null || to == null) problem(c, $"action '{name}': a move needs from=\"...\" and to=\"...\"");
+                    else moves.Add(new Move(from, to, moveOps) { Effects = moveEffects, Surface = surface });
+                    break;
+                case "clock":
+                    if (clock != null) problem(c, $"action '{name}': clock is declared twice");
+                    clock = new ClockDef(c.Prop("by"), c.Prop("to"));
+                    if (clock.By != null && clock.To != null) problem(c, $"action '{name}': a clock moves by=\"P7D\" or to=\"deadline\", not both");
+                    break;
+                case "roles":
+                    roles.AddRange(c.StringArgs());
+                    break;
+                case "no-route":
+                    noRoute.AddRange(c.StringArgs());
+                    break;
+                case "requires":
+                    requiresText = c.Arg(0);
+                    requiresIsBound = c.Flag("bound");
+                    if (requiresText == null)
+                    {
+                        problem(c, $"action '{name}': requires needs an expression");
+                        break;
+                    }
+                    try
+                    {
+                        requires = ExprParser.Parse(requiresText);
+                    }
+                    catch (ExprException e)
+                    {
+                        problem(c, $"action '{name}': {e.Message}");
+                    }
+                    break;
+                case "effect":
+                    if (ReadEffect(c, name, problem) is { } eff) effects.Add(eff);
+                    break;
+                case "param":
+                    var pn = c.Arg(0);
+                    if (pn == null)
+                    {
+                        problem(c, $"action '{name}': a param needs a name");
+                        break;
+                    }
+                    var type = c.Prop("type") ?? "string";
+                    if (type is not ("string" or "int" or "minutes" or "bool" or "choice")) problem(c, $"action '{name}': param '{pn}' has type '{type}' (expected string, int, minutes, bool or choice)");
+                    var choices = c.Children.Where(x => x.Name == "choice").Select(x => x.Arg(0) ?? "").ToList();
+                    parameters.Add(new ParamDef(pn, type, c.Prop("default"), choices, Long(c, "min", problem), Long(c, "max", problem),
+                        Long(c, "min-length", problem), Long(c, "max-length", problem), c.Prop("refusal"), c.Prop("description")));
+                    break;
+                case "report":
+                    var rn = c.Arg(0);
+                    if (rn == null)
+                    {
+                        problem(c, $"action '{name}': a report needs a name");
+                        break;
+                    }
+                    var rtype = c.Prop("type") ?? "int";
+                    if (rtype is not ("int" or "minutes" or "string")) problem(c, $"action '{name}': report '{rn}' has type '{rtype}' (expected int, minutes or string)");
+                    reports.Add(new ReportDef(rn, rtype, Long(c, "min", problem), Long(c, "max", problem), c.Prop("default"), c.Prop("description")));
+                    break;
+                case "set" or "add" or "keep":
+                    if (ReadDataOp(c, name, problem) is { } dop) dataOps.Add(dop);
+                    break;
+                case "refusal":
+                    var code = c.Arg(0);
+                    if (code == null)
+                    {
+                        problem(c, $"action '{name}': a refusal needs its code: refusal \"code\"");
+                        break;
+                    }
+                    var reason = c.Prop("reason");
+                    if (reason is not (null or "state" or "guard" or "role" or "param")) problem(c, $"action '{name}': refusal '{code}' has reason '{reason}' (expected state, guard, role or param)");
+                    refusals.Add(new RefusalDef(code, List(c.Prop("from")), reason, c.Prop("role"), c.Prop("text"), c.Prop("description")));
+                    break;
+                case "control":
+                    var names = c.StringArgs().ToList();
+                    if (names.Count == 0) problem(c, $"action '{name}': a control needs the accessible name of at least one control");
+                    else controls.Add(new ControlDef(names, c.Prop("adapter"), List(c.Prop("from")), c.Prop("description")));
+                    break;
+                default:
+                    problem(c, $"unknown node '{c.Name}' in action '{name}' (expected move, roles, requires, effect, param, report, set, add, keep, refusal, control, no-route or clock)");
+                    break;
+            }
+        }
+        if (moves.Count == 0) problem(n, $"action '{name}' has no move");
+        return new ActionDef(name, machine, moves, roles, requires, requiresText, effects, parameters, n.Flag("creates"), n.Flag("environment"), n.Prop("description"), requiresIsBound)
+        {
+            DataOps = dataOps,
+            Reports = reports,
+            RefusalCodes = refusals,
+            Controls = controls,
+            NoRoute = noRoute,
+            Clock = clock,
+        };
+    }
+
+    private static Effect? ReadEffect(KdlNode c, string action, Action<KdlNode, string> problem)
+    {
+        var ef = c.Prop("from");
+        var et = c.Prop("to");
+        var inst = c.Prop("instance");
+        var mach = c.Prop("machine");
+        if (c.Children.Count > 0) problem(c, $"action '{action}': an effect holds no data ops; write set/add on the action naming instance.field");
+        if (ef == null || et == null || (inst == null) == (mach == null))
+        {
+            problem(c, $"action '{action}': an effect needs from, to, and exactly one of instance=\"...\" or machine=\"...\"");
+            return null;
+        }
+        return new Effect(inst, mach, ef, et);
+    }
+
+    private static void Duplicates(IEnumerable<string> names, string kind, List<string> problems, string file)
+    {
+        foreach (var g in names.GroupBy(x => x).Where(g => g.Count() > 1)) problems.Add($"{file}: {kind} '{g.Key}' is declared {g.Count()} times");
+    }
+
+    private static void Validate(Model model, List<string> problems)
+    {
+        var file = model.SourceFile;
+        var roles = model.Actors.Select(a => a.Role).ToHashSet();
+        foreach (var m in model.Machines)
+        {
+            foreach (var a in m.Actions)
+            {
+                var where = $"{file}: action '{m.Name}.{a.Name}'";
+                foreach (var mv in a.Moves)
+                {
+                    if (!m.HasState(mv.From)) problems.Add($"{where}: move from '{mv.From}', which the machine does not declare");
+                    if (!m.HasState(mv.To)) problems.Add($"{where}: move to '{mv.To}', which the machine does not declare");
+                }
+                foreach (var dup in a.Moves.GroupBy(x => x.From).Where(g => g.Count() > 1))
+                    problems.Add($"{where}: two moves leave '{dup.Key}', so the action is not deterministic");
+                foreach (var r in a.Roles.Where(r => !roles.Contains(r)))
+                    problems.Add($"{where}: role '{r}' is held by no actor");
+                if (a.Roles.Count == 0 && model.Actors.Count == 0)
+                    problems.Add($"{where}: the model declares no actor to perform it");
+                if (a.Creates && !a.Moves.Any(mv => m.HasState(mv.From) && m.State(mv.From).Unborn))
+                    problems.Add($"{where}: creates=#true but no move leaves an unborn state");
+                foreach (var e in a.AllEffects)
+                {
+                    MachineDef? target = null;
+                    if (e.Instance != null)
+                    {
+                        var idx = model.IndexOf(e.Instance);
+                        if (idx < 0) problems.Add($"{where}: effect on unknown instance '{e.Instance}'");
+                        else target = model.MachineOf(e.Instance);
+                    }
+                    else
+                    {
+                        target = model.Machines.FirstOrDefault(x => x.Name == e.Machine);
+                        if (target == null) problems.Add($"{where}: effect on unknown machine '{e.Machine}'");
+                    }
+                    if (target != null)
+                    {
+                        if (!target.HasState(e.From)) problems.Add($"{where}: effect from '{e.From}', which machine '{target.Name}' does not declare");
+                        if (!target.HasState(e.To)) problems.Add($"{where}: effect to '{e.To}', which machine '{target.Name}' does not declare");
+                    }
+                }
+                foreach (var p in a.Params) ValidateParam(p, where, problems);
+                foreach (var dup in a.Params.GroupBy(p => p.Name).Where(g => g.Count() > 1)) problems.Add($"{where}: param '{dup.Key}' is declared twice");
+                foreach (var r in a.Reports.Where(r => r.Min != null && r.Max != null && r.Min > r.Max)) problems.Add($"{where}: report '{r.Name}' has min above max");
+                if (a.Requires != null)
+                {
+                    CheckNames(model, a.Requires, where, problems, m.Name, null);
+                    if (a.Requires.Names().Any(x => x.Kind is "field" or "param" or "reported" or "self"))
+                        problems.Add($"{where}: requires reads data; guards are over states only (state the data rule as an invariant)");
+                    if (a.Creates && a.Requires.Names().Any(x => x.Kind == "instance" && x.Name == "self"))
+                        problems.Add($"{where}: requires names self, but a creating action's instance does not exist yet");
+                }
+                if (a.Clock != null && !a.Environment)
+                    problems.Add($"{where}: clock is time passing, so the action must be environment=#true");
+                foreach (var mv in a.Moves.Where(mv => mv.Surface != null && a.Environment))
+                    problems.Add($"{where}: move from '{mv.From}' declares a surface, but an environment action has no adapter surface");
+                ValidateDataOps(model, m, a, where, problems);
+                foreach (var rf in a.RefusalCodes)
+                {
+                    foreach (var s in rf.From.Where(s => !m.HasState(s))) problems.Add($"{where}: refusal '{rf.Code}' from '{s}', which the machine does not declare");
+                    if (rf.Role != null && !roles.Contains(rf.Role)) problems.Add($"{where}: refusal '{rf.Code}' names role '{rf.Role}', which no actor holds");
+                }
+                foreach (var c in a.Controls)
+                foreach (var s in c.From.Where(s => !m.HasState(s)))
+                    problems.Add($"{where}: control '{string.Join(" → ", c.Names)}' from '{s}', which the machine does not declare");
+                foreach (var r in a.NoRoute)
+                {
+                    if (!roles.Contains(r)) problems.Add($"{where}: no-route names role '{r}', which no actor holds");
+                    else if (a.Roles.Count > 0 && a.Roles.Contains(r)) problems.Add($"{where}: no-route names role '{r}', which the action allows; no-route is for roles the model forbids");
+                }
+            }
+        }
+        foreach (var inv in model.Invariants)
+        {
+            var where = $"{file}: invariant '{inv.Name}'";
+            CheckNames(model, inv.Expr, where, problems, inv.Machine, null);
+            if (inv.Expr.Names().Any(x => x.Kind is "param" or "reported" or "self"))
+                problems.Add($"{where}: an invariant reads states and fields only, not param., reported. or $instance");
+            if (inv.Machine == null && inv.Expr.Names().Any(x => x.Kind == "field" && x.Scope is null or "self"))
+                problems.Add($"{where}: a top-level invariant names each field's instance (entryA.minutes); declare it inside a machine to mean every instance");
+            if (inv.Machine == null && inv.Expr.Names().Any(x => x.Kind == "instance" && x.Name == "self"))
+                problems.Add($"{where}: 'self' means an instance only inside a machine's invariant");
+            if (Values.TypeOf(inv.Expr, model, inv.Machine, null) is { } t && t != "bool")
+                problems.Add($"{where}: the expression is a {t}, not a rule");
+        }
+    }
+
+    private static void ValidateParam(ParamDef p, string where, List<string> problems)
+    {
+        if (p.Type == "choice" && p.Choices.Count == 0) problems.Add($"{where}: param '{p.Name}' is a choice with no choice listed");
+        if (p.Default == null) problems.Add($"{where}: param '{p.Name}' needs default=\"...\" so generated scenarios can perform it");
+        else if (!Params.InDomain(p, p.Default)) problems.Add($"{where}: param '{p.Name}' has default '{p.Default}' outside its own domain");
+        if (!p.IsInt && (p.Min != null || p.Max != null)) problems.Add($"{where}: param '{p.Name}': min= and max= apply to int and minutes params");
+        if (p.Type != "string" && (p.MinLength != null || p.MaxLength != null)) problems.Add($"{where}: param '{p.Name}': min-length= and max-length= apply to string params");
+        if (p.Min != null && p.Max != null && p.Min > p.Max) problems.Add($"{where}: param '{p.Name}' has min above max");
+        if (p.Refusal != null && p.Type is "string" && p.MinLength == null && p.MaxLength == null || p.Refusal != null && p.IsInt && p.Min == null && p.Max == null)
+            problems.Add($"{where}: param '{p.Name}' names refusal '{p.Refusal}' but no bound a value could fall outside");
+    }
+
+    private static void ValidateDataOps(Model model, MachineDef m, ActionDef a, string where, List<string> problems)
+    {
+        foreach (var mv in a.Moves)
+        {
+            var ops = a.DataOps.Concat(mv.DataOps).ToList();
+            foreach (var g in ops.GroupBy(o => o.Target).Where(g => g.Any(o => o.Kind == "keep") && g.Any(o => o.Kind != "keep")))
+                problems.Add($"{where}: '{g.Key}' is both kept and changed on the move from '{mv.From}'");
+        }
+        foreach (var op in a.AllDataOps)
+        {
+            var at = $"{where} line {op.Line}: {op.Kind} {op.Target}";
+            FieldDef? field;
+            if (op.Instance == null) field = m.Field(op.Field);
+            else if (model.IndexOf(op.Instance) < 0)
+            {
+                problems.Add($"{at}: unknown instance '{op.Instance}'");
+                continue;
+            }
+            else field = model.MachineOf(op.Instance).Field(op.Field);
+            if (field == null)
+            {
+                problems.Add($"{at}: no field '{op.Field}' on {(op.Instance == null ? $"machine '{m.Name}'" : $"'{op.Instance}'")}");
+                continue;
+            }
+            if (op.Value == null) continue;
+            CheckNames(model, op.Value, at, problems, m.Name, a);
+            var vt = Values.TypeOf(op.Value, model, m.Name, a);
+            var ft = field.IsInt ? "int" : "string";
+            if (op.Kind == "add" && !field.IsInt) problems.Add($"{at}: add needs an int or minutes field, and '{op.Field}' is a string");
+            else if (vt != null && vt != ft) problems.Add($"{at}: the value '{op.ValueText}' is a {vt}, and the field is a {ft}");
+            if (op.Kind == "add" && op.Cap == null && field.Bound == null)
+                problems.Add($"{at}: the field grows without bound; declare bound= on the field or cap= on the add, so model checking ends");
+        }
+    }
+
+    private static void CheckNames(Model model, Expr expr, string where, List<string> problems, string? selfMachine, ActionDef? action)
+    {
+        foreach (var (kind, name, scope) in expr.Names())
+        {
+            switch (kind)
+            {
+                case "instance" when name == "self":
+                    break;
+                case "instance" when model.IndexOf(name) < 0:
+                    problems.Add($"{where}: unknown instance '{name}'");
+                    break;
+                case "state" when scope == "self" && selfMachine != null && !model.Machine(selfMachine).HasState(name):
+                    problems.Add($"{where}: machine '{selfMachine}' has no state '{name}'");
+                    break;
+                case "state" when scope != null && scope != "self" && model.IndexOf(scope) >= 0 && !model.MachineOf(scope).HasState(name):
+                    problems.Add($"{where}: '{scope}' has no state '{name}'");
+                    break;
+                case "machine" when model.Machines.All(m => m.Name != name):
+                    problems.Add($"{where}: unknown machine '{name}'");
+                    break;
+                case "machine-state" when scope != null && model.Machines.FirstOrDefault(m => m.Name == scope) is { } mm && !mm.HasState(name):
+                    problems.Add($"{where}: machine '{scope}' has no state '{name}'");
+                    break;
+                case "field" when scope is null or "self":
+                    if (selfMachine != null && model.Machine(selfMachine).Field(name) == null)
+                        problems.Add($"{where}: machine '{selfMachine}' has no field '{name}'");
+                    break;
+                case "field":
+                    if (model.IndexOf(scope!) < 0) problems.Add($"{where}: unknown instance '{scope}'");
+                    else if (model.MachineOf(scope!).Field(name) == null) problems.Add($"{where}: '{scope}' has no field '{name}'");
+                    break;
+                case "param" when action != null && action.Params.All(p => p.Name != name):
+                    problems.Add($"{where}: action '{action.Name}' has no param '{name}'");
+                    break;
+                case "reported" when action != null && action.Reports.All(r => r.Name != name):
+                    problems.Add($"{where}: action '{action.Name}' declares no report '{name}'");
+                    break;
+            }
+        }
+    }
+}

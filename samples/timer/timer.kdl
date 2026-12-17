@@ -1,0 +1,57 @@
+// A sample with data: a timer whose entries carry minutes and notes (the statewalk unit tests use the
+// same model). Stop adds the elapsed minutes once, capped at 24:00; edit and track take a duration whose
+// domain is 0..1440, refused invalid_duration outside it. bound=100 keeps model checking small: a world
+// past it is checked but not explored.
+//   statewalk check samples/timer/timer.kdl
+//   statewalk tlc samples/timer/timer.kdl
+//   statewalk contract samples/timer/timer.kdl
+model "timer"
+actor "olive" role="owner"
+actor "vic" role="viewer"
+
+machine "Entry" {
+    state "Absent" unborn=#true observe="no row in the Day view"
+    state "Running" observe="the row shows the Running badge"
+    state "Stopped" initial=#true observe="the row shows its duration"
+    field "minutes" type="minutes" tolerance=1 bound=100 observe="the row's duration, H:MM"
+    field "notes" type="string" observe="the row's notes"
+    instance "e1" initial="Absent"
+    instance "e2" initial="Absent"
+
+    action "start" creates=#true {
+        move from="Absent" to="Running"
+        roles "owner"
+        no-route "viewer"
+        set "notes" "$instance"
+        effect machine="Entry" from="Running" to="Stopped"
+        control "Timer" "Start timer" adapter="ui"
+    }
+    action "track" creates=#true {
+        move from="Absent" to="Stopped"
+        roles "owner"
+        param "duration" type="minutes" min=0 max=1440 default=30 refusal="invalid_duration"
+        set "minutes" "param.duration"
+        set "notes" "$instance"
+    }
+    action "stop" {
+        move from="Running" to="Stopped" {
+            add "minutes" "param.elapsed" cap=1440
+        }
+        move from="Stopped" to="Stopped"
+        roles "owner"
+        param "elapsed" type="minutes" min=0 max=2880 default=25
+        keep "notes"
+    }
+    action "edit" {
+        move from="Stopped" to="Stopped"
+        roles "owner"
+        param "duration" type="minutes" min=0 max=1440 default=45 refusal="invalid_duration"
+        set "minutes" "param.duration"
+        refusal "entry_running" from="Running" reason="state" text="Stop the timer first, then edit"
+        control "Edit" "Save"
+    }
+
+    invariant "day-cap" "minutes <= 1440"
+}
+
+invariant "one-timer" "count(Entry, Running) <= 1"

@@ -1,0 +1,164 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+using Statewalk.Export;
+
+namespace Statewalk.Tlc;
+
+public sealed record TlcTraceState(int Number, string Action, IReadOnlyDictionary<string, string> Values);
+
+public sealed record TlcFinding(string Kind, string Rule, IReadOnlyList<TlcTraceState> Trace);
+
+public sealed record TlcResult(int ExitCode, bool Completed, long? StatesGenerated, long? DistinctStates, IReadOnlyList<TlcFinding> Findings, string Output);
+
+/// <summary>
+/// Runs TLC on an exported model inside a container (eclipse-temurin plus tla2tools.jar), never on a
+/// host Java. The container is removed when TLC ends (<c>--rm</c>) and labelled with the tman run that
+/// started it, so a run that dies cannot leave it behind.
+/// </summary>
+public static class TlcRunner
+{
+    public const string DefaultImage = "eclipse-temurin:21-jre";
+    public const string TlaToolsVersion = "1.8.0";
+    public static string TlaToolsUrl => $"https://github.com/tlaplus/tlaplus/releases/download/v{TlaToolsVersion}/tla2tools.jar";
+
+    public static async Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null)
+    {
+        cacheDir ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "statewalk");
+        Directory.CreateDirectory(cacheDir);
+        var jar = Path.Combine(cacheDir, $"tla2tools-{TlaToolsVersion}.jar");
+        if (File.Exists(jar)) return jar;
+        log?.WriteLine($"statewalk: fetching {TlaToolsUrl}");
+        using var http = new HttpClient();
+        var bytes = await http.GetByteArrayAsync(TlaToolsUrl);
+        var tmp = jar + ".part";
+        await File.WriteAllBytesAsync(tmp, bytes);
+        File.Move(tmp, jar, overwrite: true);
+        return jar;
+    }
+
+    public static async Task<TlcResult> RunAsync(Model.Model model, string outDir, string image = DefaultImage, TextWriter? log = null, CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(outDir);
+        var module = TlaExport.ModuleName(model);
+        await File.WriteAllTextAsync(Path.Combine(outDir, module + ".tla"), TlaExport.Module(model), ct);
+        await File.WriteAllTextAsync(Path.Combine(outDir, module + ".cfg"), TlaExport.Config(model), ct);
+        var jar = await EnsureJarAsync(log: log);
+        var runId = Environment.GetEnvironmentVariable("TMAN_RUN_ID") ?? "";
+        var psi = new ProcessStartInfo("docker")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var a in new[]
+                 {
+                     "run", "--rm", "--label", $"tman.run={runId}", "--network", "none",
+                     "-v", $"{Path.GetFullPath(outDir)}:/spec", "-v", $"{jar}:/opt/tla2tools.jar:ro", "-w", "/spec",
+                     image, "java", "-XX:+UseParallelGC", "-cp", "/opt/tla2tools.jar", "tlc2.TLC",
+                     "-workers", "1", "-cleanup", "-config", module + ".cfg", module + ".tla",
+                 })
+            psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi) ?? throw new InvalidOperationException("docker did not start");
+        var stdout = p.StandardOutput.ReadToEndAsync(ct);
+        var stderr = p.StandardError.ReadToEndAsync(ct);
+        await p.WaitForExitAsync(ct);
+        var output = await stdout + await stderr;
+        await File.WriteAllTextAsync(Path.Combine(outDir, "tlc.out"), output, ct);
+        return Parse(output, p.ExitCode);
+    }
+
+    private static readonly Regex StatesLine = new(@"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found", RegexOptions.Compiled);
+    private static readonly Regex StateHeader = new(@"^State (\d+): (.*)$", RegexOptions.Compiled);
+    private static readonly Regex Assign = new(@"^(?:/\\ )?(\w+) = (.*)$", RegexOptions.Compiled);
+
+    public static TlcResult Parse(string output, int exitCode)
+    {
+        var lines = output.Replace("\r", "").Split('\n');
+        var findings = new List<TlcFinding>();
+        long? generated = null, distinct = null;
+        string? kind = null, rule = null;
+        var trace = new List<TlcTraceState>();
+        TlcTraceState? current = null;
+        Dictionary<string, string>? values = null;
+
+        void Flush()
+        {
+            if (current != null) trace.Add(current with { Values = values! });
+            current = null;
+        }
+
+        void Close()
+        {
+            Flush();
+            if (kind != null) findings.Add(new TlcFinding(kind, rule!, trace.ToList()));
+            kind = null;
+            trace.Clear();
+        }
+
+        foreach (var raw in lines)
+        {
+            var line = raw.TrimEnd();
+            var inv = Regex.Match(line, @"^Error: Invariant (\S+) is violated");
+            if (inv.Success)
+            {
+                Close();
+                kind = "invariant";
+                rule = inv.Groups[1].Value;
+                continue;
+            }
+            if (line.StartsWith("Error: Deadlock reached", StringComparison.Ordinal))
+            {
+                Close();
+                kind = "deadlock";
+                rule = "NoDeadlock";
+                continue;
+            }
+            var sm = StatesLine.Match(line);
+            if (sm.Success)
+            {
+                Close();
+                generated = long.Parse(sm.Groups[1].Value.Replace(",", ""));
+                distinct = long.Parse(sm.Groups[2].Value.Replace(",", ""));
+                continue;
+            }
+            if (kind == null) continue;
+            var h = StateHeader.Match(line);
+            if (h.Success)
+            {
+                Flush();
+                values = new Dictionary<string, string>();
+                var action = h.Groups[2].Value;
+                var am = Regex.Match(action, @"^<(\w+)");
+                current = new TlcTraceState(int.Parse(h.Groups[1].Value), am.Success ? am.Groups[1].Value : action, values);
+                continue;
+            }
+            var a = Assign.Match(line);
+            if (a.Success && values != null) values[a.Groups[1].Value] = a.Groups[2].Value.Trim('"');
+        }
+        Close();
+        var completed = output.Contains("Model checking completed", StringComparison.Ordinal) || findings.Count > 0 && generated != null;
+        return new TlcResult(exitCode, completed, generated, distinct, findings, output);
+    }
+
+    public static string Report(TlcResult r)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(r.Findings.Count == 0 && r.Completed
+            ? $"TLC: no error found; {r.StatesGenerated} states generated, {r.DistinctStates} distinct."
+            : $"TLC: exit {r.ExitCode}; {r.StatesGenerated?.ToString() ?? "?"} states generated, {r.DistinctStates?.ToString() ?? "?"} distinct.");
+        foreach (var f in r.Findings)
+        {
+            sb.AppendLine($"  {f.Kind} {f.Rule}: shortest trace of {f.Trace.Count} states");
+            foreach (var s in f.Trace)
+                sb.AppendLine($"    {s.Number}. {s.Action}: {string.Join(", ", s.Values.Select(kv => $"{kv.Key}={kv.Value}"))}");
+        }
+        if (!r.Completed && r.Findings.Count == 0)
+        {
+            var tail = r.Output.Replace("\r", "").Split('\n').Where(l => l.Length > 0).TakeLast(15);
+            sb.AppendLine("  TLC did not complete; its last lines:");
+            foreach (var l in tail) sb.AppendLine("    " + l);
+        }
+        return sb.ToString();
+    }
+}

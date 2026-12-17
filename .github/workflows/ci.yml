@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # A fork's pull request runs on a GitHub-hosted runner; everything else on the project's self-hosted
+    # runners. See "CI runners" in CONTRIBUTING.md: the runner's job-started hook is what keeps a fork off
+    # them, since a pull request can edit this file.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "build3"]') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: build
+        run: dotnet build Statewalk.slnx -c Release
+      - name: test
+        run: dotnet test Statewalk.slnx -c Release --no-build
+      - name: pack
+        run: |
+          dotnet pack src/Statewalk -c Release --no-build -o nupkg
+          dotnet pack src/Statewalk.DriverKit -c Release --no-build -o nupkg

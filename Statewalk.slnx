@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Statewalk/Statewalk.csproj" />
+    <Project Path="src/Statewalk.DriverKit/Statewalk.DriverKit.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Statewalk.Tests/Statewalk.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/order/Order.Driver/Order.Driver.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,421 @@
+using System.Globalization;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Statewalk.Contract;
+using Statewalk.Driver;
+using Statewalk.Engine;
+using Statewalk.Export;
+using Statewalk.Gen;
+using Statewalk.Model;
+using Statewalk.Runner;
+using Statewalk.Scenarios;
+using Statewalk.Tlc;
+
+namespace Statewalk;
+
+/// <summary>
+/// The command line. Exit codes are stable: 0 pass, 1 failures (a violation, a failed scenario, a TLC
+/// finding), 2 a model, scenario or usage error, 3 a driver fault or a tool that could not run (docker,
+/// TLC). With <c>--json</c> every command prints exactly one JSON object on stdout (its <c>schema</c>
+/// names the shape, docs/cli.md documents it) and its progress goes to stderr.
+/// </summary>
+public static class Program
+{
+    public const int ExitPass = 0, ExitFailures = 1, ExitInput = 2, ExitFault = 3;
+
+    private const string Usage = """
+        statewalk — deterministic, model-based state navigation tests
+
+          statewalk check <model.kdl> [--out DIR] [--json]
+              Validate the model, explore its states (invariants, deadlocks, unreachable moves) and, when it
+              declares data, its data within bounds; write <name>.tla, <name>.cfg and <name>.mmd to DIR
+              (default: out/<model name>).
+          statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--json]
+              Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
+              tman.run=$TMAN_RUN_ID). Reports invariant violations and deadlocks with the shortest trace.
+          statewalk gen <model.kdl> --out DIR [--json]
+              Write transitions.feature, pairs.feature, refusals.feature and, when an action has
+              parameters, params.feature.
+          statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME]
+                        [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--no-confirm] [--json]
+              Run scenarios against the driver.
+          statewalk contract <model.kdl> [--json]
+              Print, per machine, the observable states, the data, each action's refusal codes and
+              parameters, the accessible controls and the roles with no route.
+          statewalk --version
+
+        Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault or tool could not run.
+        Reference: docs/cli.md.
+        """;
+
+    public static string Version =>
+        typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+        ?? typeof(Program).Assembly.GetName().Version?.ToString() ?? "0";
+
+    private static bool _json;
+    private static TextWriter Out => _json ? Console.Error : Console.Out;
+
+    public static async Task<int> Main(string[] args)
+    {
+        _json = args.Contains("--json");
+        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        {
+            Console.WriteLine(Usage);
+            return args.Length == 0 ? ExitInput : ExitPass;
+        }
+        if (args[0] is "--version" or "version")
+        {
+            Console.WriteLine(_json ? new JsonObject { ["schema"] = "statewalk.version/1", ["version"] = Version, ["protocol"] = Protocol.Version }.ToJsonString() : $"statewalk {Version} (driver protocol {Protocol.Version})");
+            return ExitPass;
+        }
+        try
+        {
+            return args[0] switch
+            {
+                "check" => Check(args[1..]),
+                "tlc" => await TlcAsync(args[1..]),
+                "gen" => Gen(args[1..]),
+                "run" => await RunAsync(args[1..]),
+                "contract" => ContractCmd(args[1..]),
+                _ => throw new UsageException($"unknown command '{args[0]}'\n{Usage}"),
+            };
+        }
+        catch (ModelException e)
+        {
+            return Error(ExitInput, "model", "the model has problems:", e.Problems);
+        }
+        catch (ScenarioException e)
+        {
+            return Error(ExitInput, "scenarios", "the scenarios have problems:", e.Problems);
+        }
+        catch (UsageException e)
+        {
+            return Error(ExitInput, "usage", e.Message, []);
+        }
+        catch (FaultException e)
+        {
+            return Error(ExitFault, "fault", e.Message, []);
+        }
+    }
+
+    private sealed class UsageException(string message) : Exception(message);
+
+    private sealed class FaultException(string message) : Exception(message);
+
+    private static int Error(int code, string kind, string message, IReadOnlyList<string> problems)
+    {
+        Console.Error.WriteLine("statewalk: " + message);
+        foreach (var p in problems) Console.Error.WriteLine("  " + p);
+        if (_json)
+            Emit(new JsonObject
+            {
+                ["schema"] = "statewalk.error/1",
+                ["exitCode"] = code,
+                ["kind"] = kind,
+                ["message"] = message,
+                ["problems"] = Strings(problems),
+            });
+        return code;
+    }
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    private static void Emit(JsonObject o) => Console.WriteLine(o.ToJsonString(Indented));
+
+    private static JsonArray Strings(IEnumerable<string> xs) => new(xs.Select(x => (JsonNode?)x).ToArray());
+
+    private sealed class Args
+    {
+        public readonly List<string> Positional = [];
+        public readonly Dictionary<string, string?> Options = new(StringComparer.Ordinal);
+
+        public static Args Parse(string[] args, string[] known, params string[] flags)
+        {
+            var a = new Args();
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (!args[i].StartsWith("--", StringComparison.Ordinal))
+                {
+                    a.Positional.Add(args[i]);
+                    continue;
+                }
+                if (args[i] == "--json" || flags.Contains(args[i])) a.Options[args[i]] = null;
+                else if (!known.Contains(args[i])) throw new UsageException($"unknown option {args[i]}");
+                else if (i + 1 < args.Length) a.Options[args[i]] = args[++i];
+                else throw new UsageException($"{args[i]} needs a value");
+            }
+            return a;
+        }
+
+        public string? this[string key] => Options.TryGetValue(key, out var v) ? v : null;
+        public bool Has(string key) => Options.ContainsKey(key);
+    }
+
+    private static string DefaultOut(Model.Model model) => Path.Combine("out", TlaExport.ModuleName(model));
+
+    private static Model.Model LoadModel(string path)
+    {
+        if (!File.Exists(path)) throw new UsageException($"no model file '{path}'");
+        return ModelLoader.Load(path);
+    }
+
+    private static int Check(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--out"]);
+        if (a.Positional.Count != 1) throw new UsageException("check takes one model file");
+        var model = LoadModel(a.Positional[0]);
+        var space = StateSpace.Explore(model);
+        var data = model.HasData ? DataSpace.Explore(model) : null;
+        var outDir = a["--out"] ?? DefaultOut(model);
+        Directory.CreateDirectory(outDir);
+        var name = TlaExport.ModuleName(model);
+        var files = new[] { ".tla", ".cfg", ".mmd" }.Select(x => Path.Combine(outDir, name + x)).ToList();
+        File.WriteAllText(files[0], TlaExport.Module(model));
+        File.WriteAllText(files[1], TlaExport.Config(model));
+        File.WriteAllText(files[2], MermaidExport.Render(model));
+        var (t, p, r) = Coverage.Targets(space);
+        var pt = Coverage.ParamTargets(model);
+        var warnings = space.UnreachableMoves().Select(u => $"no reachable state enables {u}").ToList();
+        // A rule that reads data is judged by data exploration, not by the control-only space.
+        var violations = space.Violations.Select(v => (v.Kind, v.Rule, Instance: (string?)null, State: v.State.Describe(model), Path: v.Path.Select(s => s.ToString()).ToList())).ToList();
+        if (data != null)
+            violations.AddRange(data.Violations.Where(v => violations.All(x => x.Rule != v.Rule))
+                .Select(v => ("invariant", v.Rule, v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
+        var truncated = space.Truncated || data?.Truncated == true;
+        var o = Out;
+        o.WriteLine($"model {model.Name}: {model.Machines.Count} machines, {model.Instances.Count} instances, {model.Actions.Count()} actions, {model.Invariants.Count} invariants, {model.DataSlots.Count} data fields");
+        o.WriteLine($"explored {space.States.Count} reachable states, {space.Edges.Count} steps{(space.Truncated ? " (truncated at the state limit)" : "")}");
+        if (data != null)
+            o.WriteLine($"explored {data.States.Count} reachable states with data, {data.Steps} steps, {data.OutOfBound} past a field's bound{(data.Truncated ? " (truncated at the state limit)" : "")}");
+        o.WriteLine($"coverage targets: {t.Count} transitions, {p.Count} transition pairs, {r.Count} refusal probes{(pt.Count > 0 ? $", {pt.Count} parameter values" : "")}");
+        foreach (var w in warnings) o.WriteLine($"warning: {w}");
+        foreach (var v in violations)
+        {
+            o.WriteLine($"VIOLATION {v.Kind} {v.Rule}{(v.Instance == null ? "" : $" for {v.Instance}")} in {v.State}");
+            o.WriteLine($"  shortest path: init{string.Concat(v.Path.Select(s => " → " + s))}");
+        }
+        o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd");
+        var exit = violations.Count == 0 && !truncated ? ExitPass : ExitFailures;
+        if (_json)
+            Emit(new JsonObject
+            {
+                ["schema"] = "statewalk.check/1",
+                ["ok"] = exit == ExitPass,
+                ["exitCode"] = exit,
+                ["model"] = model.Name,
+                ["counts"] = new JsonObject
+                {
+                    ["machines"] = model.Machines.Count,
+                    ["instances"] = model.Instances.Count,
+                    ["actions"] = model.Actions.Count(),
+                    ["invariants"] = model.Invariants.Count,
+                    ["dataFields"] = model.DataSlots.Count,
+                },
+                ["states"] = space.States.Count,
+                ["steps"] = space.Edges.Count,
+                ["truncated"] = truncated,
+                ["data"] = data == null ? null : new JsonObject
+                {
+                    ["states"] = data.States.Count,
+                    ["steps"] = data.Steps,
+                    ["outOfBound"] = data.OutOfBound,
+                    ["truncated"] = data.Truncated,
+                },
+                ["targets"] = new JsonObject { ["transitions"] = t.Count, ["pairs"] = p.Count, ["refusals"] = r.Count, ["params"] = pt.Count },
+                ["warnings"] = Strings(warnings),
+                ["violations"] = new JsonArray(violations.Select(v => (JsonNode?)new JsonObject
+                {
+                    ["kind"] = v.Kind,
+                    ["rule"] = v.Rule,
+                    ["instance"] = v.Instance,
+                    ["state"] = v.State,
+                    ["path"] = Strings(v.Path),
+                }).ToArray()),
+                ["files"] = Strings(files),
+            });
+        return exit;
+    }
+
+    private static async Task<int> TlcAsync(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--out", "--image"]);
+        if (a.Positional.Count != 1) throw new UsageException("tlc takes one model file");
+        var model = LoadModel(a.Positional[0]);
+        var outDir = a["--out"] ?? DefaultOut(model);
+        TlcResult result;
+        try
+        {
+            result = await TlcRunner.RunAsync(model, outDir, a["--image"] ?? TlcRunner.DefaultImage, Console.Error);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or HttpRequestException or InvalidOperationException or IOException)
+        {
+            throw new FaultException($"TLC could not run: {e.Message}");
+        }
+        Out.Write(TlcRunner.Report(result));
+        var output = Path.Combine(outDir, "tlc.out");
+        Out.WriteLine($"TLC output: {output}");
+        var exit = result.Findings.Count > 0 ? ExitFailures : result.Completed ? ExitPass : ExitFault;
+        if (_json)
+            Emit(new JsonObject
+            {
+                ["schema"] = "statewalk.tlc/1",
+                ["ok"] = exit == ExitPass,
+                ["exitCode"] = exit,
+                ["model"] = model.Name,
+                ["completed"] = result.Completed,
+                ["tlcExitCode"] = result.ExitCode,
+                ["statesGenerated"] = result.StatesGenerated,
+                ["distinctStates"] = result.DistinctStates,
+                ["findings"] = new JsonArray(result.Findings.Select(f => (JsonNode?)new JsonObject
+                {
+                    ["kind"] = f.Kind,
+                    ["rule"] = f.Rule,
+                    ["trace"] = new JsonArray(f.Trace.Select(s => (JsonNode?)new JsonObject
+                    {
+                        ["number"] = s.Number,
+                        ["action"] = s.Action,
+                        ["values"] = new JsonObject(s.Values.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))),
+                    }).ToArray()),
+                }).ToArray()),
+                ["output"] = output,
+            });
+        return exit;
+    }
+
+    private static int Gen(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--out"]);
+        if (a.Positional.Count != 1 || a["--out"] == null) throw new UsageException("gen takes one model file and --out DIR");
+        var model = LoadModel(a.Positional[0]);
+        Directory.CreateDirectory(a["--out"]!);
+        var written = new JsonArray();
+        foreach (var g in Generator.Generate(model))
+        {
+            var path = Path.Combine(a["--out"]!, g.FileName);
+            File.WriteAllText(path, g.Text);
+            Out.WriteLine($"wrote {path}: {g.Scenarios} scenarios");
+            written.Add(new JsonObject { ["path"] = path, ["scenarios"] = g.Scenarios });
+        }
+        if (_json) Emit(new JsonObject { ["schema"] = "statewalk.gen/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["files"] = written });
+        return ExitPass;
+    }
+
+    private static int ContractCmd(string[] argv)
+    {
+        var a = Args.Parse(argv, []);
+        if (a.Positional.Count != 1) throw new UsageException("contract takes one model file");
+        var model = LoadModel(a.Positional[0]);
+        if (_json) Emit(ContractView.Json(model));
+        else Console.Write(ContractView.Text(model));
+        return ExitPass;
+    }
+
+    private static async Task<int> RunAsync(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline"], "--refusals", "--no-confirm");
+        if (a.Positional.Count < 2 || a["--driver"] == null) throw new UsageException("run takes a model, one or more scenario files or directories, and --driver \"<command>\"");
+        var model = LoadModel(a.Positional[0]);
+        var files = new List<string>();
+        foreach (var p in a.Positional.Skip(1))
+        {
+            if (Directory.Exists(p)) files.AddRange(Directory.GetFiles(p, "*.feature").Order(StringComparer.Ordinal));
+            else if (File.Exists(p)) files.Add(p);
+            else throw new UsageException($"no scenario file or directory '{p}'");
+        }
+        var scenarioFiles = files.Select(ScenarioParser.Load).ToList();
+        // Every scenario is checked against the model before the driver starts: an invalid one is an input error (2).
+        var problems = scenarioFiles.SelectMany(f => f.Scenarios).SelectMany(s => ScenarioParser.Validate(model, s)).ToList();
+        if (problems.Count > 0) throw new ScenarioException(problems);
+        if (!double.TryParse(a["--deadline"] ?? "120", NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds <= 0)
+            throw new UsageException("--deadline takes a number of seconds");
+        var options = new RunOptions { Refusals = a.Has("--refusals"), ConfirmRepro = !a.Has("--no-confirm") };
+        var coverage = new Coverage();
+        var results = new List<ScenarioResult>();
+        string? driverName = null;
+        var o = Out;
+        await using (var driver = ProcessDriver.Start(a["--driver"]!, TimeSpan.FromSeconds(seconds), Console.Error))
+        {
+            var hello = await driver.SendAsync(new Request { Op = "hello", Protocol = Protocol.Version, Model = model.Name, Adapter = a["--adapter"] });
+            if (!hello.Is("ok")) throw new FaultException($"the driver refused hello: {hello.Message ?? hello.Result}");
+            driverName = hello.Driver;
+            o.WriteLine($"driver {hello.Driver ?? "?"} (adapters {string.Join(", ", hello.Adapters ?? [])}; capabilities {string.Join(", ", hello.Capabilities ?? [])}), adapter {a["--adapter"] ?? "default"}");
+            options = options with { Adapter = a["--adapter"], Clock = hello.Capabilities?.Contains("clock") == true };
+            coverage.Adapter = a["--adapter"];
+            var runner = new ScenarioRunner(model, driver, options, coverage, o);
+            foreach (var f in scenarioFiles)
+            foreach (var s in f.Scenarios)
+            {
+                o.WriteLine($"scenario: {s.Name}");
+                var r = await runner.RunAsync(s);
+                results.Add(r);
+                o.WriteLine(Reports.Text(r));
+            }
+        }
+        var space = StateSpace.Explore(model);
+        o.WriteLine();
+        var notCheckedRefusals = results.SelectMany(r => r.NotChecked ?? []).Select(n => n.Split(':')[0]).Distinct().Count();
+        int Count(Outcome x) => results.Count(r => r.Outcome == x);
+        o.WriteLine($"{results.Count} scenarios: {Count(Outcome.Passed)} passed, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked" +
+                    (notCheckedRefusals > 0 ? $"; {notCheckedRefusals} distinct expected refusals not checked" : ""));
+        o.WriteLine(coverage.Summary(space));
+        if (a["--junit"] is { } junit)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(junit))!);
+            Reports.JUnit(model.Name, results).Save(junit);
+        }
+        if (a["--coverage"] is { } cov) File.WriteAllText(cov, coverage.Json(space));
+        var exit = Count(Outcome.Failed) > 0 ? ExitFailures : Count(Outcome.Error) > 0 ? ExitFault : ExitPass;
+        if (_json)
+            Emit(new JsonObject
+            {
+                ["schema"] = "statewalk.run/1",
+                ["ok"] = exit == ExitPass,
+                ["exitCode"] = exit,
+                ["model"] = model.Name,
+                ["driver"] = driverName,
+                ["adapter"] = a["--adapter"],
+                ["summary"] = new JsonObject
+                {
+                    ["scenarios"] = results.Count,
+                    ["passed"] = Count(Outcome.Passed),
+                    ["failed"] = Count(Outcome.Failed),
+                    ["errors"] = Count(Outcome.Error),
+                    ["notChecked"] = Count(Outcome.NotChecked),
+                },
+                ["scenarios"] = new JsonArray(results.Select(r => (JsonNode?)ScenarioJson(r)).ToArray()),
+                ["coverage"] = coverage.ToJson(space),
+            });
+        return exit;
+    }
+
+    private static JsonObject ScenarioJson(ScenarioResult r) => new()
+    {
+        ["name"] = r.Name,
+        ["file"] = r.File,
+        ["outcome"] = r.JsonOutcome,
+        ["seconds"] = Math.Round(r.Duration.TotalSeconds, 3),
+        ["notChecked"] = Strings(r.NotChecked ?? []),
+        ["failure"] = r.Failure is not { } f ? null : new JsonObject
+        {
+            ["kind"] = f.Kind,
+            ["message"] = f.Message,
+            ["at"] = f.AtStep,
+            ["mismatches"] = new JsonArray(f.Mismatches.Select(m => (JsonNode?)new JsonObject { ["instance"] = m.Instance, ["expected"] = m.Expected, ["observed"] = m.Observed }).ToArray()),
+            ["path"] = Strings(f.Path),
+            ["shortestPath"] = Strings(f.ShortestPath),
+            ["reproduced"] = f.Reproduced,
+            ["action"] = f.Action is not { } x ? null : new JsonObject
+            {
+                ["machine"] = x.Machine,
+                ["action"] = x.Action,
+                ["instance"] = x.Instance,
+                ["actor"] = x.Actor,
+                ["role"] = x.Role,
+                ["from"] = x.From,
+                ["forbidden"] = x.Forbidden,
+            },
+            ["artifacts"] = new JsonArray(f.Artifacts.Select(x => (JsonNode?)new JsonObject { ["kind"] = x.Kind, ["path"] = x.Path, ["note"] = x.Note }).ToArray()),
+        },
+    };
+}

@@ -1,0 +1,201 @@
+# statewalk
+
+Deterministic, model-based state navigation tests. You write a small model of a product's lifecycles in
+KDL. statewalk checks the model, exports it to TLA+ and Mermaid, and model-checks it with TLC. It also
+generates scenarios that cover every transition, every pair of transitions and every forbidden attempt,
+and runs them against the real product through a driver. After every step it compares what the product
+shows with what the model says, and on a mismatch it reports the shortest path that reproduces it.
+
+```
+statewalk check    <model.kdl> [--out DIR]        validate, explore states and data, write .tla .cfg .mmd
+statewalk tlc      <model.kdl> [--out DIR]        TLC in a container (--rm, labelled tman.run)
+statewalk gen      <model.kdl> --out DIR          transitions, pairs, refusals and params .feature files
+statewalk run      <model.kdl> <features|DIR>... --driver "<command>" [--adapter NAME]
+                   [--refusals] [--junit FILE] [--coverage FILE] [--deadline S] [--no-confirm]
+statewalk contract <model.kdl>                    the public contract: observations, codes, controls
+statewalk --version
+```
+
+Every command takes `--json` and then prints one JSON object on stdout. Exit codes are the same for every
+command: **0** pass, **1** failures (a violation, a failed scenario, a TLC finding), **2** a model,
+scenario or usage error, **3** a driver fault or a tool that could not run. `docs/cli.md` is the full
+reference, including every JSON shape.
+
+## Install
+
+statewalk is a .NET global tool (it needs the .NET 10 runtime or later; `tlc` also needs docker):
+
+```
+dotnet tool install -g Statewalk
+statewalk --version
+```
+
+A .NET driver references the driver kit: `dotnet add package Statewalk.DriverKit`. A driver in any other
+language needs nothing from statewalk but the JSON-lines protocol below.
+
+To build it from source instead: `dotnet pack src/Statewalk -c Release -o ./nupkg` and
+`dotnet tool install -g Statewalk --add-source ./nupkg`.
+
+## A model
+
+```kdl
+model "order"
+fixture "empty-store"                   // the driver's reset puts the product here
+actor "cara" role="customer"
+actor "max" role="manager"
+
+machine "Order" {
+    state "None" unborn=#true           // not created yet: the product has no identity for it
+    state "Draft" initial=#true
+    state "Submitted"
+    state "Approved" terminal=#true
+    instance "o1" initial="None"
+
+    action "draft" creates=#true { move from="None" to="Draft"; roles "customer"; }
+    action "submit" { move from="Draft" to="Submitted"; roles "customer"; }
+    action "approve" { move from="Submitted" to="Approved"; roles "manager"; }
+}
+invariant "bounded" "count(Order, Approved) <= 2"
+```
+
+Here is what the model language covers:
+
+- **States** can carry these properties:
+  - `initial`;
+  - `terminal`;
+  - `unborn`, for an instance the product has not created yet;
+  - `observe-as`, for two model states the product shows the same way;
+  - `observe="..."`, the contract's sentence for how a person or client sees the state;
+  - `description`.
+- **Fields** (`field "minutes" type="minutes" initial=0 tolerance=1 bound=1500 observe="..."`) are typed
+  values every instance of the machine carries: `int`, `minutes` (an int the product may show as `H:MM`)
+  or `string`. `tolerance` is how far an observed int may be from the model's and still agree (values that
+  depend on real time); `bound` limits model checking: a world past it is checked, never explored further.
+  A string field's `initial` is the value as written (`initial="inbox"`); quotes inside it (`initial="'inbox'"`) are
+  refused, since they would be compared as part of the value. Quotes mark a string only inside an expression.
+- **Data ops** change fields, on the action (whichever move is taken) or inside a `move { }` block (only
+  when that move is taken): `set "field" "<value>"`, `add "field" "<value>" [cap=N]` and `keep "field"`.
+  A target is `field` (the acting instance) or `inst.field`. A value is an int, `'text'`, `param.NAME`,
+  `reported.NAME`, `field`, `inst.field`, `$instance` (the acting instance's name) or a sum with `+`
+  (string `+` concatenates). Every value reads the world before the step; a field nothing sets is kept.
+  An `add` with no `cap` needs a `bound` on its field, so model checking ends.
+- **Actions** can carry these:
+  - one or more `move from= to=` lines. A move may hold its own data ops and `effect`s, which apply only
+    when it is the move taken, and `surface="api"`, naming the adapters that can perform it: on any other
+    adapter it is never sent (a move that changes nothing is passed over, any other is not checked) and
+    coverage counts it as satisfied (`no_surface`). Mark a no-op self-loop the ui offers no control for
+    (resume while Running) this way;
+  - `roles`;
+  - `requires "<expression>"`, or `requires "<expression>" bound=#true` when it states the model's own
+    limit rather than a product rule, so that it is never probed. `self` is the acting instance
+    (`self is Stopped`), except on a creating action;
+  - `effect instance=` or `effect machine=`, which change other instances (the machine form changes the
+    machine's other instances);
+  - `param "name" type= default=` with a typed domain: `int`/`minutes` take `min=`/`max=`, `string` takes
+    `min-length=`/`max-length=`, `choice` lists `choice "a"` children, `bool` is true or false.
+    `refusal="code"` is the code the product answers a value outside the domain with. Generation tries
+    each parameter's boundaries and one value of each class (`params.feature`);
+  - `report "name" type= min= max= default=`: a value the driver reports in its `done` reply's `fields`
+    (for example the minutes a timer really ran), read as `reported.name`;
+  - `refusal "code" from="S1,S2" reason="state|guard|role|param" role="r" text="..."`: the code the spec
+    names for a refusal and when. A probe the model expects refused is then expected to carry it;
+  - `control "Name" "Then name" adapter="ui" from="S"`: the accessible names of the controls a person
+    uses for the action, in order;
+  - `no-route "role"...`: roles that have no route to even attempt the action (no control, no page). Their
+    refusal probes are listed not checked and never sent;
+  - `creates=#true`, for an action that brings an unborn instance into being;
+  - `environment=#true`, for something that happens to the product, such as time passing, rather than
+    something a person asks for. It is never probed for refusal;
+  - `clock by="P7D"` or `clock to="deadline"` (or a bare `clock`) on an environment action that is time
+    passing: the runner sends it as `advance`, and the driver moves the system's clock.
+- **Invariants** go at the top level, or inside a `machine` block, where they hold for each instance that
+  exists and bare field names (and `self`) mean that instance: `invariant "day-cap" "minutes <= 1440"`.
+  A guard (`requires`) reads states only.
+- **Expressions** can use these forms:
+  - `inst is State` and `inst in (A, B)`;
+  - `count(Machine, State...)`;
+  - the comparisons `== != < <= > >=`;
+  - `and`, `or`, `not` and `=>`;
+  - field reads, literals, `+` and the value forms above. An expression that reads a value nobody knows
+    (a field the driver did not report) neither holds nor breaks.
+
+`samples/timer/timer.kdl` uses all of it. `statewalk contract <model>` prints the parts a product builder
+or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
+controls, and the roles with no route.
+
+## Scenarios
+
+```
+Feature: orders
+Scenario: a customer cannot approve
+  Navigate o1 to Submitted          # shortest path by the actions the model allows (as <actor> to restrict)
+  Do approve on o1 as cara
+  Expect refused                    # or: Expect refused <code>
+  Expect o1 is Submitted
+```
+
+There is also `Given o1 is Draft`, which asserts a state. The runner validates every scenario against the
+model before running it.
+
+## A driver
+
+A driver is any program that speaks JSON lines on stdin and stdout. It handles these operations:
+
+- `hello`, which reports its adapters and its `capabilities` (`clock` when it can move the system's clock);
+- `reset {fixture}`, which answers `unsupported` when the build cannot set up the fixture: the scenario is
+  then NOT CHECKED (`fixture-unsupported`), with the reset named;
+- `perform {machine, action, instance, actor, role, args, expect}`;
+- `advance {…, clockBy, clockTo}`, for an environment action with a `clock`: move the system's clock and
+  answer `done` once the product has acted on it, or `unsupported` when the build has no test clock. Sent
+  only to a driver whose hello lists `clock`; otherwise the step is NOT CHECKED;
+- `observe {machine, instance}`, which answers with a `state` and the instance's data as `fields`. A field
+  left out is not checked; every one returned is compared after every step.
+
+A perform answers in one of four ways:
+
+- `done`;
+- `refused`, with a `code`, and `uncoded: true` when the adapter cannot see the product's code (a page
+  that shows only a sentence, a disabled button). The refusal is still checked; its code is not;
+- `unsupported`, when the driver has no way to attempt the action through its adapter. For an attempt
+  the model forbids, the refusal is listed not checked and the scenario goes on. For a step the model
+  allows, the scenario ends NOT CHECKED: never passed, never an error, never a failed exit code.
+- `fault`, when the driver broke. This is never a product verdict.
+
+A .NET driver references `Statewalk.DriverKit` and implements `IDriverHandler`. See `samples/order` for a
+toy one. [testwalk's members sample](https://github.com/standardbeagle/testwalk/tree/main/samples/members) is a
+Python driver that drives a running web app over HTTP. statewalk never
+waits on a timer. Waiting for the product is the driver's job, done on events such as a Playwright wait
+for a state with a deadline.
+
+## Try it
+
+```
+dotnet test Statewalk.slnx
+dotnet run --project src/Statewalk -- check samples/order/order.kdl
+dotnet run --project src/Statewalk -- gen samples/order/order.kdl --out out/order-features
+dotnet build samples/order/Order.Driver
+dotnet run --project src/Statewalk -- run samples/order/order.kdl out/order-features \
+    --driver "dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll" --refusals
+ORDER_BUG=cancel-submitted ...   # the same run against the driver's injected defect fails, with its path
+```
+
+DESIGN.md explains why it works the way it does.
+
+## Use it with testwalk
+
+[testwalk](https://github.com/standardbeagle/testwalk)'s `models` tier runs `statewalk check`, `tlc` and `run`
+beside a project's other test tiers, and reports each failing scenario the moment it fails, with the command that
+reproduces it.
+
+## Licence
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by
+you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or
+conditions.

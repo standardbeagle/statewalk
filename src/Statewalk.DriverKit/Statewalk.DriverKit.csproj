@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Statewalk.Driver</RootNamespace>
+    <Description>The statewalk driver protocol and a host loop for writing statewalk drivers in .NET.</Description>
+    <PackageTags>model-based-testing;state-machine;statewalk;testing</PackageTags>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/standardbeagle/statewalk</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/standardbeagle/statewalk</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReleaseNotes>https://github.com/standardbeagle/statewalk/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Authors>Standard Beagle</Authors>
+    <Copyright>Copyright 2026 Standard Beagle</Copyright>
+    <PackageId>Statewalk.DriverKit</PackageId>
+    <IsPackable>true</IsPackable>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../assets/icon.png" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-MIT" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE-APACHE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

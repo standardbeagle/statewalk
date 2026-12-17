@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>statewalk</title>
+  <rect width="128" height="128" rx="24" fill="#0f1117"/>
+  <g stroke="#3a3f52" stroke-width="5" stroke-linecap="round" fill="none">
+    <path d="M30 34 L64 64"/>
+    <path d="M30 94 L64 64"/>
+    <path d="M64 64 L98 94"/>
+  </g>
+  <path d="M30 34 L64 64 L98 34" stroke="#4d96ff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <circle cx="30" cy="34" r="11" fill="#6bcb77"/>
+  <circle cx="30" cy="94" r="11" fill="#6bcb77"/>
+  <circle cx="64" cy="64" r="11" fill="#6bcb77"/>
+  <circle cx="98" cy="94" r="11" fill="#6bcb77"/>
+  <circle cx="98" cy="34" r="13" fill="#6bcb77"/>
+</svg>

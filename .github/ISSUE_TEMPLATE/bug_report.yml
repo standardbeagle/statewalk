@@ -1,0 +1,29 @@
+name: Bug report
+description: statewalk did something wrong or unexpected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what you expected, and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: The model
+      description: The smallest model (.kdl) and scenario that show it.
+      render: kdl
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The `--json` output, or the error.
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: statewalk --version
+    validations:
+      required: true

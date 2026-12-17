@@ -1,0 +1,465 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using Statewalk.Driver;
+using Statewalk.Engine;
+using Statewalk.Model;
+using Statewalk.Scenarios;
+
+namespace Statewalk.Runner;
+
+public sealed record RunOptions
+{
+    /// <summary>After every step, try every action the model forbids and expect each refused with no change.</summary>
+    public bool Refusals { get; init; }
+
+    /// <summary>On a failure, replay the model's shortest path to it to confirm it reproduces.</summary>
+    public bool ConfirmRepro { get; init; } = true;
+
+    /// <summary>The adapter the driver runs (<c>--adapter</c>): a move whose declared surface leaves it out is never sent.</summary>
+    public string? Adapter { get; init; }
+
+    /// <summary>The driver's hello lists the <c>clock</c> capability, so environment steps with a clock are sent as <c>advance</c>.</summary>
+    public bool Clock { get; init; }
+}
+
+/// <summary>
+/// Runs scenarios against a driver. Deterministic: the model decides every path, the driver's waits are
+/// its own (event-driven), and the runner never sleeps. After every step it observes every instance,
+/// compares each state and each data field the driver returns with the model, and checks the invariants
+/// over what it observed. An int field that agrees within its tolerance re-anchors the model's value to the
+/// observed one, so real-time noise never accumulates across steps.
+/// </summary>
+public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions options, Coverage coverage, TextWriter? log = null)
+{
+    private readonly HashSet<string> _probed = [];
+
+    private sealed class Ctx
+    {
+        public World World = null!;
+        public DataValues Data = null!;
+        public readonly List<string> Performed = [];
+        public readonly List<string> NotChecked = [];
+        public readonly List<Step> Path = [];
+        public readonly List<IReadOnlyDictionary<string, string>> PathArgs = [];
+        public LocalTransition? LastTransition;
+        public readonly List<Artifact> Artifacts = [];
+        public bool Replaying;
+    }
+
+    /// <summary>Stops a scenario: a failure (the product disagreed), an error (nothing could be concluded) or not checked (the driver cannot do a step).</summary>
+    private sealed class Stop(Outcome outcome, string kind, string message, World before, Step? failing, bool failingIsProbe, IReadOnlyList<Mismatch>? mismatches = null)
+        : Exception(message)
+    {
+        public Outcome Outcome { get; } = outcome;
+        public string Kind { get; } = kind;
+        public World Before { get; } = before;
+        public Step? Failing { get; } = failing;
+        public bool FailingIsProbe { get; } = failingIsProbe;
+        public IReadOnlyList<Mismatch> Mismatches { get; } = mismatches ?? [];
+    }
+
+    public async Task<ScenarioResult> RunAsync(Scenario s, CancellationToken ct = default)
+    {
+        var clock = Stopwatch.StartNew();
+        var problems = ScenarioParser.Validate(model, s);
+        if (problems.Count > 0)
+            return new ScenarioResult(s.Name, s.File, Outcome.Error,
+                new Failure("invalid-scenario", string.Join("; ", problems), null, [], [], [], null, []), [], clock.Elapsed);
+        var ctx = new Ctx();
+        string? at = null;
+        try
+        {
+            at = ResetLabel;
+            await ResetAsync(ctx, ct);
+            at = null;
+            for (var k = 0; k < s.Steps.Count; k++)
+            {
+                var step = s.Steps[k];
+                at = $"{Path.GetFileName(s.File)}:{step.Line}: {step.Text}";
+                switch (step)
+                {
+                    case GivenStep g:
+                        await NavigateAsync(ctx, g.Instance, g.State, g.Actor, ct);
+                        break;
+                    case NavigateStep n:
+                        await NavigateAsync(ctx, n.Instance, n.State, n.Actor, ct);
+                        break;
+                    case DoStep d:
+                        var action = model.MachineOf(d.Instance).Actions.First(a => a.Name == d.Action);
+                        var st = new Step(action, d.Instance, d.Actor);
+                        if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep r)
+                        {
+                            var reason = Refusals.ReasonFor(model, ctx.World, st, d.Args) ?? "scenario";
+                            await ProbeAsync(ctx, new Probe(st, reason, ctx.World[model.IndexOf(d.Instance)], model.Actor(d.Actor)!.Role), d.Args, r.Code, ct, fromScenario: true);
+                            k++;
+                        }
+                        else await PerformAsync(ctx, st, d.Args, ct);
+                        break;
+                    case ExpectStateStep:
+                        // Validation proved the model agrees; the observation after the last step checked the product.
+                        break;
+                }
+            }
+            return new ScenarioResult(s.Name, s.File, Outcome.Passed, null, ctx.Performed, clock.Elapsed, ctx.NotChecked);
+        }
+        catch (Stop stop)
+        {
+            var failure = await DescribeAsync(ctx, stop, at, ct);
+            return new ScenarioResult(s.Name, s.File, stop.Outcome, failure, ctx.Performed, clock.Elapsed, ctx.NotChecked);
+        }
+    }
+
+    private async Task ResetAsync(Ctx ctx, CancellationToken ct)
+    {
+        ctx.World = model.Initial;
+        ctx.Data = model.InitialData;
+        ctx.LastTransition = null;
+        var reply = await driver.SendAsync(new Request { Op = "reset", Fixture = model.Fixture, Model = model.Name }, ct);
+        Collect(ctx, reply);
+        ctx.Performed.Add($"{ResetLabel} → {reply.Result}");
+        // A build that cannot set up the fixture (a feature it lacks) tells nothing about the product: the
+        // scenario is not checked, with the reset named. Only a fault is an error.
+        if (reply.Is("unsupported"))
+            throw new Stop(Outcome.NotChecked, "fixture-unsupported", $"fixture unsupported: {ResetLabel}: {reply.Message}", ctx.World, null, false);
+        if (!reply.Is("ok")) throw new Stop(Outcome.Error, "driver-fault", $"reset: {reply.Message ?? reply.Result}", ctx.World, null, false);
+        await CheckAsync(ctx, ctx.World, null, ct);
+    }
+
+    private string ResetLabel => model.Fixture == null ? "reset" : $"reset (fixture {model.Fixture})";
+
+    private async Task NavigateAsync(Ctx ctx, string instance, string state, string? actor, CancellationToken ct)
+    {
+        var path = Planner.To(model, ctx.World, instance, state, actor)
+                   ?? throw new Stop(Outcome.Error, "invalid-scenario", $"the model has no path to {instance} {state}", ctx.World, null, false);
+        foreach (var step in path) await PerformAsync(ctx, step, new Dictionary<string, string>(), ct);
+    }
+
+    private Request PerformRequest(World world, Step step, IReadOnlyDictionary<string, string> args)
+    {
+        var full = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var p in step.Action.Params) full[p.Name] = args.TryGetValue(p.Name, out var v) ? v : p.Default!;
+        var after = Semantics.Apply(model, world, step.Action, step.Instance);
+        var expect = after == null
+            ? null
+            : model.Instances.Select((inst, i) => (inst, i)).Where(x => world[x.i] != after[x.i])
+                .Select(x => new PredictedChange(x.inst.Machine, x.inst.Name, world[x.i], after[x.i])).ToList();
+        var clock = step.Action.Clock;
+        return new Request
+        {
+            Op = clock == null ? "perform" : "advance",
+            ClockBy = clock?.By,
+            ClockTo = clock?.To,
+            Machine = step.Action.Machine,
+            Action = step.Action.Name,
+            Instance = step.Instance,
+            Actor = step.Actor,
+            Role = model.Actor(step.Actor!)?.Role,
+            Args = full,
+            Expect = expect,
+        };
+    }
+
+    private async Task PerformAsync(Ctx ctx, Step step, IReadOnlyDictionary<string, string> args, CancellationToken ct)
+    {
+        var before = ctx.World;
+        var move = Semantics.MoveFor(step.Action, before[model.IndexOf(step.Instance)])!;
+        if (!move.HasSurface(options.Adapter))
+        {
+            // The model declares this move has no surface on this adapter (a no-op the ui offers no control for):
+            // it is never sent. A move that changes nothing is passed over; one that changes something cannot be
+            // stepped past, so the scenario is not checked. Coverage counts the move as satisfied either way.
+            if (IsNoOp(before, step, move))
+            {
+                ctx.Performed.Add($"{step} → passed over: no surface on adapter '{options.Adapter}'");
+                ctx.Path.Add(step);
+                ctx.PathArgs.Add(args);
+                ctx.LastTransition = null;
+                return;
+            }
+            throw new Stop(Outcome.NotChecked, "no-surface", $"{step} has no surface on adapter '{options.Adapter}' (surface {string.Join(", ", move.Surface!)})", before, step, false);
+        }
+        if (step.Action.Clock != null && !options.Clock)
+        {
+            if (!ctx.Replaying) coverage.UnsupportedSteps.Add($"{step.Action.Machine}.{step.Action.Name}@{before[model.IndexOf(step.Instance)]}");
+            throw new Stop(Outcome.NotChecked, "unsupported", $"the driver cannot move the system's clock for {step} (its hello lists no 'clock' capability)", before, step, false);
+        }
+        var reply = await driver.SendAsync(PerformRequest(before, step, args), ct);
+        Collect(ctx, reply);
+        ctx.Performed.Add($"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        log?.WriteLine($"  {step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        switch (reply.Result)
+        {
+            case "done":
+                break;
+            case "refused" when step.Action.Clock != null:
+                throw new Stop(Outcome.Error, "driver-fault", $"{step}: the driver answered refused to time passing, which cannot be refused ({reply.Code}: {reply.Message})", before, step, false);
+            case "refused":
+                throw new Stop(Outcome.Failed, "refused-allowed", $"the product refused {step} ({reply.Code}: {reply.Message}), which the model allows", before, step, false);
+            case "unsupported":
+                // The adapter has no surface for this step: nothing was attempted, so nothing about the product is
+                // known. The scenario stops as not checked, never as an error and never as a pass.
+                if (!ctx.Replaying) coverage.UnsupportedSteps.Add($"{step.Action.Machine}.{step.Action.Name}@{before[model.IndexOf(step.Instance)]}");
+                throw new Stop(Outcome.NotChecked, "unsupported", $"the driver cannot perform {step}: {reply.Message}", before, step, false);
+            default:
+                throw new Stop(Outcome.Error, "driver-fault", $"{step}: {reply.Message ?? reply.Result}", before, step, false);
+        }
+        var beforeData = ctx.Data;
+        ctx.World = Semantics.Apply(model, before, step.Action, step.Instance)!;
+        ctx.Data = DataSemantics.Apply(model, before, beforeData, step.Action, step.Instance, Params.Typed(step.Action, args), Reported(step.Action, reply.Fields));
+        ctx.Path.Add(step);
+        ctx.PathArgs.Add(args);
+        if (!ctx.Replaying) RecordParams(step, args);
+        var t = LocalTransition.Of(model, before, step);
+        if (!ctx.Replaying)
+        {
+            coverage.Transitions.Add(t);
+            if (ctx.LastTransition != null) coverage.Pairs.Add((ctx.LastTransition, t));
+        }
+        ctx.LastTransition = t;
+        await CheckAsync(ctx, before, step, ct);
+    }
+
+    /// <summary>Performs an attempt the model forbids: it must come back refused, and every instance must be unchanged.</summary>
+    private async Task ProbeAsync(Ctx ctx, Probe probe, IReadOnlyDictionary<string, string> args, string? expectedCode, CancellationToken ct, bool fromScenario = false)
+    {
+        var world = ctx.World;
+        if (probe.NoRoute)
+        {
+            // The model says this role has no way to even attempt the action (no control, no route): nothing is
+            // sent, and the probe is listed as not checked rather than passed.
+            if (!ctx.Replaying)
+            {
+                coverage.NoRoute.Add(probe.Key);
+                if (fromScenario) ctx.NotChecked.Add($"{probe.Step}: role '{probe.Role}' has no route to {probe.Step.Action.Name} (no-route)");
+            }
+            return;
+        }
+        var reply = await driver.SendAsync(PerformRequest(world, probe.Step, args), ct);
+        Collect(ctx, reply);
+        ctx.Performed.Add($"{probe.Step} (forbidden: {probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        log?.WriteLine($"  probe {probe.Step} ({probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        switch (reply.Result)
+        {
+            case "refused":
+                var expected = expectedCode ?? probe.ExpectedCode(args);
+                if (reply.Uncoded == true)
+                {
+                    if (expected != null && !ctx.Replaying) coverage.CodesUnchecked.Add(probe.Key);
+                }
+                else if (expected != null)
+                {
+                    if (reply.Code != expected)
+                        throw new Stop(Outcome.Failed, "wrong-refusal", $"{probe.Step} was refused '{reply.Code}', not '{expected}' as the model names ({reply.Message})", world, probe.Step, true);
+                    if (!ctx.Replaying) coverage.CodesChecked.Add(probe.Key);
+                }
+                if (!ctx.Replaying) RecordParams(probe.Step, args);
+                break;
+            case "done":
+                throw new Stop(Outcome.Failed, "accepted-forbidden", $"the product performed {probe.Step}, which the model forbids ({probe.Reason}: {Why(probe, world)})", world, probe.Step, true);
+            case "unsupported":
+                if (!ctx.Replaying) coverage.Unsupported.Add(probe.Key);
+                // Nothing was attempted, so nothing changed and nothing was learned: the attempt is listed as
+                // not checked on the result and in the coverage, and the scenario goes on.
+                if (fromScenario && !ctx.Replaying) ctx.NotChecked.Add($"{probe.Step}: {reply.Message}");
+                return;
+            default:
+                throw new Stop(Outcome.Error, "driver-fault", $"{probe.Step}: {reply.Message ?? reply.Result}", world, probe.Step, true);
+        }
+        await CheckAsync(ctx, world, probe.Step, ct, probeCheck: true);
+        if (!ctx.Replaying) coverage.Refusals.Add(probe.Key);
+    }
+
+    private string Why(Probe probe, World world) => probe.Reason switch
+    {
+        "state" => $"{probe.Step.Instance} is {probe.InstanceState} and {probe.Step.Action.Name} has no move from it",
+        "guard" => $"requires '{probe.Step.Action.RequiresText}' does not hold in {world.Describe(model)}",
+        "role" => $"role '{probe.Role}' may not {probe.Step.Action.Name}",
+        "param" => $"'{Params.FirstOutOfDomain(probe.Step.Action, null)?.Name}' is outside its domain",
+        _ => "the scenario expects a refusal",
+    };
+
+    /// <summary>Observes every instance, compares it with the model and checks the invariants; then probes refusals.</summary>
+    private async Task CheckAsync(Ctx ctx, World before, Step? step, CancellationToken ct, bool probeCheck = false)
+    {
+        var observed = new string[model.Instances.Count];
+        var mismatches = new List<Mismatch>();
+        var dataMismatches = new List<Mismatch>();
+        var observedData = new object[model.DataSlots.Count];
+        var data = ctx.Data;
+        for (var i = 0; i < model.Instances.Count; i++)
+        {
+            var inst = model.Instances[i];
+            var reply = await driver.SendAsync(new Request { Op = "observe", Machine = inst.Machine, Instance = inst.Name }, ct);
+            Collect(ctx, reply);
+            if (!reply.Is("ok") || reply.State == null)
+                throw new Stop(Outcome.Error, "driver-fault", $"observe {inst.Name}: {reply.Message ?? reply.Result}", before, step, probeCheck);
+            observed[i] = reply.State;
+            var machine = model.Machine(inst.Machine);
+            var state = machine.State(ctx.World[i]);
+            if (reply.State != state.ObserveAs) mismatches.Add(new Mismatch(inst.Name, state.ObserveAs, reply.State));
+            foreach (var f in machine.Fields)
+            {
+                var slot = model.SlotOf(inst.Name, f.Name);
+                observedData[slot] = Unknown.Value;
+                // An instance that does not exist yet has no data to see.
+                if (state.Unborn) continue;
+                var key = $"{inst.Machine}.{f.Name}";
+                if (reply.Fields == null || !reply.Fields.TryGetValue(f.Name, out var node) || node == null)
+                {
+                    if (!ctx.Replaying) coverage.DataNotObserved[key] = coverage.DataNotObserved.GetValueOrDefault(key) + 1;
+                    continue;
+                }
+                var value = Values.FromJson(f.Type, node);
+                var exp = data[slot];
+                if (value == null)
+                {
+                    dataMismatches.Add(new Mismatch($"{inst.Name}.{f.Name}", Values.Format(exp), $"{node.ToJsonString()} (not a {f.Type})"));
+                    continue;
+                }
+                observedData[slot] = value;
+                if (!ctx.Replaying) coverage.DataCompared[key] = coverage.DataCompared.GetValueOrDefault(key) + 1;
+                if (!Values.Agree(f, exp, value))
+                    dataMismatches.Add(new Mismatch($"{inst.Name}.{f.Name}", Values.Format(exp), Values.Format(value)));
+                else data = data.With(slot, value);
+            }
+        }
+        var what = step == null ? "after reset" : probeCheck ? $"after the refused {step}" : $"after {step}";
+        if (mismatches.Count > 0)
+            throw new Stop(Outcome.Failed, probeCheck ? "refusal-changed-state" : "state-mismatch",
+                $"the observed state differs from the model {what}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
+        if (dataMismatches.Count > 0)
+            throw new Stop(Outcome.Failed, probeCheck ? "refusal-changed-data" : "data-mismatch",
+                $"the observed data differs from the model {what}{DataWhy(step, probeCheck, ctx.World)}", before, step, probeCheck, dataMismatches);
+        ctx.Data = data;
+        var resolved = Resolve(ctx.World, observed);
+        var seen = new DataValues(observedData);
+        foreach (var inv in model.Invariants)
+        {
+            if (Semantics.BrokenFor(model, inv, resolved, model.HasData ? seen : null) is not { } at) continue;
+            var over = model.HasData ? $"{resolved.Describe(model)}; {seen.Describe(model)}" : resolved.Describe(model);
+            throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck);
+        }
+        if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
+    }
+
+    /// <summary>The model world the observation stands for: an observed name several states share resolves to the model's own when it is one of them.</summary>
+    private World Resolve(World expected, string[] observed)
+    {
+        var states = new string[observed.Length];
+        for (var i = 0; i < observed.Length; i++)
+        {
+            var m = model.Machine(model.Instances[i].Machine);
+            var candidates = m.States.Where(s => s.ObserveAs == observed[i]).Select(s => s.Name).ToList();
+            states[i] = candidates.Contains(expected[i]) ? expected[i] : candidates.FirstOrDefault() ?? observed[i];
+        }
+        return new World(states);
+    }
+
+    /// <summary>The model's data ops for the step, for a data mismatch's message.</summary>
+    private string DataWhy(Step? step, bool probeCheck, World after)
+    {
+        if (step == null) return "";
+        if (probeCheck) return " (a refusal changes no data)";
+        var ops = step.Action.DataOps.Concat(step.Action.Moves.SelectMany(m => m.DataOps)).Select(o => o.ToString()).Distinct().ToList();
+        return ops.Count == 0 ? " (the action changes no data)" : $" (the model: {string.Join("; ", ops)})";
+    }
+
+    private static Dictionary<string, object> Reported(ActionDef action, Dictionary<string, JsonNode?>? fields)
+    {
+        var d = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (fields == null) return d;
+        foreach (var r in action.Reports)
+            if (fields.TryGetValue(r.Name, out var node) && Values.FromJson(r.Type, node) is { } v) d[r.Name] = v;
+        return d;
+    }
+
+    private void RecordParams(Step step, IReadOnlyDictionary<string, string> args)
+    {
+        foreach (var p in step.Action.Params)
+        {
+            var value = args.TryGetValue(p.Name, out var v) ? v : p.Default!;
+            coverage.Params.Add(Coverage.ParamKey(step.Action, p, value));
+        }
+    }
+
+    private async Task ProbeAllAsync(Ctx ctx, CancellationToken ct)
+    {
+        foreach (var probe in Refusals.In(model, ctx.World).ToList())
+        {
+            if (!_probed.Add($"{ctx.World}#{probe.Step}")) continue;
+            await ProbeAsync(ctx, probe, new Dictionary<string, string>(), null, ct);
+        }
+    }
+
+    /// <summary>The step changes no instance and no data, so passing over it leaves the model where the product is.</summary>
+    private bool IsNoOp(World world, Step step, Move move) =>
+        move.From == move.To && step.Action.Reports.Count == 0 &&
+        Equals(Semantics.Apply(model, world, step.Action, step.Instance), world) &&
+        step.Action.DataOpsFrom(move.From).All(o => o.Kind == "keep");
+
+    private static void Collect(Ctx ctx, Reply reply)
+    {
+        if (reply.Artifacts != null) ctx.Artifacts.AddRange(reply.Artifacts);
+    }
+
+    private async Task<Failure> DescribeAsync(Ctx ctx, Stop stop, string? at, CancellationToken ct)
+    {
+        var performedPath = ctx.Path.Select(p => p.ToString()).ToList();
+        if (stop.Outcome != Outcome.Failed)
+            return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [], null, ctx.Artifacts.ToList()) { Action = Failing(stop) };
+        if (stop.Kind is "data-mismatch" or "refusal-changed-data" || stop.Kind == "invariant" && model.HasData)
+        {
+            // Data depends on the parameters each step took, which the model's shortest control path does not
+            // carry: the path the run took, with its parameters, is the reproduction.
+            var taken = ctx.Path.Select((p, i) => p + ArgsText(ctx.PathArgs[i])).ToList();
+            if (stop.Failing != null && stop.FailingIsProbe) taken.Add(stop.Failing + " (expect refused)");
+            return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, taken, "the run took this path", ctx.Artifacts.ToList()) { Action = Failing(stop) };
+        }
+        var prefix = Planner.ToWorld(model, model.Initial, stop.Before) ?? ctx.Path;
+        var shortest = prefix.ToList();
+        if (stop.Failing != null) shortest.Add(stop.Failing);
+        var shortestText = shortest.Select(p => p.ToString() + (stop.FailingIsProbe && ReferenceEquals(p, stop.Failing) ? " (expect refused)" : "")).ToList();
+        string? reproduced = null;
+        var performedCount = ctx.Path.Count + (stop.Failing != null && stop.FailingIsProbe ? 1 : 0);
+        if (options.ConfirmRepro && !ctx.Replaying)
+        {
+            if (shortest.Count >= performedCount && prefix.SequenceEqual(ctx.Path.Take(prefix.Count)))
+                reproduced = "the run took this path";
+            else
+                reproduced = await ReplayAsync(prefix, stop, ct);
+        }
+        return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, shortestText, reproduced, ctx.Artifacts.ToList()) { Action = Failing(stop) };
+    }
+
+    private FailingStep? Failing(Stop stop) => stop.Failing is not { } f
+        ? null
+        : new FailingStep(f.Action.Machine, f.Action.Name, f.Instance, f.Actor, f.Actor == null ? null : model.Actor(f.Actor)?.Role,
+            stop.Before[model.IndexOf(f.Instance)], stop.FailingIsProbe);
+
+    private static string ArgsText(IReadOnlyDictionary<string, string> args) =>
+        args.Count == 0 ? "" : " with " + string.Join(", ", args.Select(kv => $"{kv.Key}={kv.Value}"));
+
+    /// <summary>Replays the shortest path from a reset and says whether the same kind of failure happens at its last step.</summary>
+    private async Task<string> ReplayAsync(IReadOnlyList<Step> prefix, Stop original, CancellationToken ct)
+    {
+        var ctx = new Ctx { Replaying = true };
+        try
+        {
+            await ResetAsync(ctx, ct);
+            foreach (var step in prefix) await PerformAsync(ctx, step, new Dictionary<string, string>(), ct);
+            if (original.Failing == null) return "not reproduced: the shortest path passed";
+            if (original.FailingIsProbe)
+                await ProbeAsync(ctx, new Probe(original.Failing, "replay", ctx.World[model.IndexOf(original.Failing.Instance)], model.Actor(original.Failing.Actor!)!.Role), new Dictionary<string, string>(), null, ct);
+            else await PerformAsync(ctx, original.Failing, new Dictionary<string, string>(), ct);
+            return "not reproduced: the shortest path passed";
+        }
+        catch (Stop again)
+        {
+            if (again.Outcome != Outcome.Failed) return $"replay could not finish: {again.Message}";
+            var atEnd = again.Failing == original.Failing || again.Failing != null && original.Failing != null && again.Failing.ToString() == original.Failing.ToString();
+            return atEnd && again.Kind == original.Kind
+                ? "reproduced by replaying this path"
+                : $"the shortest path failed differently: {again.Kind} at {again.Failing?.ToString() ?? "reset"}";
+        }
+    }
+}

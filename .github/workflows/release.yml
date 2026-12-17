@@ -1,0 +1,42 @@
+name: release
+
+# Publishes Statewalk and Statewalk.DriverKit to nuget.org for a v* tag pushed to this repository.
+# The `release` environment holds NUGET_API_KEY and is limited to v* tags; the push itself runs only when the
+# repository variable NUGET_PUBLISH is "true".
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'standardbeagle/statewalk'
+    runs-on: [self-hosted, Linux, X64, build3]
+    environment: release
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: version matches the tag
+        run: |
+          v=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME does not match Version $v"; exit 1; }
+      - run: dotnet test Statewalk.slnx -c Release
+      - run: |
+          dotnet pack src/Statewalk -c Release -o nupkg
+          dotnet pack src/Statewalk.DriverKit -c Release -o nupkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nupkg
+          path: nupkg/*.nupkg
+      - name: push to nuget.org
+        # Publishing waits for a person: it runs only once the repository variable NUGET_PUBLISH is "true".
+        # Until then a tag builds and keeps the packages as an artifact, and nothing reaches nuget.org.
+        if: vars.NUGET_PUBLISH == 'true'
+        run: dotnet nuget push "nupkg/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}

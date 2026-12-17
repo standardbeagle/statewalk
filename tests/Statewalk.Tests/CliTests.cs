@@ -1,0 +1,128 @@
+using System.Text.Json.Nodes;
+
+namespace Statewalk.Tests;
+
+[CollectionDefinition("console", DisableParallelization = true)]
+public class ConsoleCollection;
+
+/// <summary>The command line's stable surface: exit codes 0/1/2/3 and one JSON object per --json command.</summary>
+[Collection("console")]
+public class CliTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("statewalk-cli-").FullName;
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private string Write(string name, string text)
+    {
+        var path = Path.Combine(_dir, name);
+        File.WriteAllText(path, text);
+        return path;
+    }
+
+    private static async Task<(int Exit, string Out)> Cli(params string[] args)
+    {
+        var stdout = Console.Out;
+        var stderr = Console.Error;
+        var o = new StringWriter();
+        Console.SetOut(o);
+        Console.SetError(new StringWriter());
+        try
+        {
+            return (await Program.Main(args), o.ToString());
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+    }
+
+    private static JsonNode Json(string text) => JsonNode.Parse(text) ?? throw new InvalidOperationException("no JSON");
+
+    [Fact]
+    public async Task Version_and_help()
+    {
+        var (exit, text) = await Cli("--version");
+        Assert.Equal(0, exit);
+        Assert.StartsWith("statewalk 1.", text);
+        var (jexit, json) = await Cli("--version", "--json");
+        Assert.Equal(0, jexit);
+        Assert.Equal("statewalk.version/1", Json(json)["schema"]!.GetValue<string>());
+        Assert.Equal(2, (await Cli()).Exit);
+    }
+
+    [Fact]
+    public async Task Check_passes_0_and_reports_data_exploration_in_json()
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var (exit, text) = await Cli("check", model, "--out", Path.Combine(_dir, "out"), "--json");
+        Assert.Equal(0, exit);
+        var j = Json(text);
+        Assert.Equal("statewalk.check/1", j["schema"]!.GetValue<string>());
+        Assert.True(j["ok"]!.GetValue<bool>());
+        Assert.True(j["data"]!["states"]!.GetValue<int>() > j["states"]!.GetValue<int>());
+        Assert.Equal(5 + 3 + 5, j["targets"]!["params"]!.GetValue<int>());
+        Assert.True(File.Exists(Path.Combine(_dir, "out", "timer.tla")));
+    }
+
+    [Fact]
+    public async Task Check_exits_1_on_a_data_violation()
+    {
+        var model = Write("bad.kdl", Timer.Text.Replace("add \"minutes\" \"param.elapsed\" cap=1440", "add \"minutes\" \"param.elapsed\""));
+        var (exit, text) = await Cli("check", model, "--out", Path.Combine(_dir, "out"), "--json");
+        Assert.Equal(1, exit);
+        var v = Json(text)["violations"]!.AsArray().Single()!;
+        Assert.Equal(("day-cap", "e1"), (v["rule"]!.GetValue<string>(), v["instance"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task A_model_error_exits_2_with_its_problems()
+    {
+        var model = Write("broken.kdl", "model \"x\"\nmachine \"M\" {\n  state \"A\"\n  instance \"i\" initial=\"Nope\"\n}\n");
+        var (exit, text) = await Cli("contract", model, "--json");
+        Assert.Equal(2, exit);
+        var j = Json(text);
+        Assert.Equal(("statewalk.error/1", "model"), (j["schema"]!.GetValue<string>(), j["kind"]!.GetValue<string>()));
+        Assert.Contains(j["problems"]!.AsArray(), p => p!.GetValue<string>().Contains("Nope"));
+        Assert.Equal(2, (await Cli("check", Path.Combine(_dir, "missing.kdl"))).Exit);
+        Assert.Equal(2, (await Cli("check", model, "--bogus", "1")).Exit);
+    }
+
+    [Fact]
+    public async Task An_invalid_scenario_exits_2_before_the_driver_starts()
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var scenarios = Write("s.feature", "Scenario: x\n  Do edit on e1 as olive\n");
+        var marker = Path.Combine(_dir, "started");
+        var (exit, text) = await Cli("run", model, scenarios, "--driver", $"touch {marker}", "--json");
+        Assert.Equal(2, exit);
+        Assert.Equal("scenarios", Json(text)["kind"]!.GetValue<string>());
+        Assert.False(File.Exists(marker));
+    }
+
+    [Fact]
+    public async Task A_driver_that_cannot_start_exits_3()
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var scenarios = Write("s.feature", "Scenario: x\n  Do start on e1 as olive\n");
+        var (exit, text) = await Cli("run", model, scenarios, "--driver", "/bin/false", "--deadline", "5", "--json");
+        Assert.Equal(3, exit);
+        Assert.Equal("fault", Json(text)["kind"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Gen_and_contract_print_one_json_object()
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var (exit, text) = await Cli("gen", model, "--out", Path.Combine(_dir, "gen"), "--json");
+        Assert.Equal(0, exit);
+        Assert.Equal(4, Json(text)["files"]!.AsArray().Count);
+        var (cexit, contract) = await Cli("contract", model, "--json");
+        Assert.Equal(0, cexit);
+        Assert.Equal("statewalk.contract/1", Json(contract)["schema"]!.GetValue<string>());
+        var (texit, plain) = await Cli("contract", model);
+        Assert.Equal(0, texit);
+        Assert.Contains("roles with no route:", plain);
+    }
+}

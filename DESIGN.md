@@ -1,0 +1,186 @@
+# statewalk design
+
+## What it is for
+
+statewalk checks a built product against a model of its lifecycles that was written from the product's
+spec. The model is small: the states a person can see, the actions that move between them, who may act,
+and the rules that must always hold. From it, statewalk can:
+
+- prove the model itself is sound, with BFS and TLC: no reachable world breaks an invariant, and nothing
+  gets stuck;
+- generate a covering set of scenarios;
+- drive the real product through them, comparing after every step;
+- report a disagreement as the shortest sequence of actions that reproduces it, replayed once to confirm.
+
+Nothing about it is probabilistic. Exploration is breadth-first in declaration order, so the same model
+always generates the same scenarios and the same shortest paths.
+
+## Model semantics
+
+- A **world** is the state of every declared instance. The initial world puts each instance in its
+  `initial`, or in the machine's initial state.
+- A **step** is (action, instance, actor). It is enabled when the instance's state has a move for the
+  action, the `requires` expression holds in the world, and the actor's role is listed.
+  - Moves must be deterministic: one move per from-state.
+  - The move and every effect are applied to the pre-step world. An `effect machine=` changes the
+    machine's other instances, never the acting one. An effect inside a `move { }` applies only when that
+    move is taken, after the action's own, so an action whose moves change different neighbours (reactivate
+    an archived-active person, or an archived-pending one) says so directly instead of leaning on which
+    neighbour happens to be in the effect's from-state.
+  - `requires` reads the world with `self` bound to the acting instance, so a guard can depend on the
+    instance's own state as well as its neighbours'.
+- An **unborn** state is an instance the product has not created yet. The model names it so that scenarios
+  can say "a second link". The product has no identity for it until a `creates` action brings it into
+  being, so:
+  - statewalk never probes refusals on it;
+  - the driver binds the product's identity (a token, a row id) when the creating action succeeds.
+- An **environment** action is something that happens to the product rather than something a person asks
+  for, such as seven days passing. A driver performs it through the product's environment: a clock, or
+  SQL on an expiry. statewalk never asks the product to refuse one. An environment action that declares a
+  `clock` is time passing as such, and goes to the driver as its own op, `advance`, carrying how far
+  (`clockBy`) or to which named instant (`clockTo`): one clock binding in the driver serves every
+  time-driven rule (auto-lock and auto-submit at a deadline), instead of a binding per action. A build with
+  no test clock answers `unsupported`, and a driver that never declared the `clock` capability is never
+  asked, so the rule reads as not checked rather than as an error.
+- A `requires` marked `bound=#true` states the model's own limit, such as "the one declared new entry
+  is still unborn", rather than a product rule. A world where it fails is never probed for a refusal,
+  because the product has no such limit to refuse with.
+- **Settled** means every instance is terminal or unborn. A world with no enabled step that is not settled
+  is a **deadlock**. The exception is a world where a creating action is held back only because every
+  declared instance already exists. That world is at the model's capacity, not stuck, and both the BFS and
+  the TLA+ export (`AtCapacity`) treat it as an end.
+- **Observation** maps model states to what the product shows (`observe-as`). Two model states that look
+  the same are told apart only by what happens next, which is what the transition pairs exercise.
+
+## Data
+
+States stay names; data rides beside them. A machine's `field`s give every instance typed values
+(`int`, `minutes`, `string`), and an action's `set`/`add`/`keep` ops say how a step changes them. Ops on
+the action apply whichever move is taken; ops inside a `move { }` apply only on that move, which is how
+"stop adds the elapsed time" and "stop on a stopped entry changes nothing" live in one action. Every op
+reads the world before the step, so a copy (`set entryC.notes notes`) copies the old value; a field no op
+names is unchanged, and `keep` says so out loud for the reader.
+
+Values that come from outside the model have two forms:
+
+- **Parameters** (`param.NAME`): what the scenario asks for, typed and with a domain. A value outside the
+  domain is an attempt the model forbids (reason `param`), expected refused with the parameter's
+  `refusal` code. For time passing, a parameter of the *environment* is the honest form: the driver makes
+  that much time pass (moves a start time back, advances a test clock) and the model adds exactly that.
+- **Reported values** (`reported.NAME`): what the driver measured and the model cannot know, declared with
+  `report` and returned in the `done` reply's `fields`. Use one when the product has no test clock and the
+  driver cannot set the time: the model then checks the product used the delta the driver saw, once.
+
+`check` explores data breadth-first alongside states (`DataSpace`): each parameter a data op reads is
+tried at its in-domain boundaries and default, each reported value at its min, default and max. A
+parameter no op reads cannot change data and is not varied. A world whose bounded field is past its
+`bound` is checked against every invariant but explored no further. The TLA+ export writes the same
+bounded system (`\E` over the same values, `InBound` on every action, `Done` when out of bound), so TLC's
+distinct-state count equals `check`'s: 47 and 47 on `samples/timer`.
+
+The runner keeps the model's data for the scenario and, after every step, compares every field `observe`
+returns. An int agrees within the field's `tolerance`, and an agreeing observation re-anchors the model's
+value, so real-time rounding never accumulates over a scenario. A value the model does not know (a
+reported value the driver left out) is taken from the first observation. A refusal must change no data.
+Machine invariants are judged over the observed data for each instance that exists; a field nobody
+observed is unknown, and an unknown read neither holds nor breaks.
+
+## Running a scenario
+
+1. `reset` with the model's fixture, then observe every instance and check the invariants on the observed
+   world.
+2. For each `Do`:
+   - an allowed step must come back `done`. The runner then observes every instance and compares each one
+     with the model's next world;
+   - a forbidden step must come back `refused`, and a fresh observation must equal the world before it.
+     `Expect refused <code>` also checks the code.
+3. With `--refusals`, after every step the runner tries every forbidden attempt the model can name in that
+   world (state, guard and role, one actor per role). It expects each one refused with no change.
+4. The invariants are checked over the observed world, mapped back to model states, after every step. An
+   invariant can therefore fail on a product that matches the model state for state, if the model
+   permitted the world: TLC and `check` exist to catch that before a run.
+5. On the first disagreement the runner stops the scenario and reports:
+   - what was expected and what was observed;
+   - the BFS shortest path from the fixture to the world before the failing step, plus that step;
+   - whether replaying that path from a fresh reset fails the same way. "Reproduced" means the defect
+     depends on the state, not on the history.
+
+The runner never sleeps and never retries. A driver must answer each request by its deadline, or the
+reply is a fault. A fault ends the scenario as an Error, which is never a pass. `unsupported` for a step
+the model allows ends the scenario as **Not checked**: the adapter has no surface for it, nothing was
+attempted, and nothing about the product is known. It is not a pass, and it is not an error either, since
+nothing broke; JUnit shows it as skipped and it does not fail the exit code. The same holds for a reset the
+driver answers `unsupported` (the build cannot set up the fixture, say a person model on a build without
+Invite: `fixture-unsupported`), and for a move the model declares has no surface on the adapter
+(`surface="api"`): a no-op self-loop such as resume while Running, which the ui offers no control for, is
+passed over and counted as satisfied rather than leaving every scenario through it not checked. An expected refusal the driver
+cannot attempt changed nothing, so the scenario goes on, and the attempt is listed on the result as not
+checked. So is a probe for a role the model marks `no-route`, which is never sent.
+
+A refusal's code is checked when the model names one (`refusal`, or a parameter's `refusal=`) or the
+scenario writes `Expect refused <code>`. A driver whose adapter cannot see the code (a page that shows a
+sentence, a disabled control) says `uncoded`, and the code is listed as not checked while the refusal
+itself still is. An adapter that can map the sentence to the spec's code should, and then the code is
+checked like any other.
+
+## Coverage
+
+- **Transitions** are the local (machine, action, instance, from, to) moves that the reachable worlds
+  enable.
+- **Pairs** are consecutive transitions along a reachable path.
+- **Refusals** are the probe keys `Machine.action instance@state by role (reason)` over all reachable
+  worlds.
+
+- **Parameter values** are each parameter's generation variants (`Params.Variants`): min, default, max,
+  every choice, and one past each bound when the parameter names its refusal.
+- **Data** is counted per `Machine.field`: how many observations compared it, and how many observations of
+  an existing instance left it out.
+
+`gen` writes one scenario per transition, per pair, per world that has probes and per parameter value.
+`run` reports which targets the run actually touched. Probes the driver answered `unsupported`, probes with
+no route, allowed steps the driver cannot perform and codes the adapter cannot see are each listed
+separately: they were not checked.
+
+## The integrity rule: bindings belong to the grader
+
+A driver's bindings decide what "perform approve" and "observe o1" mean. A driver written by the people
+who built the product can make any product pass. It might bind `observe` to the same table the action
+wrote, or bind an action to an internal call that skips the rule under test. **A lying binding passes
+everything.** So when statewalk grades a build:
+
+- the model is written from the spec, not from the build;
+- the driver is written by the grader, against the spec's public contract only: the operations and routes
+  the spec names, and the accessible names of its controls. It never uses the build's internals, its
+  tests, or its implementer's own test helpers;
+- an action with no public surface is answered `unsupported`. It is not routed through a back door.
+  Environment actions are the one exception, and they are named as such in the model.
+
+A driver that follows this rule cites the spec rule each binding rests on, observes through the same public
+routes a person would use, and runs SQL, if at all, only for environment actions such as time passing.
+
+## TLC
+
+`statewalk tlc` writes a TLA+ module with:
+
+- one variable per instance (`st_`) and per instance field (`f_`);
+- one action per (action, instance), with effects and per-move data as CASE expressions and `\E` over
+  the parameter and reported values its data ops read;
+- `InBound` on every action when the model has data;
+- `Done` as a stuttering step in a settled, at-capacity or out-of-bound world;
+- each invariant, plus `TypeOK`.
+
+It runs TLC from `tla2tools.jar` (v1.8.0, fetched once into `~/.cache/statewalk`) in a container:
+`eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`. It never runs on a host
+JVM. It reports each invariant violation and deadlock with the shortest trace TLC gives. The BFS in
+`check` covers the same ground and should agree with TLC's distinct-state count; TLC is the independent
+second opinion.
+
+## What it does not do (yet)
+
+- **Unbounded data.** Model checking tries boundary values, not every value, and stops at each field's
+  `bound`. A rule that only breaks between the tried values is not found by `check` or TLC (the runner
+  still checks every value a scenario uses).
+- **Concurrency.** Steps run one at a time, and two tabs racing is not modelled.
+- **Time.** Only the environment actions and parameters the model declares touch time.
+- **Several instances of the same unborn kind.** These are bounded by the declared instances. That bound
+  is the reason for the at-capacity end.

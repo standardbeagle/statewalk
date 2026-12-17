@@ -1,0 +1,298 @@
+# statewalk command line reference
+
+This is the stable surface other tools call (testwalk's models tier runs `check`, `tlc` and `run`). Names,
+exit codes and JSON fields below change only with a new schema version (`/2`); a minor release may add a field or a value, never rename or remove one. 1.1 added the `failure.kind` values
+`fixture-unsupported` and `no-surface`, the transition and pair status `no_surface`, `transitions.noSurface`
+in coverage, the contract's `moves[].effects`, `moves[].surface`, `effects` and `clock`, and the protocol's
+`advance` op.
+
+## Install
+
+statewalk ships as a .NET global tool, `Statewalk`, and the driver library as `Statewalk.DriverKit`, both on
+nuget.org:
+
+```
+dotnet tool install -g Statewalk            # update: dotnet tool update -g Statewalk
+dotnet add package Statewalk.DriverKit      # in a .NET driver project
+statewalk --version
+```
+
+From source: `dotnet pack src/Statewalk -c Release -o ./nupkg`, then
+`dotnet tool install -g Statewalk --add-source ./nupkg`.
+Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on the host JVM).
+
+## Commands
+
+| command | does |
+|---|---|
+| `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR (default `out/<model>`). |
+| `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). |
+| `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`. |
+| `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
+| `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
+| `statewalk --version` | Version and driver protocol version. |
+
+`run` options:
+
+| option | meaning |
+|---|---|
+| `--driver "<cmd>"` | Required. The driver command line, run by `/bin/sh -c` (quote it). |
+| `--adapter NAME` | Adapter the driver should use (`hello` lists them). |
+| `--refusals` | After every step, try every forbidden attempt the model names in that world. |
+| `--junit FILE` | Write JUnit XML (not checked scenarios are `<skipped>`). |
+| `--coverage FILE` | Write the coverage object (the same as `coverage` in `run --json`). |
+| `--deadline SECONDS` | Per-request deadline for the driver (default 120). A late reply is a fault. |
+| `--no-confirm` | Do not replay a failure's shortest path to confirm it. |
+
+Every command takes `--json`. An unknown option is a usage error.
+
+## Exit codes
+
+| code | meaning |
+|---|---|
+| 0 | Pass: no violation, every scenario passed or was not checked, TLC found nothing. |
+| 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a TLC finding. A run with failures and faults together exits 1. |
+| 2 | Input error: the model does not load or validate, a scenario is invalid (`run` validates every scenario before it starts the driver), a missing file, a bad option. |
+| 3 | Fault: the driver could not start, refused `hello` or faulted on a scenario; TLC or docker could not run or did not complete. Never a verdict on the product. |
+
+## JSON output
+
+With `--json` a command prints exactly one JSON object on stdout; progress goes to stderr. Every object
+carries `schema` (`statewalk.<command>/1`), and the command objects carry `ok` (exit code 0) and
+`exitCode`. Fields that do not apply are `null`, never left out.
+
+### Errors: `statewalk.error/1`
+
+Any command that ends with exit 2 or 3 before it can report its own object prints:
+
+```json
+{ "schema": "statewalk.error/1", "exitCode": 2, "kind": "model", "message": "…", "problems": ["…"] }
+```
+
+`kind` is `model`, `scenarios`, `usage` or `fault`. `problems` lists every validation problem at once.
+
+### `statewalk.check/1`
+
+```json
+{
+  "schema": "statewalk.check/1", "ok": true, "exitCode": 0, "model": "timer",
+  "counts": { "machines": 1, "instances": 2, "actions": 4, "invariants": 2, "dataFields": 4 },
+  "states": 8, "steps": 28, "truncated": false,
+  "data": { "states": 47, "steps": 366, "outOfBound": 12, "truncated": false },
+  "targets": { "transitions": 10, "pairs": 64, "refusals": 12, "params": 13 },
+  "warnings": ["no reachable state enables …"],
+  "violations": [
+    { "kind": "invariant", "rule": "day-cap", "instance": "e1", "state": "e1=Stopped …; e1.minutes=2160 …",
+      "path": ["start e1 by olive", "stop e1 by olive with elapsed=2880"] }
+  ],
+  "files": ["out/timer/timer.tla", "out/timer/timer.cfg", "out/timer/timer.mmd"]
+}
+```
+
+`data` is `null` for a model with no fields. `violations[].kind` is `invariant` or `deadlock`;
+`instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
+path from the initial world.
+
+### `statewalk.tlc/1`
+
+```json
+{
+  "schema": "statewalk.tlc/1", "ok": true, "exitCode": 0, "model": "timer",
+  "completed": true, "tlcExitCode": 0, "statesGenerated": 448, "distinctStates": 47,
+  "findings": [ { "kind": "invariant", "rule": "day_cap", "trace": [ { "number": 1, "action": "Initial predicate", "values": { "st_e1": "\"Absent\"" } } ] } ],
+  "output": "out/timer/tlc.out"
+}
+```
+
+`distinctStates` equals `check`'s `data.states` (or `states` with no data). `completed: false` exits 3.
+
+### `statewalk.gen/1`
+
+```json
+{ "schema": "statewalk.gen/1", "ok": true, "exitCode": 0, "model": "timer",
+  "files": [ { "path": "gen/transitions.feature", "scenarios": 10 } ] }
+```
+
+### `statewalk.run/1`
+
+```json
+{
+  "schema": "statewalk.run/1", "ok": false, "exitCode": 1, "model": "timer",
+  "driver": "order-sample", "adapter": "api",
+  "summary": { "scenarios": 12, "passed": 9, "failed": 1, "errors": 0, "notChecked": 2 },
+  "scenarios": [
+    {
+      "name": "stop adds the elapsed minutes once", "file": "gen/transitions.feature",
+      "outcome": "fail", "seconds": 1.204, "notChecked": [],
+      "failure": {
+        "kind": "data-mismatch", "message": "…", "at": "stop e1 by olive with elapsed=25",
+        "mismatches": [ { "instance": "e1.minutes", "expected": "25", "observed": "50" } ],
+        "path": ["start e1 by olive", "stop e1 by olive with elapsed=25"],
+        "shortestPath": ["start e1 by olive", "stop e1 by olive with elapsed=25"],
+        "reproduced": "the run took this path",
+        "action": { "machine": "Entry", "action": "stop", "instance": "e1", "actor": "olive",
+                    "role": "owner", "from": "Running", "forbidden": false },
+        "artifacts": [ { "kind": "screenshot", "path": "…", "note": "…" } ]
+      }
+    }
+  ],
+  "coverage": { "…": "see below" }
+}
+```
+
+`outcome` is one of:
+
+- `pass`;
+- `fail`: the product disagreed with the model;
+- `error`: the driver faulted or the scenario could not be validated. Never a verdict on the product;
+- `not_checked`: nothing about the product could be learnt from the scenario, because the build or the
+  adapter lacks what it needs. Neither a pass nor a failure; it does not change the exit code.
+  `failure.kind` says why:
+  - `unsupported`: the driver answered `unsupported` to an allowed step (its adapter has no surface for
+    it), or the step is time passing and the driver has no clock; `failure.action` names the step;
+  - `fixture-unsupported`: the driver answered the reset `unsupported`, because the build cannot set up the
+    model's fixture (a feature it lacks, such as Invite). `failure.at` is `reset (fixture NAME)`,
+    `failure.action` is null and `failure.message` starts `fixture unsupported:`;
+  - `no-surface`: the step's move declares a `surface` that leaves out this adapter, and the move changes
+    something, so the scenario cannot step past it. Never sent; `failure.action` names it.
+
+Only a driver fault and an invalid scenario are `error`.
+
+`failure.kind` is one of `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
+`refusal-changed-data`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
+`unsupported`, `fixture-unsupported`, `no-surface`, `driver-fault`, `invalid-scenario`.
+
+`failure.action` is the step the scenario stopped at, structured (null when the failure is not at a step,
+such as an invariant broken by the fixture): `forbidden` is true for an attempt the model forbids (a
+probe, or `Expect refused`). `from` is the instance's model state before the step.
+
+`notChecked` lists attempts inside a scenario that were not checked and let the scenario go on: an
+expected refusal the driver answered `unsupported`, a probe for a role the model marks `no-route`, or a
+refusal whose code the adapter could not see (`uncoded`).
+
+`reproduced` is `null` when not replayed (`--no-confirm`), else a sentence: whether the shortest path
+from a fresh reset fails the same way. For a data failure the path is the one the run took (data depends
+on the values used), and it reads `the run took this path`.
+
+#### `coverage` (also written by `--coverage FILE`)
+
+```json
+{
+  "transitions": { "covered": 10, "total": 10, "noSurface": 2 },
+  "pairs": { "covered": 40, "total": 64 },
+  "refusals": { "covered": 9, "total": 12, "unsupported": 1, "noRoute": 2, "codesChecked": 6, "codesUnchecked": 1 },
+  "params": { "covered": 13, "total": 13 },
+  "data": { "Entry.minutes": { "compared": 58, "notObserved": 0 }, "Entry.notes": { "compared": 58, "notObserved": 0 } },
+  "items": {
+    "transitions": [ { "machine": "Entry", "action": "stop", "instance": "e1", "from": "Running", "to": "Stopped", "status": "covered" } ],
+    "pairs": [ { "first": { "machine": "Entry", "action": "start", "instance": "e1", "from": "Absent", "to": "Running" },
+                 "second": { "machine": "Entry", "action": "stop", "instance": "e1", "from": "Running", "to": "Stopped" },
+                 "status": "covered" } ],
+    "refusals": [ { "machine": "Entry", "action": "edit", "instance": "e1", "state": "Running", "role": "owner",
+                    "reason": "state", "code": "entry_running", "status": "covered", "codeChecked": true } ]
+  },
+  "unsupportedSteps": ["Entry.stop@Running"],
+  "missingTransitions": []
+}
+```
+
+- Every item carries its `machine`, so two machines that share an action name are told apart.
+- A transition or pair `status` is `covered`, `missing` or `no_surface`: the model declares the move has no
+  surface on the run's adapter (`move … surface="api"` on a `ui` run), so it counts as satisfied there
+  without being run, in `covered` and never in `missingTransitions`. `transitions.noSurface` counts them.
+  A pair is `no_surface` when either of its transitions is.
+- A refusal `status` is `covered`, `missing`, `unsupported` (the driver could not attempt it) or `no_route`
+  (the model says the role has no route; never sent).
+- A refusal's `code` is the code the model expects (null when it names none). `codeChecked` is true when a
+  run checked it, false when the adapter could not see it (`uncoded`), and null when no run reached it.
+- `unsupportedSteps` lists allowed steps the driver could not perform, as `Machine.action@State`.
+- `params.total` counts each parameter's generation values. `data` counts, per `Machine.field`, the
+  observations that compared it and those of an existing instance that left it out.
+
+### `statewalk.contract/1`
+
+```json
+{
+  "schema": "statewalk.contract/1", "model": "timer", "fixture": null,
+  "actors": [ { "name": "olive", "role": "owner" } ],
+  "machines": [ {
+    "name": "Entry", "instances": ["e1", "e2"],
+    "states": [ { "name": "Running", "observeAs": "Running", "observe": "the row shows the Running badge", "unborn": false, "terminal": false, "description": null } ],
+    "fields": [ { "name": "minutes", "type": "minutes", "initial": 0, "tolerance": 1, "bound": 100, "observe": "the row's duration, H:MM" } ],
+    "invariants": [ { "name": "day-cap", "text": "minutes <= 1440" } ],
+    "actions": [ {
+      "name": "stop", "description": null, "roles": ["owner"], "environment": false, "creates": false,
+      "moves": [ { "from": "Running", "to": "Stopped", "effects": [], "surface": null } ], "requires": null,
+      "effects": ["every other Entry in Running -> Stopped"], "clock": null,
+      "params": [ { "name": "elapsed", "type": "minutes", "default": "25", "min": 0, "max": 2880, "minLength": null, "maxLength": null, "choices": null, "refusal": null } ],
+      "data": ["add minutes param.elapsed (cap 1440)"],
+      "refusals": [ { "code": "entry_running", "from": ["Running"], "reason": "state", "role": null, "text": "Stop the timer first" } ],
+      "controls": [ { "names": ["Stop"], "adapter": "ui", "from": [], "description": null } ],
+      "noRoute": []
+    } ],
+    "noRoute": [ { "role": "viewer", "actions": ["start"] } ]
+  } ],
+  "invariants": []
+}
+```
+
+The text form marks anything the model does not state as `(not stated in the model)`.
+
+### `statewalk.version/1`
+
+```json
+{ "schema": "statewalk.version/1", "version": "1.1.1", "protocol": 1 }
+```
+
+## Driver protocol (v1), in brief
+
+JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it. Requests: `hello`,
+`reset {fixture}`, `perform {machine, action, instance, actor, role, args, expect}`,
+`advance {machine, action, instance, actor, role, args, expect, clockBy, clockTo}`,
+`observe {machine, instance}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
+`refused` (`code`, `uncoded`), `unsupported`, `fault`; an observe reply carries `state` and `fields`. The
+README's "A driver" section has the semantics.
+
+- **reset** may answer `unsupported` when the build cannot set up the fixture: the scenario is
+  `not_checked` (`fixture-unsupported`), not an error. A fault stays an error.
+- **advance** is time passing: an environment action that declares a `clock` is sent as `advance`, not
+  `perform`. The driver moves the system's clock by `clockBy` (ISO 8601, such as `P7D`) or to `clockTo` (a
+  named instant it resolves for its fixture, such as `deadline`), or as far as it knows the action needs
+  when neither is given, and answers `done` once the product has acted on it. It is sent only when the
+  hello reply lists `clock` in `capabilities`; otherwise, or when the driver answers `unsupported` (the
+  build exposes no test clock), the scenario is `not_checked` (`unsupported`). `refused` to time passing is
+  a driver fault. A DriverKit handler that does not override `AdvanceAsync` answers `unsupported`.
+- **no surface**: a move marked `surface="api"` is never sent on another adapter (see the README's
+  model reference).
+
+### Model syntax added in 1.1
+
+```kdl
+action "resume" {
+    move from="Stopped" to="Running"
+    move from="Running" to="Running" surface="api"   // the ui has no control for the no-op
+    requires "self is Stopped or week is Open"       // self: the acting instance
+}
+action "reactivate" {
+    move from="ArchivedActive" to="Active" {
+        effect machine="Invitation" from="Hidden" to="Spent"   // only when this move is taken
+    }
+    move from="ArchivedPending" to="Pending" {
+        effect instance="latest" from="Void" to="Current"
+    }
+}
+action "autoLock" environment=#true {
+    move from="Open" to="Closed"
+    roles "time"
+    clock to="deadline"                              // or clock by="P7D", or a bare clock
+}
+```
+
+- `surface="a b"` on a move names the adapters that can perform it. On any other adapter a move that
+  changes nothing (same state, no effect that changes a world, only `keep` data ops, no reports) is passed
+  over, and one that changes something stops the scenario as `not_checked` (`no-surface`). Not allowed on an
+  environment action.
+- `requires` may read `self` (`self is X`, `self in (A, B)`), the acting instance; not on a creating action,
+  whose instance does not exist yet. Guards still read states only.
+- `effect` inside a `move { }` applies only when that move is taken, after the action's own effects.
+- `clock` (`by=` or `to=`, not both) makes an `environment=#true` action time passing, sent as `advance`.

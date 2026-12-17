@@ -1,0 +1,48 @@
+// A sample model: a purchase order a customer drafts and a manager decides.
+// statewalk check samples/order/order.kdl
+model "order"
+fixture "empty-store"
+
+actor "cara" role="customer"
+actor "max" role="manager"
+
+machine "Order" {
+    state "None" unborn=#true description="not drafted yet"
+    state "Draft" initial=#true
+    state "Submitted"
+    state "Approved" terminal=#true
+    state "Rejected"
+    state "Cancelled" terminal=#true
+
+    instance "o1" initial="None"
+    instance "o2" initial="None"
+
+    action "draft" creates=#true {
+        move from="None" to="Draft"
+        roles "customer"
+    }
+    action "submit" {
+        move from="Draft" to="Submitted"
+        roles "customer"
+        param "note" type="string" default="please"
+    }
+    action "approve" {
+        move from="Submitted" to="Approved"
+        roles "manager"
+    }
+    action "reject" {
+        move from="Submitted" to="Rejected"
+        roles "manager"
+    }
+    action "revise" {
+        move from="Rejected" to="Draft"
+        roles "customer"
+    }
+    action "cancel" {
+        move from="Draft" to="Cancelled"
+        move from="Rejected" to="Cancelled"
+        roles "customer"
+    }
+}
+
+invariant "approved-orders-are-bounded" "count(Order, Approved) <= 2"

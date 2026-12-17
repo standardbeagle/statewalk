@@ -1,0 +1,36 @@
+# Changelog
+
+## 1.1.1 (2026-12-17)
+
+- **A quoted string field value is refused at load.** `field "folder" type="string" initial="'inbox'"` loaded, and its
+  value carried the quotes, so every observation differed and every scenario failed at reset. It is now a load error
+  that names what to write: `initial="inbox"`.
+
+## 1.1.0 (2026-11-30)
+
+- **Fixtures a build lacks.** A driver's `reset` may answer `unsupported`; the scenario is NOT CHECKED
+  (`fixture-unsupported`), naming the reset, never failed.
+- **Moves with no surface.** `surface="api"` on a move names the adapters that can perform it. On any other
+  adapter it is never sent, and coverage counts it satisfied (`no_surface`).
+- **Self guards.** `requires "self is Stopped"` reads the acting instance.
+- **Per-move effects.** A `move { }` block holds its own data ops and `effect`s.
+- **A clock.** `clock by="P7D"` or `clock to="deadline"` on an environment action; the runner sends it as
+  `advance` to a driver whose `hello` lists the `clock` capability.
+- The tool rolls forward to a newer .NET runtime when a host has no .NET 10.
+
+## 1.0.0 (2026-11-30)
+
+The first release.
+
+- Lifecycle models in KDL: machines, states (`initial`, `terminal`, `unborn`, `observe-as`), typed fields,
+  actions with moves, roles, guards, effects, parameters with domains, reported values, refusal codes,
+  controls and `no-route` roles; invariants.
+- `check` explores every reachable world and data value within bounds and writes TLA+, a TLC config and a
+  Mermaid diagram. `tlc` runs TLC in a container.
+- `gen` writes scenarios covering every transition, every pair of transitions, every forbidden attempt and
+  every parameter boundary.
+- `run` drives scenarios through a driver over JSON lines, compares the product with the model after every
+  step, and reports the shortest path that reproduces a mismatch.
+- `contract` prints what a product builder or driver author needs.
+- `--json` on every command, and stable exit codes (0 pass, 1 failures, 2 input error, 3 fault).
+- `Statewalk.DriverKit`, the protocol and a host loop for .NET drivers.

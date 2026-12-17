@@ -1,0 +1,16 @@
+name: Feature request
+description: Something statewalk should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to test, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: A `statewalk.kdl` snippet or a command line you wish worked is the clearest way to say it.

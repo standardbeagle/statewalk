@@ -1,0 +1,251 @@
+namespace Statewalk.Model;
+
+/// <summary>
+/// A state of a machine. Terminal and unborn states may have no step out without being a deadlock.
+/// <paramref name="Observe"/> is the contract's sentence for how a person or a client sees the state
+/// (for example "the row shows the Running badge"); <paramref name="ObserveAs"/> is the name the driver
+/// answers with, shared by states the product shows the same way.
+/// </summary>
+public sealed record StateDef(string Name, bool Terminal, bool Unborn, string ObserveAs, string? Description, string? Observe = null);
+
+/// <summary>
+/// One move of an action: the acting instance goes from <see cref="From"/> to <see cref="To"/>. Its
+/// <see cref="Data"/> ops and <see cref="Effects"/> apply only when this move is the one taken, after the
+/// action's own. <see cref="Surface"/>, when declared, names the adapters that have a way to perform the
+/// move (<c>surface="api"</c>); every other adapter has none, so the runner never asks it to (a no-op move
+/// is passed over, any other move is not checked) and coverage counts the move as satisfied there.
+/// </summary>
+public sealed record Move(string From, string To, IReadOnlyList<DataOp>? Data = null)
+{
+    public IReadOnlyList<DataOp> DataOps => Data ?? [];
+
+    public IReadOnlyList<Effect> Effects { get; init; } = [];
+
+    /// <summary>The adapters with a way to perform the move; null: every adapter.</summary>
+    public IReadOnlyList<string>? Surface { get; init; }
+
+    /// <summary>False only when the move declares a surface and the adapter is not in it (a null adapter has every surface).</summary>
+    public bool HasSurface(string? adapter) => Surface == null || adapter == null || Surface.Contains(adapter);
+}
+
+/// <summary>
+/// How an environment action moves the system's clock: by a duration (<see cref="By"/>, ISO 8601 such
+/// as <c>P7D</c>) or to a named instant the driver resolves for its fixture (<see cref="To"/>, such as
+/// <c>deadline</c>), or, with neither, as far as the driver knows the action needs. The runner sends such
+/// a step as <c>advance</c>, to a driver whose hello lists the <c>clock</c> capability.
+/// </summary>
+public sealed record ClockDef(string? By, string? To);
+
+/// <summary>
+/// A change an action makes to instances other than the one it acts on. With <see cref="Instance"/> it
+/// changes that instance; with <see cref="Machine"/> it changes every other instance of the machine that
+/// is in <see cref="From"/>. An instance not in <see cref="From"/> is left as it is.
+/// </summary>
+public sealed record Effect(string? Instance, string? Machine, string From, string To);
+
+/// <summary>
+/// A parameter an action takes. Its domain is typed: <c>int</c> and <c>minutes</c> may declare
+/// <see cref="Min"/> and <see cref="Max"/>, <c>string</c> may declare <see cref="MinLength"/> and
+/// <see cref="MaxLength"/>, <c>choice</c> lists its choices, <c>bool</c> is true or false. A value
+/// outside the domain is an attempt the model forbids (reason <c>param</c>); <see cref="Refusal"/> is the
+/// code the product answers it with, when the spec names one. Generation varies each parameter over its
+/// boundary values and one value of each class (<see cref="Params"/>).
+/// </summary>
+public sealed record ParamDef(
+    string Name,
+    string Type,
+    string? Default,
+    IReadOnlyList<string> Choices,
+    long? Min = null,
+    long? Max = null,
+    long? MinLength = null,
+    long? MaxLength = null,
+    string? Refusal = null,
+    string? Description = null)
+{
+    public bool IsInt => Type is "int" or "minutes";
+}
+
+/// <summary>
+/// A value the driver reports in its <c>done</c> reply's <c>fields</c> (for example the minutes a timer
+/// ran by the driver's own clock), which data ops read as <c>reported.NAME</c>. <see cref="Min"/>,
+/// <see cref="Max"/> and <see cref="Default"/> bound it for model checking.
+/// </summary>
+public sealed record ReportDef(string Name, string Type, long? Min, long? Max, string? Default, string? Description);
+
+/// <summary>
+/// A typed value every instance of a machine carries: <c>int</c>, <c>minutes</c> (an int the product may
+/// show as <c>H:MM</c>) or <c>string</c>. <see cref="Tolerance"/> is how far an observed int may be from
+/// the model's and still agree (for values that depend on real time). <see cref="Bound"/> limits model
+/// checking: no step is explored from a world where the value exceeds it.
+/// </summary>
+public sealed record FieldDef(string Name, string Machine, string Type, object Initial, long Tolerance, long? Bound, string? Observe, string? Description)
+{
+    public bool IsInt => Type is "int" or "minutes";
+}
+
+/// <summary>
+/// One change to a field: <c>set</c> (to a value), <c>add</c> (an int value, saturating at <see cref="Cap"/>
+/// when one is declared) or <c>keep</c> (states that the field does not change; every field an action
+/// does not set or add is kept anyway). <see cref="Instance"/> null means the instance the action acts on.
+/// Values are read from the world before the step.
+/// </summary>
+public sealed record DataOp(string Kind, string? Instance, string Field, Expr? Value, string? ValueText, long? Cap, int Line)
+{
+    public string Target => Instance == null ? Field : $"{Instance}.{Field}";
+
+    public override string ToString() => Kind switch
+    {
+        "keep" => $"keep {Target}",
+        "add" => $"add {Target} {ValueText}{(Cap == null ? "" : $" (cap {Cap})")}",
+        _ => $"set {Target} {ValueText}",
+    };
+}
+
+/// <summary>
+/// A refusal code the spec names for an action, and when the product answers with it: the instance's
+/// states (<see cref="From"/>; empty for any), the model's reason (<c>state</c>, <c>guard</c>, <c>role</c>
+/// or <c>param</c>) and the actor's role. <see cref="Text"/> is the spec's copy for it, when it names one.
+/// </summary>
+public sealed record RefusalDef(string Code, IReadOnlyList<string> From, string? Reason, string? Role, string? Text, string? Description)
+{
+    public bool Matches(string fromState, string reason, string role) =>
+        (From.Count == 0 || From.Contains(fromState)) && (Reason == null || Reason == reason) && (Role == null || Role == role);
+}
+
+/// <summary>
+/// An accessible control a person uses for an action: the names of the controls in order (a sidebar
+/// button, then a dialog's submit). <see cref="Adapter"/> and <see cref="From"/> narrow where it applies.
+/// </summary>
+public sealed record ControlDef(IReadOnlyList<string> Names, string? Adapter, IReadOnlyList<string> From, string? Description);
+
+/// <summary>
+/// An action of a machine. <see cref="Creates"/> marks an action that brings an instance into being
+/// (its moves leave an unborn state). <see cref="Environment"/> marks something the world does (time
+/// passing) that the product cannot refuse, so refusal checks never try it.
+/// <paramref name="RequiresIsBound"/>: the requires expresses the model's own bound (an instance it does
+/// not declare), not a product rule, so a world where it fails is never probed for a refusal.
+/// </summary>
+public sealed record ActionDef(
+    string Name,
+    string Machine,
+    IReadOnlyList<Move> Moves,
+    IReadOnlyList<string> Roles,
+    Expr? Requires,
+    string? RequiresText,
+    IReadOnlyList<Effect> Effects,
+    IReadOnlyList<ParamDef> Params,
+    bool Creates,
+    bool Environment,
+    string? Description,
+    bool RequiresIsBound = false)
+{
+    /// <summary>Data ops that apply whichever move is taken.</summary>
+    public IReadOnlyList<DataOp> DataOps { get; init; } = [];
+
+    public IReadOnlyList<ReportDef> Reports { get; init; } = [];
+
+    public IReadOnlyList<RefusalDef> RefusalCodes { get; init; } = [];
+
+    public IReadOnlyList<ControlDef> Controls { get; init; } = [];
+
+    /// <summary>Roles that have no route to even attempt the action: their refusal probes are listed not checked, never sent.</summary>
+    public IReadOnlyList<string> NoRoute { get; init; } = [];
+
+    /// <summary>For an environment action that is time passing: how the driver moves the clock (sent as <c>advance</c>).</summary>
+    public ClockDef? Clock { get; init; }
+
+    /// <summary>The effects of the move taken from a state: the action's, then the move's own.</summary>
+    public IEnumerable<Effect> EffectsFrom(string state) =>
+        Moves.FirstOrDefault(m => m.From == state) is { } mv ? Effects.Concat(mv.Effects) : Effects;
+
+    /// <summary>Every effect the action may make, whichever move is taken.</summary>
+    public IEnumerable<Effect> AllEffects => Effects.Concat(Moves.SelectMany(m => m.Effects));
+
+    public bool AllowsRole(string role) => Roles.Count == 0 || Roles.Contains(role);
+
+    /// <summary>The data ops that apply when the acting instance leaves <paramref name="from"/>: the action's, then the move's.</summary>
+    public IEnumerable<DataOp> DataOpsFrom(string from) =>
+        DataOps.Concat(Moves.FirstOrDefault(m => m.From == from)?.DataOps ?? []);
+
+    public IEnumerable<DataOp> AllDataOps => DataOps.Concat(Moves.SelectMany(m => m.DataOps));
+
+    /// <summary>The spec's code for a refusal of this action, or null when the model names none.</summary>
+    public string? RefusalCodeFor(string fromState, string reason, string role) =>
+        RefusalCodes.FirstOrDefault(r => r.Matches(fromState, reason, role))?.Code;
+}
+
+public sealed record InstanceDef(string Name, string Machine, string Initial);
+
+public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IReadOnlyList<InstanceDef> Instances, IReadOnlyList<ActionDef> Actions)
+{
+    public IReadOnlyList<FieldDef> Fields { get; init; } = [];
+
+    public StateDef State(string name) => States.First(s => s.Name == name);
+
+    public bool HasState(string name) => States.Any(s => s.Name == name);
+
+    public FieldDef? Field(string name) => Fields.FirstOrDefault(f => f.Name == name);
+}
+
+public sealed record ActorDef(string Name, string Role);
+
+/// <summary>
+/// A rule that must hold in every reachable world. With <see cref="Machine"/> it is declared inside a
+/// machine and holds for each of its instances that exists (is not unborn), with <c>self</c> and bare
+/// field names meaning that instance.
+/// </summary>
+public sealed record InvariantDef(string Name, string Text, Expr Expr, string? Machine = null)
+{
+    /// <summary>True when the rule reads a field, so only data checks (the runner, data exploration, TLC) can judge it.</summary>
+    public bool ReadsData => Expr.Names().Any(n => n.Kind is "field");
+}
+
+/// <summary>A typed model of one or more lifecycles: the single source the checks, exports and runner read.</summary>
+public sealed record Model(
+    string Name,
+    string? Fixture,
+    IReadOnlyList<MachineDef> Machines,
+    IReadOnlyList<ActorDef> Actors,
+    IReadOnlyList<InvariantDef> Invariants,
+    string SourceFile)
+{
+    private Dictionary<string, int>? _instanceIndex;
+    private Dictionary<(string, string), int>? _slotIndex;
+
+    /// <summary>Every instance across machines, in declaration order: the slots of a <see cref="World"/>.</summary>
+    public IReadOnlyList<InstanceDef> Instances { get; } = Machines.SelectMany(m => m.Instances).ToList();
+
+    /// <summary>Every (instance, field) pair, in declaration order: the slots of a <see cref="DataValues"/>.</summary>
+    public IReadOnlyList<(InstanceDef Instance, FieldDef Field)> DataSlots { get; } =
+        Machines.SelectMany(m => m.Instances.SelectMany(i => m.Fields.Select(f => (i, f)))).ToList();
+
+    public bool HasData => DataSlots.Count > 0;
+
+    public IEnumerable<ActionDef> Actions => Machines.SelectMany(m => m.Actions);
+
+    public MachineDef Machine(string name) => Machines.First(m => m.Name == name);
+
+    public MachineDef MachineOf(string instance) => Machine(Instances[IndexOf(instance)].Machine);
+
+    public int IndexOf(string instance)
+    {
+        _instanceIndex ??= Instances.Select((inst, i) => (inst.Name, i)).ToDictionary(p => p.Name, p => p.i, StringComparer.Ordinal);
+        return _instanceIndex.TryGetValue(instance, out var i) ? i : -1;
+    }
+
+    /// <summary>The data slot of an instance's field, or -1.</summary>
+    public int SlotOf(string instance, string field)
+    {
+        _slotIndex ??= DataSlots.Select((s, i) => (s, i)).ToDictionary(p => (p.s.Instance.Name, p.s.Field.Name), p => p.i);
+        return _slotIndex.TryGetValue((instance, field), out var i) ? i : -1;
+    }
+
+    public ActorDef? Actor(string name) => Actors.FirstOrDefault(a => a.Name == name);
+
+    public ActionDef? Action(string name) => Actions.FirstOrDefault(a => a.Name == name);
+
+    public World Initial => new(Instances.Select(i => i.Initial).ToArray());
+
+    public DataValues InitialData => new(DataSlots.Select(s => s.Field.Initial).ToArray());
+}
