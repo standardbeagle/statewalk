@@ -497,10 +497,10 @@ export class HookSession<P = any, R = any, S = any> {
           : this.spec.props
             ? this.spec.props(args, this.props, { kit, setup })
             : ({ ...(this.props as any), ...args } as P);
-        const before = tracker().effectRuns;
+        const before = tracker().keyedEffectRuns;
         this.props = props;
         await this.inAct(() => this.harness!.rerender(props));
-        if (same) this.churn += tracker().effectRuns - before;
+        if (same) this.churn += tracker().keyedEffectRuns - before;
         return { result: 'done' };
       }
       case 'unmount': {
@@ -610,7 +610,8 @@ export class HookSession<P = any, R = any, S = any> {
    *                       StrictMode remount that subscribed twice
    *   stale         the shown result is from a request older than one that has since resolved
    *   cleanupFaults a cleanup that ran twice for one effect run
-   *   churn         effect runs caused by re-rendering with equal props (unstable dependencies)
+   *   churn         runs of effects with a dependency array caused by re-rendering with equal props
+   *                 (unstable dependencies); an effect with no array runs every render by design
    *   renderErrors  1 when a render threw
    *
    * and the raw counts liveTimers, liveListeners, liveObservers, liveSubscriptions, inFlight,

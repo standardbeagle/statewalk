@@ -84,6 +84,19 @@ describe('lifetime fields', () => {
     expect((await drive(spec(false), [['mount'], ['unmount']])).leaks).toBe(1);
   });
 
+  it('churn ignores an effect with no dependency array: it runs every render by design', async () => {
+    function useLatest(value: number) {
+      const ref = useRef(value);
+      useEffect(() => {
+        ref.current = value;
+      });
+      return ref;
+    }
+    const spec = defineHookDriver({ name: 'latest', hook: () => useLatest(1) });
+    const f = await drive(spec, [['mount'], ['rerender_same'], ['rerender_same']]);
+    expect(f.churn).toBe(0);
+  });
+
   it('churn counts effect runs caused by a re-render with equal props', async () => {
     const calls = vi.fn();
     const spec = defineHookDriver({ name: 'unstable', hook: () => useUnstable(calls) });
