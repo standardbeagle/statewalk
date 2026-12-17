@@ -293,6 +293,8 @@ action "autoLock" environment=#true {
   over, and one that changes something stops the scenario as `not_checked` (`no-surface`). Not allowed on an
   environment action.
 - `requires` may read `self` (`self is X`, `self in (A, B)`), the acting instance; not on a creating action,
-  whose instance does not exist yet. Guards still read states only.
+  whose instance does not exist yet. It may also name which instance acts: `self == pA`, `self != pA`, or
+  `self is pA` / `self in (pA, pB)` where the names are instances of the machine and not its states (a name that
+  is both reads as the state). The TLA+ export resolves it per instance.
 - `effect` inside a `move { }` applies only when that move is taken, after the action's own effects.
 - `clock` (`by=` or `to=`, not both) makes an `environment=#true` action time passing, sent as `advance`.

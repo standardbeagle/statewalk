@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 (2026-12-17)
+
+- **A guard can name the acting instance.** Two instances of one machine that share an action (two threads, two
+  polls, two requests) can now differ by which one acts: `requires "self == pA and ..."`, `self != pA`, or
+  `self is pA` / `self in (pA, pB)` when the names are instances rather than states. A name that is both still
+  reads as the state. Before, `self is pA` was refused (`machine 'Poll' has no state 'pA'`), and the workaround was
+  one machine per instance with every action duplicated. (standardbeagle/testwalk#6)
+
 ## 1.1.2 (2026-12-17)
 
 - **First release on nuget.org.** Releases are published through nuget.org trusted publishing; no API key is stored.

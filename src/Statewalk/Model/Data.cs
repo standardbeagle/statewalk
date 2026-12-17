@@ -118,7 +118,7 @@ public static class Values
     {
         IntLit or Count => "int",
         StrLit or SelfName => "string",
-        BoolLit or InState or Compare or Logic => "bool",
+        BoolLit or InState or SelfIs or Compare or Logic => "bool",
         FieldRef f => FieldOf(model, f, selfMachine)?.IsInt switch { true => "int", false => "string", null => null },
         ParamRef p => action?.Params.FirstOrDefault(x => x.Name == p.Name) is { } pd ? pd.IsInt ? "int" : "string" : null,
         ReportedRef r => action?.Reports.FirstOrDefault(x => x.Name == r.Name) is { } rd ? rd.Type is "int" or "minutes" ? "int" : "string" : null,

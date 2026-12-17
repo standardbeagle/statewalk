@@ -261,6 +261,8 @@ public static class TlaExport
             IntLit i => i.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
             StrLit s => Q(s.Value),
             SelfName => Q(self ?? ""),
+            // Each instance's action gets its own copy of the guard, so which instance acts is known here.
+            SelfIs w => (self is not null && w.Instances.Contains(self)) != w.Negated ? "TRUE" : "FALSE",
             FieldRef f => F(f.Instance is null or "self" ? Inst("self") : f.Instance, f.Field),
             ParamRef p => "p_" + Ident(p.Name),
             ReportedRef r => "r_" + Ident(r.Name),
