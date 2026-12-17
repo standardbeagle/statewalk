@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A driver kit for React hooks** (`drivers/react-hooks`, guide in `docs/react-hooks.md`). It runs under Vitest
+  with `renderHook`: mount (optionally in StrictMode), rerender, unmount, requests settled in any order, fake
+  timers, subscriptions, a virtual-router or react-router harness, and calls on what the hook returns. Each
+  observation adds lifetime fields: updates after unmount, resources alive after unmount, duplicate listeners,
+  stale responses and effect churn. Not on npm: projects vendor it with `vendor.mjs`. The CLI and model language
+  are unchanged.
+
 ## 1.2.0 (2026-12-17)
 
 - **A guard can name the acting instance.** Two instances of one machine that share an action (two threads, two
