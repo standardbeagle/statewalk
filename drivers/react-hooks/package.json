@@ -1,0 +1,37 @@
+{
+  "name": "@statewalk/react-hooks",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A statewalk driver kit for React hooks: lifecycle, deferred requests, timers, subscriptions and routers, run under Vitest",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "statewalk-react-driver": "./cli/statewalk-react-driver.mjs"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@testing-library/react": ">=14",
+    "react": ">=18",
+    "react-dom": ">=18",
+    "vitest": ">=3"
+  },
+  "devDependencies": {
+    "@standardbeagle/virtual-router": "1.2.0",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.3.0",
+    "@testing-library/dom": "10.4.1",
+    "jsdom": "31.3.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-router": "7.18.8",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

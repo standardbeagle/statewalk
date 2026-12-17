@@ -164,6 +164,9 @@ A perform answers in one of four ways:
   allows, the scenario ends NOT CHECKED: never passed, never an error, never a failed exit code.
 - `fault`, when the driver broke. This is never a product verdict.
 
+React hooks have a driver kit of their own, run under Vitest: `drivers/react-hooks`, described in
+[docs/react-hooks.md](docs/react-hooks.md).
+
 A .NET driver references `Statewalk.DriverKit` and implements `IDriverHandler`. See `samples/order` for a
 toy one. [testwalk's members sample](https://github.com/standardbeagle/testwalk/tree/main/samples/members) is a
 Python driver that drives a running web app over HTTP. statewalk never

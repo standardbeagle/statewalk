@@ -29,6 +29,17 @@ jobs:
         run: dotnet build Statewalk.slnx -c Release
       - name: test
         run: dotnet test Statewalk.slnx -c Release --no-build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: react-hooks driver kit
+        working-directory: drivers/react-hooks
+        env:
+          STATEWALK: dotnet ${{ github.workspace }}/src/Statewalk/bin/Release/net10.0/Statewalk.dll
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit -p .
+          npx vitest run
       - name: pack
         run: |
           dotnet pack src/Statewalk -c Release --no-build -o nupkg
