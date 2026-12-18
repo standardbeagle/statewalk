@@ -8,6 +8,10 @@
   observation adds lifetime fields: updates after unmount, resources alive after unmount, duplicate listeners,
   stale responses and effect churn. Not on npm: projects vendor it with `vendor.mjs`. The CLI and model language
   are unchanged.
+- **`statewalk tlc` runs TLC as the caller.** Its container ran as root, so after a violation it left
+  `<out>/states/` behind owned by root, which the caller could not remove (and a test runner's teardown failed on).
+  It now runs with `--user <uid>:<gid>` and keeps TLC's state on the container's own disk (`-metadir /tmp/tlc`).
+  (statewalk#6)
 
 ## 1.2.0 (2026-12-17)
 

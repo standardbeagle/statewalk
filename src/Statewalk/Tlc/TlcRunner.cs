@@ -44,20 +44,13 @@ public static class TlcRunner
         await File.WriteAllTextAsync(Path.Combine(outDir, module + ".tla"), TlaExport.Module(model), ct);
         await File.WriteAllTextAsync(Path.Combine(outDir, module + ".cfg"), TlaExport.Config(model), ct);
         var jar = await EnsureJarAsync(log: log);
-        var runId = Environment.GetEnvironmentVariable("TMAN_RUN_ID") ?? "";
         var psi = new ProcessStartInfo("docker")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
-        foreach (var a in new[]
-                 {
-                     "run", "--rm", "--label", $"tman.run={runId}", "--network", "none",
-                     "-v", $"{Path.GetFullPath(outDir)}:/spec", "-v", $"{jar}:/opt/tla2tools.jar:ro", "-w", "/spec",
-                     image, "java", "-XX:+UseParallelGC", "-cp", "/opt/tla2tools.jar", "tlc2.TLC",
-                     "-workers", "1", "-cleanup", "-config", module + ".cfg", module + ".tla",
-                 })
+        foreach (var a in DockerArgs(outDir, jar, image, module, CallerUser(), Environment.GetEnvironmentVariable("TMAN_RUN_ID") ?? ""))
             psi.ArgumentList.Add(a);
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("docker did not start");
         var stdout = p.StandardOutput.ReadToEndAsync(ct);
@@ -67,6 +60,32 @@ public static class TlcRunner
         await File.WriteAllTextAsync(Path.Combine(outDir, "tlc.out"), output, ct);
         return Parse(output, p.ExitCode);
     }
+
+    /// <summary>
+    /// The container's arguments. It runs as the caller (<paramref name="user"/>, <c>uid:gid</c>), so whatever TLC
+    /// writes into the mounted out directory is the caller's to remove; TLC's own state (<c>-metadir</c>) stays on the
+    /// container's disk and goes with it, so a run that found a violation leaves no <c>states/</c> behind.
+    /// </summary>
+    public static List<string> DockerArgs(string outDir, string jar, string image, string module, string? user, string runId)
+    {
+        var argv = new List<string> { "run", "--rm", "--label", $"tman.run={runId}", "--network", "none" };
+        if (user is not null) argv.AddRange(["--user", user, "-e", "HOME=/tmp"]);
+        argv.AddRange([
+            "-v", $"{Path.GetFullPath(outDir)}:/spec", "-v", $"{jar}:/opt/tla2tools.jar:ro", "-w", "/spec",
+            image, "java", "-XX:+UseParallelGC", "-cp", "/opt/tla2tools.jar", "tlc2.TLC",
+            "-workers", "1", "-cleanup", "-metadir", "/tmp/tlc", "-config", module + ".cfg", module + ".tla",
+        ]);
+        return argv;
+    }
+
+    /// <summary>The caller as <c>uid:gid</c>, on Linux; null elsewhere (where docker maps the user itself).</summary>
+    public static string? CallerUser() => OperatingSystem.IsLinux() ? $"{geteuid()}:{getegid()}" : null;
+
+    [System.Runtime.InteropServices.DllImport("libc")]
+    private static extern uint geteuid();
+
+    [System.Runtime.InteropServices.DllImport("libc")]
+    private static extern uint getegid();
 
     private static readonly Regex StatesLine = new(@"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found", RegexOptions.Compiled);
     private static readonly Regex StateHeader = new(@"^State (\d+): (.*)$", RegexOptions.Compiled);
