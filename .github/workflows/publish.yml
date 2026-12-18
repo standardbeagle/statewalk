@@ -2,7 +2,7 @@ name: release
 
 # Publishes Statewalk and Statewalk.DriverKit to nuget.org for a v* tag pushed to this repository.
 # It uses nuget.org trusted publishing: no API key is stored anywhere. NuGet/login trades this job's GitHub OIDC
-# token for a one-hour key, which nuget.org grants only to this repository, this workflow file and the `release`
+# token for a one-hour key, which nuget.org grants only to this repository, this workflow file and the `production`
 # environment. That environment is limited to v* tags.
 # The repository variable NUGET_USER holds the nuget.org profile name that owns the trusted publishing policy.
 on:
