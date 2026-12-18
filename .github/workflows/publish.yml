@@ -16,7 +16,7 @@ jobs:
   publish:
     if: github.repository == 'standardbeagle/statewalk'
     runs-on: ubuntu-latest
-    environment: release
+    environment: production
     permissions:
       contents: read
       id-token: write   # the OIDC token NuGet/login exchanges for a short-lived key
