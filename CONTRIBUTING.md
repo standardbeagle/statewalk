@@ -35,10 +35,10 @@ depends on the workflow files, which a fork's pull request can edit:
 The `runs-on:` expressions in `.github/workflows/` send an honest fork pull request to hosted runners so it
 works. They do not stop a dishonest one.
 
-Releases (`release.yml`) run only for a `v*` tag pushed to this repository, in the `release` environment, which is
+Releases (`publish.yml`) run only for a `v*` tag pushed to this repository, in the `release` environment, which is
 limited to v* tags. Publishing uses nuget.org trusted publishing: no API key is
 stored. The job trades its GitHub OIDC token for a one-hour key that nuget.org grants only to this repository's
-`release.yml` in the `release` environment.
+`publish.yml` in the `release` environment.
 
 ## Licence
 
