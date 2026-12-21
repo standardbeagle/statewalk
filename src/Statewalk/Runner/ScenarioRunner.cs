@@ -29,9 +29,13 @@ public sealed record RunOptions
 /// over what it observed. An int field that agrees within its tolerance re-anchors the model's value to the
 /// observed one, so real-time noise never accumulates across steps.
 /// </summary>
-public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions options, Coverage coverage, TextWriter? log = null)
+/// <remarks>
+/// With <see cref="RunOptions.Refusals"/>, each forbidden attempt is tried once per reachable world per run: runners
+/// that share one <see cref="ProbeClaims"/> (one per <c>run</c>, across <c>--jobs</c> workers) share that ledger.
+/// </remarks>
+public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions options, Coverage coverage, TextWriter? log = null, ProbeClaims? probes = null)
 {
-    private readonly HashSet<string> _probed = [];
+    private readonly ProbeClaims _probes = probes ?? new ProbeClaims();
 
     private sealed class Ctx
     {
@@ -386,7 +390,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     {
         foreach (var probe in Refusals.In(model, ctx.World).ToList())
         {
-            if (!_probed.Add($"{ctx.World}#{probe.Step}")) continue;
+            if (!_probes.TryClaim($"{ctx.World}#{probe.Step}")) continue;
             await ProbeAsync(ctx, probe, new Dictionary<string, string>(), null, ct);
         }
     }
