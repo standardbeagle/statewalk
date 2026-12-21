@@ -184,6 +184,50 @@ public class StateSpaceTests
     }
 
     [Fact]
+    public void Every_requires_of_an_action_must_hold_not_only_the_last()
+    {
+        // 1.3.0 kept only the last `requires` of an action: "go" moved with x Off, and a model that wrote its guard in
+        // two lines passed on states it meant to exclude (dev-setup's ci-wait, 2026-12-21).
+        var m = Models.Load("""
+            model "two-requires"
+            actor "a" role="r"
+            machine "S" {
+                state "Off" initial=#true terminal=#true
+                state "On" terminal=#true
+                instance "x" initial="Off"
+                instance "y" initial="Off"
+                action "on" { move from="Off" to="On"; }
+            }
+            machine "A" {
+                state "Idle" initial=#true terminal=#true
+                state "Moved" terminal=#true
+                instance "a" initial="Idle"
+                action "go" { move from="Idle" to="Moved"; requires "x is On"; requires "y is On"; }
+            }
+            invariant "moved-only-when-both" "a is Moved => (x is On and y is On)"
+            """);
+        var space = StateSpace.Explore(m);
+        Assert.DoesNotContain(space.Violations, v => v.Kind == "invariant");
+        Assert.Equal("(x is On) and (y is On)", m.Action("go")!.RequiresText);
+    }
+
+    [Fact]
+    public void A_bound_requires_and_a_plain_one_on_one_action_are_refused()
+    {
+        var e = Assert.ThrowsAny<Exception>(() => Models.Load("""
+            model "mixed"
+            actor "a" role="r"
+            machine "S" {
+                state "Off" initial=#true terminal=#true
+                state "On" terminal=#true
+                instance "x" initial="Off"
+                action "go" { move from="Off" to="On"; requires "x is Off" bound=#true; requires "x is Off"; }
+            }
+            """));
+        Assert.Contains("requires", e.Message);
+    }
+
+    [Fact]
     public void Navigate_uses_only_the_named_actors_steps()
     {
         var path = Planner.To(M, M.Initial, "link1", "Void")!;
