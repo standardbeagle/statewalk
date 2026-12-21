@@ -165,7 +165,14 @@ A perform answers in one of four ways:
 - `fault`, when the driver broke. This is never a product verdict.
 
 `run --jobs N` starts N copies of the driver and runs one scenario on each at a time, reporting in scenario
-order. Each copy must stand alone (its own directory, data and ports), since two resets run at once.
+order. Each copy must stand alone (its own directory, data and ports), since two resets run at once. Two things
+differ from a serial run:
+
+- With `--refusals`, each forbidden attempt is still tried once per reachable world, but which scenario tries it
+  depends on timing. A failing refusal probe can therefore be reported on a different scenario from one run to
+  the next. Pass or fail, the counts and the coverage do not change.
+- A driver that crashes fails the scenario it was running as an error (exit 3). That scenario is not retried,
+  the crashed driver takes no more, and the other drivers finish the rest.
 
 React hooks have a driver kit of their own, run under Vitest: `drivers/react-hooks`, described in
 [docs/react-hooks.md](docs/react-hooks.md).
