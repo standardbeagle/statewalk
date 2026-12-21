@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.1 (2026-12-21)
+
 - **Every `requires` of an action holds.** An action with two or more `requires` lines kept only the last, so a guard
   written in two lines let the action through on states the others excluded, and a model could pass `check` on states
   it meant to rule out. They are now one guard joined with `and` (shown so in `contract` and `export`). An action whose
