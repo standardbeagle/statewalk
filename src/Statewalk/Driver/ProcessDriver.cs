@@ -9,7 +9,7 @@ namespace Statewalk.Driver;
 /// driver's log, copied to <c>log</c>. Each request has a deadline; a missed deadline, a malformed
 /// line or the process exiting is a <c>fault</c> reply, never a hang.
 /// </summary>
-public sealed class ProcessDriver : IDriver
+public sealed class ProcessDriver : IDriver, IDriverLifetime
 {
     private readonly Process _process;
     private readonly TimeSpan _deadline;
@@ -18,7 +18,7 @@ public sealed class ProcessDriver : IDriver
     private readonly Task _stderrPump;
     private int _nextId;
 
-    private ProcessDriver(Process process, TimeSpan deadline, TextWriter? log)
+    private ProcessDriver(Process process, TimeSpan deadline, TextWriter? log, string name)
     {
         _process = process;
         _deadline = deadline;
@@ -26,11 +26,18 @@ public sealed class ProcessDriver : IDriver
         _stderrPump = Task.Run(async () =>
         {
             string? line;
-            while ((line = await process.StandardError.ReadLineAsync()) != null) _log?.WriteLine($"[driver] {line}");
+            while ((line = await process.StandardError.ReadLineAsync()) != null) _log?.WriteLine($"[{name}] {line}");
         });
     }
 
-    public static ProcessDriver Start(string command, TimeSpan deadline, TextWriter? log = null, string? workingDirectory = null)
+    /// <summary>The process has exited: every later request is a fault.</summary>
+    public bool HasExited => _process.HasExited;
+
+    /// <summary>The exit code once <see cref="HasExited"/>, else null.</summary>
+    public int? ExitCode => _process.HasExited ? _process.ExitCode : null;
+
+    /// <param name="name">Prefixes each line the driver writes to stderr (<c>[driver]</c> by default; <c>run --jobs</c> numbers them).</param>
+    public static ProcessDriver Start(string command, TimeSpan deadline, TextWriter? log = null, string? workingDirectory = null, string name = "driver")
     {
         var psi = new ProcessStartInfo("/bin/sh")
         {
@@ -45,7 +52,7 @@ public sealed class ProcessDriver : IDriver
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("exec " + command);
         var p = Process.Start(psi) ?? throw new InvalidOperationException($"the driver did not start: {command}");
-        return new ProcessDriver(p, deadline, log);
+        return new ProcessDriver(p, deadline, log, name);
     }
 
     public async Task<Reply> SendAsync(Request request, CancellationToken ct = default)

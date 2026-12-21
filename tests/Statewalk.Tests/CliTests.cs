@@ -111,6 +111,35 @@ public class CliTests : IDisposable
         Assert.Equal("fault", Json(text)["kind"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("65")]
+    [InlineData("-1")]
+    [InlineData("2.5")]
+    [InlineData("four")]
+    public async Task Jobs_outside_1_to_64_exits_2_before_any_driver_starts(string jobs)
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var scenarios = Write("s.feature", "Scenario: x\n  Do start on e1 as olive\n");
+        var marker = Path.Combine(_dir, "started");
+        var (exit, text) = await Cli("run", model, scenarios, "--driver", $"touch {marker}", "--jobs", jobs, "--json");
+        Assert.Equal(2, exit);
+        var j = Json(text);
+        Assert.Equal("usage", j["kind"]!.GetValue<string>());
+        Assert.Contains("--jobs takes a whole number of drivers from 1 to 64", j["message"]!.GetValue<string>());
+        Assert.False(File.Exists(marker));
+    }
+
+    [Fact]
+    public async Task Drivers_that_cannot_start_exit_3_with_jobs_too()
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var scenarios = Write("s.feature", "Scenario: x\n  Do start on e1 as olive\nScenario: y\n  Do start on e1 as olive\nScenario: z\n  Do start on e1 as olive\n");
+        var (exit, text) = await Cli("run", model, scenarios, "--driver", "/bin/false", "--jobs", "3", "--deadline", "5", "--json");
+        Assert.Equal(3, exit);
+        Assert.Equal("fault", Json(text)["kind"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task Gen_and_contract_print_one_json_object()
     {

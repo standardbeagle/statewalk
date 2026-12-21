@@ -42,9 +42,34 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `--junit FILE` | Write JUnit XML (not checked scenarios are `<skipped>`). |
 | `--coverage FILE` | Write the coverage object (the same as `coverage` in `run --json`). |
 | `--deadline SECONDS` | Per-request deadline for the driver (default 120). A late reply is a fault. |
+| `--jobs N` | Run the scenarios on N driver processes at once, 1 to 64 (default 1). See below. |
 | `--no-confirm` | Do not replay a failure's shortest path to confirm it. |
 
 Every command takes `--json`. An unknown option is a usage error.
+
+### `run --jobs N`
+
+`run` starts N copies of the `--driver` command (never more than there are scenarios) and sends each one
+`hello`. Each driver then takes the next scenario not yet started and runs it from its own reset, one scenario
+at a time. Every driver must therefore stand alone: its own working directory, data and ports, so that two
+resets in two processes cannot see each other. One process per driver is the unit; statewalk never shares a
+driver between scenarios that run at the same time.
+
+- **Output is in scenario order.** A scenario's log lines, the results, JUnit, `--json` and the coverage come
+  out in the order of the scenario files and the scenarios in them, never the order they finished in. A
+  scenario's lines are held until every scenario before it has been written, so progress arrives in bursts.
+  With `--jobs 1` (the default) nothing changes: one driver, its lines as they happen.
+- **Counts and exit codes are the same** as a serial run of the same scenarios, and `--deadline` is still per
+  request.
+- **A driver fault stays with its scenario.** A driver whose process exits fails the scenario it was running
+  as an `error` (exit 3) and takes no more scenarios while another driver is alive; stderr names the driver
+  and the scenario. Nothing is retried. When the last driver has exited, each scenario left reports the
+  fault, as in a serial run.
+- **Driver stderr** is prefixed `[driver K]` (`[driver]` with one driver), and the first driver's `hello` is
+  the one reported. A refused `hello` from any of them is a fault (exit 3) before any scenario runs.
+- **`--refusals`** still tries each forbidden attempt once per reachable world per run: the drivers share one
+  ledger. Which scenario tries it depends on which got to that world first, so with more than one driver a
+  refusal failure can be reported on a different scenario from one run to the next. The coverage is the same.
 
 ## Exit codes
 
@@ -118,7 +143,7 @@ path from the initial world.
 ```json
 {
   "schema": "statewalk.run/1", "ok": false, "exitCode": 1, "model": "timer",
-  "driver": "order-sample", "adapter": "api",
+  "driver": "order-sample", "adapter": "api", "jobs": 1,
   "summary": { "scenarios": 12, "passed": 9, "failed": 1, "errors": 0, "notChecked": 2 },
   "scenarios": [
     {
@@ -139,6 +164,9 @@ path from the initial world.
   "coverage": { "…": "see below" }
 }
 ```
+
+`jobs` is the number of drivers the run used: `--jobs`, or the number of scenarios when that is smaller.
+`scenarios` is in scenario order whatever `jobs` is.
 
 `outcome` is one of:
 

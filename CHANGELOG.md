@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`statewalk run --jobs N`** runs a run's scenarios on N driver processes at once (1 to 64, default 1), each
+  started from the `--driver` command and each running one scenario at a time from its own reset. Results, the
+  log, JUnit, `--json` and the coverage stay in scenario order, counts and exit codes are those of a serial run,
+  and a driver that exits fails only the scenario it was running (exit 3) and takes no more. `--jobs 1` is the run
+  as before. `run --json` gains `jobs`. Details in `docs/cli.md`.
 - **A driver that exits between two requests is a fault, not a crash.** A write to its closed input threw
   instead of becoming the `fault` reply an exit already was.
 - **A driver kit for React hooks** (`drivers/react-hooks`, guide in `docs/react-hooks.md`). It runs under Vitest

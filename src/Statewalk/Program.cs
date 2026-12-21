@@ -38,8 +38,9 @@ public static class Program
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME]
-                        [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--no-confirm] [--json]
-              Run scenarios against the driver.
+                        [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm] [--json]
+              Run scenarios against the driver; --jobs N runs them on N driver processes at once (1-64,
+              default 1), reporting in scenario order.
           statewalk contract <model.kdl> [--json]
               Print, per machine, the observable states, the data, each action's refusal codes and
               parameters, the accessible controls and the roles with no route.
@@ -313,7 +314,7 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] argv)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline"], "--refusals", "--no-confirm");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs"], "--refusals", "--no-confirm");
         if (a.Positional.Count < 2 || a["--driver"] == null) throw new UsageException("run takes a model, one or more scenario files or directories, and --driver \"<command>\"");
         var model = LoadModel(a.Positional[0]);
         var files = new List<string>();
@@ -329,28 +330,38 @@ public static class Program
         if (problems.Count > 0) throw new ScenarioException(problems);
         if (!double.TryParse(a["--deadline"] ?? "120", NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds <= 0)
             throw new UsageException("--deadline takes a number of seconds");
+        if (!int.TryParse(a["--jobs"] ?? "1", NumberStyles.None, CultureInfo.InvariantCulture, out var jobs) || jobs is < 1 or > ScenarioScheduler.MaxJobs)
+            throw new UsageException($"--jobs takes a whole number of drivers from 1 to {ScenarioScheduler.MaxJobs}");
+        var scenarios = scenarioFiles.SelectMany(f => f.Scenarios).ToList();
+        // No more drivers than scenarios: a driver with nothing to run would only start and stop.
+        var workers = Math.Clamp(scenarios.Count, 1, jobs);
         var options = new RunOptions { Refusals = a.Has("--refusals"), ConfirmRepro = !a.Has("--no-confirm") };
-        var coverage = new Coverage();
-        var results = new List<ScenarioResult>();
-        string? driverName = null;
+        Coverage coverage;
+        IReadOnlyList<ScenarioResult> results;
+        string? driverName;
         var o = Out;
-        await using (var driver = ProcessDriver.Start(a["--driver"]!, TimeSpan.FromSeconds(seconds), Console.Error))
+        var drivers = new List<ProcessDriver>();
+        try
         {
-            var hello = await driver.SendAsync(new Request { Op = "hello", Protocol = Protocol.Version, Model = model.Name, Adapter = a["--adapter"] });
-            if (!hello.Is("ok")) throw new FaultException($"the driver refused hello: {hello.Message ?? hello.Result}");
+            for (var k = 0; k < workers; k++)
+                drivers.Add(ProcessDriver.Start(a["--driver"]!, TimeSpan.FromSeconds(seconds), Console.Error, name: workers == 1 ? "driver" : $"driver {k + 1}"));
+            var helloRequest = new Request { Op = "hello", Protocol = Protocol.Version, Model = model.Name, Adapter = a["--adapter"] };
+            var hellos = await Task.WhenAll(drivers.Select(d => d.SendAsync(helloRequest)));
+            for (var k = 0; k < hellos.Length; k++)
+                if (!hellos[k].Is("ok"))
+                    throw new FaultException($"the driver{(workers == 1 ? "" : $" {k + 1}")} refused hello: {hellos[k].Message ?? hellos[k].Result}");
+            var hello = hellos[0];
             driverName = hello.Driver;
             o.WriteLine($"driver {hello.Driver ?? "?"} (adapters {string.Join(", ", hello.Adapters ?? [])}; capabilities {string.Join(", ", hello.Capabilities ?? [])}), adapter {a["--adapter"] ?? "default"}");
+            if (workers > 1) o.WriteLine($"{workers} drivers, one scenario each at a time; reported in scenario order");
             options = options with { Adapter = a["--adapter"], Clock = hello.Capabilities?.Contains("clock") == true };
-            coverage.Adapter = a["--adapter"];
-            var runner = new ScenarioRunner(model, driver, options, coverage, o);
-            foreach (var f in scenarioFiles)
-            foreach (var s in f.Scenarios)
-            {
-                o.WriteLine($"scenario: {s.Name}");
-                var r = await runner.RunAsync(s);
-                results.Add(r);
-                o.WriteLine(Reports.Text(r));
-            }
+            var run = await new ScenarioScheduler(model, options, o, Console.Error).RunAsync(scenarios, drivers, a["--adapter"]);
+            results = run.Results;
+            coverage = run.Coverage;
+        }
+        finally
+        {
+            await Task.WhenAll(drivers.Select(d => d.DisposeAsync().AsTask()));
         }
         var space = StateSpace.Explore(model);
         o.WriteLine();
@@ -375,6 +386,7 @@ public static class Program
                 ["model"] = model.Name,
                 ["driver"] = driverName,
                 ["adapter"] = a["--adapter"],
+                ["jobs"] = workers,
                 ["summary"] = new JsonObject
                 {
                     ["scenarios"] = results.Count,

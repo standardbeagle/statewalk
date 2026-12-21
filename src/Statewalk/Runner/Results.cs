@@ -212,6 +212,22 @@ public sealed class Coverage
         space.States.SelectMany(w => Engine.Refusals.In(space.Model, w)).GroupBy(p => p.Key).Select(g => g.First());
 
     public string Json(StateSpace space) => ToJson(space).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
+    /// <summary>Adds what another run part covered (a <c>--jobs</c> worker's): sets are unioned, counts summed.</summary>
+    public void Add(Coverage other)
+    {
+        Transitions.UnionWith(other.Transitions);
+        Pairs.UnionWith(other.Pairs);
+        Refusals.UnionWith(other.Refusals);
+        Unsupported.UnionWith(other.Unsupported);
+        UnsupportedSteps.UnionWith(other.UnsupportedSteps);
+        NoRoute.UnionWith(other.NoRoute);
+        CodesChecked.UnionWith(other.CodesChecked);
+        CodesUnchecked.UnionWith(other.CodesUnchecked);
+        Params.UnionWith(other.Params);
+        foreach (var (k, n) in other.DataCompared) DataCompared[k] = DataCompared.GetValueOrDefault(k) + n;
+        foreach (var (k, n) in other.DataNotObserved) DataNotObserved[k] = DataNotObserved.GetValueOrDefault(k) + n;
+    }
 }
 
 public static class Reports

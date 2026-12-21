@@ -11,7 +11,7 @@ statewalk check    <model.kdl> [--out DIR]        validate, explore states and d
 statewalk tlc      <model.kdl> [--out DIR]        TLC in a container (--rm, labelled tman.run)
 statewalk gen      <model.kdl> --out DIR          transitions, pairs, refusals and params .feature files
 statewalk run      <model.kdl> <features|DIR>... --driver "<command>" [--adapter NAME]
-                   [--refusals] [--junit FILE] [--coverage FILE] [--deadline S] [--no-confirm]
+                   [--refusals] [--junit FILE] [--coverage FILE] [--deadline S] [--jobs N] [--no-confirm]
 statewalk contract <model.kdl>                    the public contract: observations, codes, controls
 statewalk --version
 ```
@@ -163,6 +163,9 @@ A perform answers in one of four ways:
   the model forbids, the refusal is listed not checked and the scenario goes on. For a step the model
   allows, the scenario ends NOT CHECKED: never passed, never an error, never a failed exit code.
 - `fault`, when the driver broke. This is never a product verdict.
+
+`run --jobs N` starts N copies of the driver and runs one scenario on each at a time, reporting in scenario
+order. Each copy must stand alone (its own directory, data and ports), since two resets run at once.
 
 React hooks have a driver kit of their own, run under Vitest: `drivers/react-hooks`, described in
 [docs/react-hooks.md](docs/react-hooks.md).
