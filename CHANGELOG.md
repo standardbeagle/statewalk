@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.0 (2026-12-21)
+
 - **`statewalk run --jobs N`** runs a run's scenarios on N driver processes at once (1 to 64, default 1), each
   started from the `--driver` command and each running one scenario at a time from its own reset. Results, the
   log, JUnit, `--json` and the coverage stay in scenario order, counts and exit codes are those of a serial run,
