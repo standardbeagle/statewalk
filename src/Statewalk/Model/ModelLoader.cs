@@ -271,6 +271,7 @@ public static class ModelLoader
         var noRoute = new List<string>();
         Expr? requires = null;
         string? requiresText = null;
+        var requiresParts = new List<string>();
         var requiresIsBound = false;
         ClockDef? clock = null;
         foreach (var c in n.Children)
@@ -311,13 +312,23 @@ public static class ModelLoader
                     noRoute.AddRange(c.StringArgs());
                     break;
                 case "requires":
-                    requiresText = c.Arg(0);
-                    requiresIsBound = c.Flag("bound");
-                    if (requiresText == null)
+                    // Every requires of an action holds: they are one guard, joined with `and`. 1.3.0 kept only the last,
+                    // so a guard written in two lines let the action through on states the first excluded.
+                    var text = c.Arg(0);
+                    if (text == null)
                     {
                         problem(c, $"action '{name}': requires needs an expression");
                         break;
                     }
+                    var bound = c.Flag("bound");
+                    if (requiresText != null && bound != requiresIsBound)
+                    {
+                        problem(c, $"action '{name}': its requires are all bound=#true or none is; join them in one requires");
+                        break;
+                    }
+                    requiresIsBound = bound;
+                    requiresParts.Add(text);
+                    requiresText = requiresParts.Count == 1 ? text : string.Join(" and ", requiresParts.Select(t => $"({t})"));
                     try
                     {
                         requires = ExprParser.Parse(requiresText);
