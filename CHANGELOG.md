@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A driver that exits between two requests is a fault, not a crash.** A write to its closed input threw
+  instead of becoming the `fault` reply an exit already was.
 - **A driver kit for React hooks** (`drivers/react-hooks`, guide in `docs/react-hooks.md`). It runs under Vitest
   with `renderHook`: mount (optionally in StrictMode), rerender, unmount, requests settled in any order, fake
   timers, subscriptions, a virtual-router or react-router harness, and calls on what the hook returns. Each

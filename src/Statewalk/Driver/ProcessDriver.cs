@@ -56,8 +56,16 @@ public sealed class ProcessDriver : IDriver
             if (_process.HasExited) return Reply.Fault($"the driver exited with code {_process.ExitCode}");
             var id = ++_nextId;
             var line = JsonSerializer.Serialize(request with { Id = id }, Protocol.Json);
-            await _process.StandardInput.WriteLineAsync(line.AsMemory(), ct);
-            await _process.StandardInput.FlushAsync(ct);
+            try
+            {
+                await _process.StandardInput.WriteLineAsync(line.AsMemory(), ct);
+                await _process.StandardInput.FlushAsync(ct);
+            }
+            catch (IOException e)
+            {
+                // The process exited between the check above and the write (a broken pipe): a fault, like any exit.
+                return Reply.Fault(_process.HasExited ? $"the driver exited with code {_process.ExitCode}" : $"the driver's input is closed: {e.Message}");
+            }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(_deadline);
             try
