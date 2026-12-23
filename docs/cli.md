@@ -25,7 +25,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 
 | command | does |
 |---|---|
-| `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR (default `out/<model>`). |
+| `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). |
 | `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
@@ -110,7 +110,7 @@ Any command that ends with exit 2 or 3 before it can report its own object print
     { "kind": "invariant", "rule": "day-cap", "instance": "e1", "state": "e1=Stopped …; e1.minutes=2160 …",
       "path": ["start e1 by olive", "stop e1 by olive with elapsed=2880"] }
   ],
-  "files": ["out/timer/timer.tla", "out/timer/timer.cfg", "out/timer/timer.mmd"]
+  "files": ["/home/you/.cache/statewalk/out/timer-1f0c9a3e/timer.tla", "…/timer.cfg", "…/timer.mmd"]
 }
 ```
 
@@ -125,7 +125,7 @@ path from the initial world.
   "schema": "statewalk.tlc/1", "ok": true, "exitCode": 0, "model": "timer",
   "completed": true, "tlcExitCode": 0, "statesGenerated": 448, "distinctStates": 47,
   "findings": [ { "kind": "invariant", "rule": "day_cap", "trace": [ { "number": 1, "action": "Initial predicate", "values": { "st_e1": "\"Absent\"" } } ] } ],
-  "output": "out/timer/tlc.out"
+  "output": "/home/you/.cache/statewalk/out/timer-1f0c9a3e/tlc.out"
 }
 ```
 

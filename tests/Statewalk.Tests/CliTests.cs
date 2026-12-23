@@ -67,6 +67,37 @@ public class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Check_without_out_writes_to_the_cache_and_nothing_to_the_current_folder()
+    {
+        var here = Directory.GetCurrentDirectory();
+        var xdg = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+        var checkout = Directory.CreateDirectory(Path.Combine(_dir, "checkout")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(_dir, "other")).FullName;
+        foreach (var d in new[] { checkout, other }) File.WriteAllText(Path.Combine(d, "timer.kdl"), Timer.Text);
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_CACHE_HOME", Path.Combine(_dir, "cache"));
+            var folders = new HashSet<string>();
+            foreach (var d in new[] { checkout, other })
+            {
+                Directory.SetCurrentDirectory(d);
+                var (exit, text) = await Cli("check", "timer.kdl", "--json");
+                Assert.Equal(0, exit);
+                var files = Json(text)["files"]!.AsArray().Select(f => f!.GetValue<string>()).ToList();
+                Assert.All(files, f => Assert.True(File.Exists(f) && f.StartsWith(Path.Combine(_dir, "cache", "statewalk"), StringComparison.Ordinal), f));
+                Assert.Equal([Path.Combine(d, "timer.kdl")], Directory.GetFileSystemEntries(d));
+                folders.Add(Path.GetDirectoryName(files[0])!);
+            }
+            Assert.Equal(2, folders.Count);     // the same model name in two checkouts
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(here);
+            Environment.SetEnvironmentVariable("XDG_CACHE_HOME", xdg);
+        }
+    }
+
+    [Fact]
     public async Task Check_exits_1_on_a_data_violation()
     {
         var model = Write("bad.kdl", Timer.Text.Replace("add \"minutes\" \"param.elapsed\" cap=1440", "add \"minutes\" \"param.elapsed\""));

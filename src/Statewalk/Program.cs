@@ -30,7 +30,7 @@ public static class Program
           statewalk check <model.kdl> [--out DIR] [--json]
               Validate the model, explore its states (invariants, deadlocks, unreachable moves) and, when it
               declares data, its data within bounds; write <name>.tla, <name>.cfg and <name>.mmd to DIR
-              (default: out/<model name>).
+              (default: a folder of its own in the user's cache, printed at the end; never the current one).
           statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--json]
               Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
               tman.run=$TMAN_RUN_ID). Reports invariant violations and deadlocks with the shortest trace.
@@ -153,7 +153,22 @@ public static class Program
         public bool Has(string key) => Options.ContainsKey(key);
     }
 
-    private static string DefaultOut(Model.Model model) => Path.Combine("out", TlaExport.ModuleName(model));
+    /// <summary>
+    /// Where check and tlc write without --out: the user's cache, not the current folder, which is often somebody's checkout.
+    /// The hash of the model's full path keeps models of the same name in two checkouts apart.
+    /// </summary>
+    private static string DefaultOut(string file, Model.Model model)
+    {
+        var xdg = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var cache = Path.IsPathFullyQualified(xdg ?? "") ? xdg!
+            : OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : home.Length > 0 ? Path.Combine(home, ".cache") : "";
+        if (cache.Length == 0) throw new UsageException("no home folder to write to: name one with --out DIR");
+        var path = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(file)));
+        var name = TlaExport.ModuleName(model);
+        return Path.Combine(cache, "statewalk", "out", $"{name}-{Convert.ToHexStringLower(path)[..8]}");
+    }
 
     private static Model.Model LoadModel(string path)
     {
@@ -168,7 +183,7 @@ public static class Program
         var model = LoadModel(a.Positional[0]);
         var space = StateSpace.Explore(model);
         var data = model.HasData ? DataSpace.Explore(model) : null;
-        var outDir = a["--out"] ?? DefaultOut(model);
+        var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
         Directory.CreateDirectory(outDir);
         var name = TlaExport.ModuleName(model);
         var files = new[] { ".tla", ".cfg", ".mmd" }.Select(x => Path.Combine(outDir, name + x)).ToList();
@@ -243,7 +258,7 @@ public static class Program
         var a = Args.Parse(argv, ["--out", "--image"]);
         if (a.Positional.Count != 1) throw new UsageException("tlc takes one model file");
         var model = LoadModel(a.Positional[0]);
-        var outDir = a["--out"] ?? DefaultOut(model);
+        var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
         TlcResult result;
         try
         {
