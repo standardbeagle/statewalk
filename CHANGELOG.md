@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`check` and `tlc` without `--out` no longer write into the current folder.** `out/<model>` landed in whatever
+  checkout the command was started from. They now write below the user's cache and print where. A script that reads
+  `out/<model>` names it: `--out out/<model>`.
+
 ## 1.3.1 (2026-12-21)
 
 - **Every `requires` of an action holds.** An action with two or more `requires` lines kept only the last, so a guard
