@@ -30,6 +30,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
+| `statewalk run <model.kdl> --variants (--driver "<cmd>" \| --binders FILE --binder NAME)` | Test the driver with the model's variants. See "Testing a driver by variants". |
 | `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
@@ -78,6 +79,30 @@ place "refusal" reason="role" at="api"
 - `place` reads the `--coverage` files of binder runs (or folders of them) and exits 0 whatever is not checked, 1 only when the
   exploration was truncated. Files of another version of the model, of an unknown binder, or of a binder whose driver, adapter, `performs` or
   `observes` has changed since are left out with a warning. Where the product disagreed with the model at any binder, the obligation is not checked.
+
+### Testing a driver by variants
+
+`statewalk run <model.kdl> --variants` with `--driver` (and `--adapter`), or with `--binders` and `--binder`, asks whether the driver would
+notice. The product is right and each variant is wrong on purpose. For every rule a variant's `expect` names, statewalk takes the
+shortest path to where it breaks, up to the first step where the variant and the model differ in something the driver observes, and runs it twice:
+
+1. as the model has it, which must pass;
+2. as the variant has it, which the driver must report as a mismatch.
+
+| outcome | means |
+|---|---|
+| `pass` | the driver told the variant from the product |
+| `fail`, kind `blind` | the path passed both ways: the driver repeats what is expected of it, or leaves out what differs |
+| `fail`, any other kind | the path failed as the model has it, so nothing is known of the variant: the product or the driver is wrong |
+| `not_checked` | the driver cannot be asked, with the reason; the kind is `not-testable`, or what stopped the path as the model has it (`unsupported`) |
+| `error` | the driver failed |
+
+Not testable is, for example, a step the binder never gets to, a difference only in a machine it does not observe, an action or instance the
+variant adds, an action it gives other parameters, a guard marked `bound=#true`, an environment action, a difference that is there from the
+start, and a variant that changes only the rule. For `deadlock`, when nothing differs on the way, the difference is the step out that the
+model has and the variant lacks. A difference in data that what the product reports, or the field's tolerance, can hide is not checked when it was not seen. It takes `--junit`, `--deadline` and `--json` (`statewalk.run/1` without
+`coverage`; a scenario is named `variant NAME: rule`). The driver is always asked for the model, never for a variant's name. A model
+without variants starts no driver and exits 0.
 
 ### `run --jobs N`
 

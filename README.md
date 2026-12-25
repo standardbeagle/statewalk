@@ -242,7 +242,8 @@ for a state with a deadline.
 A model never says how the product is reached. A `binders.kdl` lists the ways, cheapest first, each with its driver, the actions it
 performs and the machines it observes. `statewalk place` sends every transition, refusal, parameter value and invariant to the first
 binder that can check it, and lists what no run has checked and what no binder can. `statewalk run --binder api` then
-runs only what is placed there, and each action once through that layer. Try it with `samples/order/binders.kdl`; the details are in
+runs only what is placed there, and each action once through that layer. `statewalk run --variants` tests the driver itself: on the path
+where a variant breaks its rule, a driver that looks at the product must report a mismatch. Try it with `samples/order/binders.kdl`; the details are in
 [docs/cli.md](docs/cli.md) and [docs/design/binders.md](docs/design/binders.md).
 
 ### Races: pause points

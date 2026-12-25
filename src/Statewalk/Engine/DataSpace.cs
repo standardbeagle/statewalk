@@ -65,7 +65,8 @@ public sealed class DataSpace
         }
     }
 
-    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit)
+    /// <summary>Explores the model with its data; with <paramref name="can"/>, only by the steps it lets through.</summary>
+    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit, Func<World, Step, bool>? can = null)
     {
         var space = new DataSpace(model);
         var start = new DataNode(model.Initial, model.InitialData);
@@ -90,6 +91,7 @@ public sealed class DataSpace
             }
             foreach (var step in Semantics.EnabledSteps(model, n.World))
             {
+                if (can?.Invoke(n.World, step) == false) continue;
                 var nextWorld = Semantics.Apply(model, n.World, step.Action, step.Instance)!;
                 foreach (var (args, reported) in combos[step.Action])
                 {
