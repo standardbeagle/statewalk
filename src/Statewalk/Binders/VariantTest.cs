@@ -21,7 +21,7 @@ public sealed record VariantCase(string Name, string? Untestable)
     /// <summary>Where they part.</summary>
     public string At { get; init; } = "";
 
-    /// <summary>They part only in data that depends on a value the product reports: it may report one that hides the difference.</summary>
+    /// <summary>They part only in data, by so little or in such a value that a right product may hide it: what it reports, or noise within the tolerance.</summary>
     public bool MayBeHidden { get; init; }
 }
 
@@ -102,18 +102,17 @@ public sealed class VariantTest
         var control = new List<ScenarioStep>();
         var wrong = new List<ScenarioStep>();
         var reported = false;
-        VariantCase Yes(string at, bool onlyData = false, Model.Model? model = null) => new(name, null)
+        VariantCase Yes(string at, bool mayBeHidden = false, Model.Model? model = null) => new(name, null)
         {
             Control = new Scenario(name, "variants", 1, control),
             Wrong = new Scenario(name, "variants", 1, wrong),
-            // The rules are not what is asked here: a mismatch is, and it comes from looking at the product.
-            WrongModel = (model ?? variant) with { Invariants = [] },
+            WrongModel = AskedOnlyToLook(model ?? variant),
             At = at,
-            MayBeHidden = onlyData && reported,
+            MayBeHidden = mayBeHidden,
         };
 
-        if (Differs(variant, world, wrongWorld)) return Yes("the start");
-        if (DataDiffers(variant, world, values, wrongValues)) return Yes("the start", onlyData: true);
+        if (Differs(variant, world, wrongWorld) || DataDifference(variant, world, values, wrongValues) != null)
+            return No("the variant differs from the start, and a reset tells the driver nothing of what is expected that it could repeat");
         foreach (var (step, args, reports) in path)
         {
             if (_model.Machine(step.Action.Machine).Actions.FirstOrDefault(a => a.Name == step.Action.Name) is not { } action)
@@ -121,33 +120,34 @@ public sealed class VariantTest
             var actors = Semantics.ActorsFor(variant, step.Action).Where(a => _model.Actor(a.Name)?.Role == a.Role).ToList();
             if (actors.Count == 0) return No($"the model has no actor for {step}: the variant adds one");
             var actor = actors.FirstOrDefault(a => action.AllowsRole(a.Role)) ?? actors[0];
-            var texts = args.ToDictionary(kv => kv.Key, kv => Text(kv.Value), StringComparer.Ordinal);
-            // A parameter the variant adds is nothing the model can be asked with.
-            var own = texts.Where(kv => action.Params.Any(p => p.Name == kv.Key)).ToDictionary(StringComparer.Ordinal);
+            if (!SameParams(action, step.Action)) return No($"the variant gives {step.Action.Machine}.{step.Action.Name} other parameters than the model, which the product does not take");
+            // Written out, so that both runs send the same: a default may differ.
+            var texts = Params.Full(step.Action, args.ToDictionary(kv => kv.Key, kv => Text(kv.Value), StringComparer.Ordinal));
             var asked = new Step(action, step.Instance, actor.Name);
             reported |= reports.Count > 0;
-            control.Add(Do(control, asked, own));
+            control.Add(Do(control, asked, texts));
             wrong.Add(Do(wrong, step with { Actor = actor.Name }, texts));
-            if (Refusals.ReasonFor(_model, world, asked, own) is { } reason)
+            if (Refusals.ReasonFor(_model, world, asked, texts) is { } reason)
             {
-                if (CannotRefuse(action, actor.Role, reason, world[_model.IndexOf(step.Instance)]) is { } why) return No($"the model forbids {asked} there, and {why}");
+                if (CannotRefuse(action, actor.Role, reason, world[_model.IndexOf(step.Instance)], texts) is { } why) return No($"the model forbids {asked} there, and {why}");
                 control.Add(new ExpectRefusedStep(control.Count + 1, "Expect refused", null));
                 return Yes(asked.ToString());
             }
-            values = DataSemantics.Apply(_model, world, values, action, step.Instance, Params.Typed(action, own), reports);
+            values = DataSemantics.Apply(_model, world, values, action, step.Instance, Params.Typed(action, texts), reports);
             world = Semantics.Apply(_model, world, action, step.Instance)!;
             wrongValues = DataSemantics.Apply(variant, wrongWorld, wrongValues, step.Action, step.Instance, Params.Typed(step.Action, texts), reports);
             wrongWorld = Semantics.Apply(variant, wrongWorld, step.Action, step.Instance)!;
             if (Differs(variant, world, wrongWorld)) return Yes(asked.ToString());
-            if (DataDiffers(variant, world, values, wrongValues)) return Yes(asked.ToString(), onlyData: true);
+            if (DataDifference(variant, world, values, wrongValues) is { } hideable) return Yes(asked.ToString(), mayBeHidden: hideable || reported);
+            wrongValues = Anchored(variant, values, wrongValues);
         }
 
         // Where the variant is stuck the model goes on: the step out is one the variant forbids and the product takes.
         if (deadlock && WayOut(variant, world, wrongWorld) is { } way)
         {
-            var none = new Dictionary<string, string>();
-            control.Add(Do(control, way.Step, none));
-            wrong.Add(Do(wrong, way.Step, none));
+            var texts = Params.Full(way.Step.Action, null);
+            control.Add(Do(control, way.Step, texts));
+            wrong.Add(Do(wrong, way.Step, texts));
             wrong.Add(new ExpectRefusedStep(wrong.Count + 1, "Expect refused", null));
             return Yes(way.Step.ToString(), model: way.Variant);
         }
@@ -167,13 +167,13 @@ public sealed class VariantTest
             var known = variant.Machine(s.Action.Machine).Actions.FirstOrDefault(a => a.Name == s.Action.Name);
             if (known != null)
             {
-                if (Refusals.ReasonFor(variant, wrongWorld, step with { Action = known }) != null) return (step, variant);
+                if (SameParams(s.Action, known) && Refusals.ReasonFor(variant, wrongWorld, step with { Action = known }) != null) return (step, variant);
                 continue;
             }
             // The variant took the whole action away: to it, the action has no move from anywhere.
             var grafted = variant with
             {
-                Machines = [.. variant.Machines.Select(m => m.Name == s.Action.Machine ? m with { Actions = [.. m.Actions, s.Action with { Moves = [] }] } : m)],
+                Machines = [.. variant.Machines.Select(m => m.Name == s.Action.Machine ? m with { Actions = [.. m.Actions, s.Action with { Moves = [], Effects = [], DataOps = [], Requires = null, RequiresText = null }] } : m)],
             };
             return (step, grafted);
         }
@@ -181,11 +181,12 @@ public sealed class VariantTest
     }
 
     /// <summary>Why the product cannot be asked to refuse this; the same attempts <see cref="Refusals.In"/> leaves out.</summary>
-    private string? CannotRefuse(ActionDef action, string role, string reason, string state)
+    private string? CannotRefuse(ActionDef action, string role, string reason, string state, IReadOnlyDictionary<string, string> args)
     {
         if (action.Environment) return "what the world does cannot be refused";
         if (reason == "guard" && action.RequiresIsBound) return "only by its own bound (bound=#true), not by a rule of the product";
         if (reason == "role" && action.NoRoute.Contains(role)) return $"role '{role}' has no route to it";
+        if (reason == "param" && Params.FirstOutOfDomain(action, args) is { Refusal: null } p) return $"names no refusal for a value of '{p.Name}' outside its domain";
         var unborn = _model.Machine(action.Machine).State(state).Unborn;
         if (action.Creates && !unborn) return "the product cannot be asked to create what exists";
         return !action.Creates && unborn ? "the product cannot be asked about what does not exist yet" : null;
@@ -195,9 +196,45 @@ public sealed class VariantTest
     private bool Differs(Model.Model variant, World a, World b) => _model.Instances.Any(i =>
         Observes(i.Machine) && _model.Machine(i.Machine).State(a[_model.IndexOf(i.Name)]).ObserveAs != variant.Machine(i.Machine).State(b[variant.IndexOf(i.Name)]).ObserveAs);
 
-    private bool DataDiffers(Model.Model variant, World world, DataValues a, DataValues b) => _model.DataSlots.Any(s =>
-        Observes(s.Instance.Machine) && !_model.Machine(s.Instance.Machine).State(world[_model.IndexOf(s.Instance.Name)]).Unborn &&
-        variant.SlotOf(s.Instance.Name, s.Field.Name) is >= 0 and var slot && !Values.Agree(variant.DataSlots[slot].Field, b[slot], a[_model.SlotOf(s.Instance.Name, s.Field.Name)]));
+    /// <summary>
+    /// Null when no field the binder sees differs. Otherwise whether every difference may stay hidden though the product is
+    /// right: the model does not know the value (the product reports it), or noise within the tolerance can cover it.
+    /// </summary>
+    private bool? DataDifference(Model.Model variant, World world, DataValues values, DataValues wrong)
+    {
+        bool? hideable = null;
+        foreach (var (instance, field) in _model.DataSlots)
+        {
+            if (!Observes(instance.Machine) || _model.Machine(instance.Machine).State(world[_model.IndexOf(instance.Name)]).Unborn) continue;
+            if (variant.SlotOf(instance.Name, field.Name) is not (>= 0 and var slot)) continue;
+            var (right, other, seenAs) = (values[_model.SlotOf(instance.Name, field.Name)], wrong[slot], variant.DataSlots[slot].Field);
+            if (Values.Agree(seenAs, other, right)) continue;
+            var hides = right is Unknown || right is long r && other is long o && Math.Abs(r - o) <= seenAs.Tolerance + Math.Max(field.Tolerance, seenAs.Tolerance);
+            hideable = hides && hideable != false;
+        }
+        return hideable;
+    }
+
+    /// <summary>The variant's data after a step that agreed: the runner goes on from what it observed, which is the product's.</summary>
+    private DataValues Anchored(Model.Model variant, DataValues values, DataValues wrong)
+    {
+        foreach (var (instance, field) in _model.DataSlots)
+            if (Observes(instance.Machine) && variant.SlotOf(instance.Name, field.Name) is >= 0 and var slot)
+                wrong = wrong.With(slot, values[_model.SlotOf(instance.Name, field.Name)]);
+        return wrong;
+    }
+
+    /// <summary>
+    /// The variant without its rules and refusal codes. A mismatch has to come from looking at the product, not from a code
+    /// that a driver with nothing to repeat cannot give.
+    /// </summary>
+    private static Model.Model AskedOnlyToLook(Model.Model variant) => variant with
+    {
+        Invariants = [],
+        Machines = [.. variant.Machines.Select(m => m with { Actions = [.. m.Actions.Select(a => a with { RefusalCodes = [] })] })],
+    };
+
+    private static bool SameParams(ActionDef a, ActionDef b) => a.Params.Select(p => p.Name).ToHashSet(StringComparer.Ordinal).SetEquals(b.Params.Select(p => p.Name));
 
     private static string Text(object value) => value is long n ? n.ToString(System.Globalization.CultureInfo.InvariantCulture) : value.ToString()!;
 
@@ -233,7 +270,7 @@ public sealed class VariantTest
             case Outcome.Passed when wrong.NotChecked is { Count: > 0 } skipped:
                 return NotChecked(skipped[0], performed);
             case Outcome.Passed when c.MayBeHidden:
-                return NotChecked($"at {c.At} the variant differs only in data that depends on what the product reports, and what it reported hides it", performed);
+                return NotChecked($"at {c.At} the variant differs only in data, by no more than what the product reports or the tolerance can hide", performed);
             case Outcome.Passed:
                 return Result(Outcome.Failed, Because("blind", $"{Who} saw no difference at {c.At}: it passes as the model has it and as the variant has it, so it would not see this rule broken there"), performed);
             default:

@@ -134,8 +134,36 @@ public class BinderVariantTests
         ModelFake Fake(long hours) => new(Models.Load(Reported(Desk))) { Report = { ["hours"] = hours } };
         var variant = Reported(NoCap);
         var hidden = await Test(variant, Fake(1), edit: Reported);
-        Assert.Equal((Outcome.NotChecked, true), (hidden.Outcome, hidden.Failure!.Message.Contains("depends on what the product reports")));
+        Assert.Equal((Outcome.NotChecked, true), (hidden.Outcome, hidden.Failure!.Message.Contains("what the product reports")));
         Assert.Equal(Outcome.Passed, (await Test(variant, Fake(4), edit: Reported)).Outcome);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("remove \"Job.within-limit\"; remove \"Job.spent\"; ")]
+    public async Task A_refusal_code_is_nothing_seen_of_the_product_and_an_action_put_back_brings_no_data(string fields)
+    {
+        // The step out is sent with nothing expected, and the driver answers refused with no code.
+        string Coded(string t) => t.Replace("param \"hours\"", "refusal \"no-work\"\n param \"hours\"")
+            .Replace("move from=\"Open\" to=\"Open\" {\n                    add \"spent\" \"param.hours\" cap=10\n                }", "move from=\"Open\" to=\"Open\"\n                add \"spent\" \"param.hours\" cap=10");
+        Assert.Contains("no-work", Coded(Desk));
+        var r = await Test($$"""variant "stuck" expect="deadlock" { remove "Job.work"; remove "Job.close"; remove "Job.storm"; {{fields}} }""", new Parrot(Right), edit: Coded);
+        Assert.Equal((Outcome.Failed, "blind"), (r.Outcome, r.Failure!.Kind));
+    }
+
+    [Theory]
+    // The runner goes on from what it observed: 1, so the variant's second step is 3, within one of the product's 2.
+    [InlineData("add \"spent\" \"1\" cap=10", "add \"spent\" \"2\" cap=12", 1, Outcome.NotChecked)]
+    // The model does not know what the product will report; this one reports the variant's own 9, which breaks no rule yet.
+    [InlineData("set \"spent\" \"reported.hours\"", "add \"spent\" \"9\" cap=12", 0, Outcome.NotChecked)]
+    [InlineData("set \"spent\" \"1\"", "set \"spent\" \"11\"", 1, Outcome.Passed)]
+    public async Task What_a_right_product_may_hide_does_not_make_the_driver_blind(string right, string wrong, int tolerance, Outcome outcome)
+    {
+        string Edit(string t) => t.Replace("add \"spent\" \"param.hours\" cap=10", right).Replace("initial=0 bound=20", $"initial=0 bound=20 tolerance={tolerance}")
+            .Replace("param \"hours\" type=\"int\" min=1 max=4", "report \"hours\" type=\"int\" min=1 max=9");
+        var variant = $$"""variant "v" expect="within-limit" { remove "Job.work" "move" from="Open"; add "Job.work" { move from="Open" to="Open" { {{wrong}}; }; }; }""";
+        var r = await Test(variant, new ModelFake(Models.Load(Edit(Desk))) { Report = { ["hours"] = 9 } }, edit: Edit);
+        Assert.True(outcome == r.Outcome, $"{r.Outcome}: {r.Failure?.Message}");
     }
 
     [Fact]
@@ -192,6 +220,9 @@ public class BinderVariantTests
     [InlineData("""variant "v" expect="one-open" { add "Job" { action "force" { move from="New" to="Open"; roles "clerk"; }; }; }""", "the variant adds it")]
     [InlineData("""variant "v" expect="one-open" { add "Desk" { instance "desk2"; }; remove "Job.open" "requires"; }""", "other instances")]
     [InlineData("""variant "v" expect="open-is-busy" { change "open-is-busy" from="count(Job, Open) == 1 => desk is Busy" to="desk is Busy"; }""", "nothing that the model does not")]
+    [InlineData("""variant "v" expect="open-is-busy" { change "Desk.Free" { initial #null; }; change "Desk.Busy" { initial #true; }; change "open-is-busy" from="count(Job, Open) == 1 => desk is Busy" to="desk is Free"; }""", "differs from the start")]
+    [InlineData("""variant "v" expect="within-limit" { remove "Job.work" "param" "hours"; remove "Job.work" "move" from="Open"; add "Job.work" { move from="Open" to="Open" { add "spent" "4" cap=12; }; }; }""", "other parameters")]
+    [InlineData("""variant "v" expect="within-limit" { remove "Job.work" "param" "hours"; add "Job.work" { param "hours" type="int" min=1 max=12 default=1; }; remove "Job.work" "move" from="Open"; add "Job.work" { move from="Open" to="Open" { add "spent" "param.hours" cap=12; }; }; }""", "names no refusal for a value of 'hours'")]
     public async Task What_the_product_cannot_be_asked_is_not_checked_and_says_why(string variant, string why)
     {
         var fake = new ModelFake(Right);

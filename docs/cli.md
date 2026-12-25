@@ -94,12 +94,13 @@ shortest path to where it breaks, up to the first step where the variant and the
 | `pass` | the driver told the variant from the product |
 | `fail`, kind `blind` | the path passed both ways: the driver repeats what is expected of it, or leaves out what differs |
 | `fail`, any other kind | the path failed as the model has it, so nothing is known of the variant: the product or the driver is wrong |
-| `not_checked`, kind `not-testable` | the driver cannot be asked, with the reason |
+| `not_checked` | the driver cannot be asked, with the reason; the kind is `not-testable`, or what stopped the path as the model has it (`unsupported`) |
 | `error` | the driver failed |
 
 Not testable is, for example, a step the binder never gets to, a difference only in a machine it does not observe, an action or instance the
-variant adds, a guard marked `bound=#true`, an environment action, and a variant that changes only the rule. For `deadlock` the
-difference is the step out that the model has and the variant lacks. It takes `--junit`, `--deadline` and `--json` (`statewalk.run/1` without
+variant adds, an action it gives other parameters, a guard marked `bound=#true`, an environment action, a difference that is there from the
+start, and a variant that changes only the rule. For `deadlock`, when nothing differs on the way, the difference is the step out that the
+model has and the variant lacks. A difference in data that what the product reports, or the field's tolerance, can hide is not checked when it was not seen. It takes `--junit`, `--deadline` and `--json` (`statewalk.run/1` without
 `coverage`; a scenario is named `variant NAME: rule`). The driver is always asked for the model, never for a variant's name. A model
 without variants starts no driver and exits 0.
 
