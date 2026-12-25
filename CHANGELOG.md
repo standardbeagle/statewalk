@@ -2,21 +2,25 @@
 
 ## Unreleased
 
-- **A full disk or an unwritable `--out` folder ends with exit 3 and a message.** The command aborted with an
-  unhandled exception (exit 134 on Linux, with a core dump where those are kept) and, with `--json`, printed nothing.
-- **A machine with no actions no longer makes every finished world a deadlock.** A lock or a file that only other
-  machines' effects move had to mark each of its states `terminal`. With none marked, it may now end in any state, in
-  `check` and in the TLA+ export. Marks on such a machine count as before, so existing models give the same results
-  unless they were reported as a deadlock for this reason. (standardbeagle/testwalk#7)
-- **The React hook kit runs a zero-delay timer that another timer sets.** Under fake timers such a timer is due 1 ms
-  later, and the kit only ever advanced by 0, so a state that arrived through one was observed as it was before. The
-  kit now moves the clock 1 ms for each, at most 50 ms in a step. Vendored copies get it with `vendor.mjs`. (#12)
-- **A test project can call `SeamsAbsence`.** The Statewalk.Seams package kept its assembly out of every build without
-  `StatewalkSeams=true`, the test project's too, so the documented absence test failed with `FileNotFoundException`.
-  A project with `IsTestProject` or `IsTestingPlatformApplication` now gets it. (#8)
-- **`check` and `tlc` without `--out` no longer write into the current folder.** `out/<model>` landed in whatever
-  checkout the command was started from. They now write below the user's cache and print where. A script that reads
-  `out/<model>` names it: `--out out/<model>`.
+## 1.3.2 (2026-12-25)
+
+- **Can break a script: `check` and `tlc` now write to the user's cache by default, no longer to the current folder.**
+  A script that reads `out/<model>` must pass `--out out/<model>` to keep the previous location. The last line of the
+  output names the folder. With `--json`, the default paths in `files` and `output` are now absolute. If statewalk
+  cannot locate a cache folder, it exits with code 2 unless you specify `--out`.
+- **File read and write errors now return exit code 3 instead of aborting the command.** This includes failures
+  writing `--out`, `--junit` or `--coverage`, even if scenarios have already failed. When output is writable,
+  statewalk reports the error and, with `--json`, returns a `statewalk.error/1` object with `kind` set to `fault`.
+- **A machine with no actions and no `terminal` states may now finish in any state.** This applies to `check` and the
+  TLA+ export. A model that previously reported a deadlock for this reason may now pass. To detect a lock left held at
+  the end, for example, mark its `Free` state `terminal=#true`. Existing terminal declarations still apply.
+  (standardbeagle/testwalk#7)
+- **The React hook kit now runs pending zero-delay timers scheduled by other timers within the same step.** It
+  advances the fake clock in 1 ms increments, up to 50 ms beyond the requested time per step. Other timers due during
+  that interval also run, which can change the observed state. Run `vendor.mjs` to update a vendored copy. (#12)
+- **Test projects can now call `SeamsAbsence` without setting `StatewalkSeams=true`.** The Statewalk.Seams package now
+  copies its assembly to the output of projects with `IsTestProject=true` or `IsTestingPlatformApplication=true`.
+  Previously, the documented absence test failed with `FileNotFoundException`. (#8)
 
 ## 1.3.1 (2026-12-21)
 
