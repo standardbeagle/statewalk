@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A full disk or an unwritable `--out` folder ends with exit 3 and a message.** The command aborted with an
+  unhandled exception (exit 134 on Linux, with a core dump where those are kept) and, with `--json`, printed nothing.
 - **A machine with no actions no longer makes every finished world a deadlock.** A lock or a file that only other
   machines' effects move had to mark each of its states `terminal`. With none marked, it may now end in any state, in
   `check` and in the TLA+ export. Marks on such a machine count as before, so existing models give the same results

@@ -76,9 +76,9 @@ driver between scenarios that run at the same time.
 | code | meaning |
 |---|---|
 | 0 | Pass: no violation, every scenario passed or was not checked, TLC found nothing. |
-| 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a TLC finding. A run with failures and faults together exits 1. |
+| 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a TLC finding. A run with failures and driver faults together exits 1. |
 | 2 | Input error: the model does not load or validate, a scenario is invalid (`run` validates every scenario before it starts the driver), a missing file, a bad option. |
-| 3 | Fault: the driver could not start, refused `hello` or faulted on a scenario; TLC or docker could not run or did not complete. Never a verdict on the product. |
+| 3 | Fault: the driver could not start, refused `hello` or faulted on a scenario; TLC or docker could not run or did not complete; a file or folder could not be read or written (a full disk, an unwritable `--out`, `--junit` or `--coverage`), also when scenarios failed before it. Never a verdict on the product. |
 
 ## JSON output
 
@@ -94,7 +94,8 @@ Any command that ends with exit 2 or 3 before it can report its own object print
 { "schema": "statewalk.error/1", "exitCode": 2, "kind": "model", "message": "…", "problems": ["…"] }
 ```
 
-`kind` is `model`, `scenarios`, `usage` or `fault`. `problems` lists every validation problem at once.
+`kind` is `model`, `scenarios`, `usage` or `fault`. A file or folder that could not be read or written, on a full
+disk for example, is a `fault` (exit 3); an input file that does not exist is `usage` (exit 2). `problems` lists every validation problem at once.
 
 ### `statewalk.check/1`
 
