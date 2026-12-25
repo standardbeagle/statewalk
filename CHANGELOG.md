@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 (2026-12-25)
 
 - **A model can declare variants of itself: `variant "name" expect="rule" { ... }`.** A variant is the model with a few edits
   (`change`, `remove`, `add`) and names the rule that must then break. It replaces a second model file kept to show that a guard
