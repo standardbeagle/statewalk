@@ -14,19 +14,80 @@ public sealed class ModelException(IReadOnlyList<string> problems) : Exception(s
 /// </summary>
 public static class ModelLoader
 {
-    public static Model Load(string path) => Parse(File.ReadAllText(path), path);
+    public static Model Load(string path, string? variant = null) => Parse(File.ReadAllText(path), path, variant);
 
-    public static Model Parse(string text, string file = "<model>")
+    /// <summary>
+    /// The model, or with <paramref name="variant"/> that variant of it. Every variant of the file is expanded and validated
+    /// either way, so one that no longer fits its model is a problem whenever the model is read.
+    /// </summary>
+    public static Model Parse(string text, string file = "<model>", string? variant = null)
     {
-        IReadOnlyList<KdlNode> nodes;
+        var all = ReadNodes(text, file);
+        var nodes = all.Where(n => n.Name != "variant").ToList();
+        var model = FromNodes(nodes, file);
+        var problems = new List<string>();
+        void Problem(KdlNode n, string message) => problems.Add($"{file}:{n.Line}: {message}");
+        var names = new List<string>();
+        var variants = new List<VariantDef>();
+        Model? wanted = null;
+        foreach (var n in all.Where(n => n.Name == "variant"))
+        {
+            if (Variants.Read(n, Problem) is not { } def) continue;
+            names.Add(def.Name);
+            if (Variants.Apply(nodes, n, Problem) is not { } edited) continue;
+            Model expanded;
+            try
+            {
+                expanded = FromNodes(Renamed(edited, $"{model.Name}-{def.Name}"), file);
+            }
+            catch (ModelException e)
+            {
+                problems.AddRange(e.Problems.Select(p => $"{p} (in variant '{def.Name}')"));
+                continue;
+            }
+            // A rule's name may hold spaces: the whole text is one name when the variant has a rule of that name.
+            if (n.Prop("expect") is { } whole && expanded.Invariants.Any(i => i.Name == whole)) def = def with { Expect = [whole] };
+            if (def.Expect.Contains(VariantDef.Deadlock) && expanded.Invariants.Any(i => i.Name == VariantDef.Deadlock))
+                Problem(n, $"variant '{def.Name}': expect=\"{VariantDef.Deadlock}\" could mean the invariant of that name or a deadlock; rename the invariant");
+            variants.Add(def);
+            foreach (var rule in def.Expect.Where(r => r != VariantDef.Deadlock && expanded.Invariants.All(i => i.Name != r)))
+                Problem(n, $"variant '{def.Name}': expect names '{rule}', which is no invariant of it (or {VariantDef.Deadlock})");
+            if (def.Name == variant) wanted = expanded;
+        }
+        Duplicates(names, "variant", problems, file);
+        if (problems.Count > 0) throw new ModelException(problems);
+        if (variant == null) return model with { Variants = variants };
+        return wanted ?? throw new ModelException([$"{file}: the model has no variant '{variant}' ({(variants.Count == 0 ? "it declares none" : "it has " + string.Join(", ", variants.Select(v => v.Name)))})"]);
+    }
+
+    /// <summary>The nodes a model or a variant of it is read from, with no variant in them: what <c>expand</c> prints.</summary>
+    public static IReadOnlyList<KdlNode> Expand(string path, string? variant = null)
+    {
+        var text = File.ReadAllText(path);
+        var model = Parse(text, path, variant);
+        var all = ReadNodes(text, path);
+        var nodes = all.Where(n => n.Name != "variant").ToList();
+        if (variant == null) return nodes;
+        return Renamed(Variants.Apply(nodes, all.First(n => n.Name == "variant" && n.Arg(0) == variant), (_, _) => { })!, model.Name);
+    }
+
+    private static List<KdlNode> Renamed(IReadOnlyList<KdlNode> nodes, string name) =>
+        [.. nodes.Select(n => n.Name == "model" ? n with { Args = [name] } : n)];
+
+    private static IReadOnlyList<KdlNode> ReadNodes(string text, string file)
+    {
         try
         {
-            nodes = KdlParser.Parse(text, file);
+            return KdlParser.Parse(text, file);
         }
         catch (KdlException e)
         {
             throw new ModelException([e.Message]);
         }
+    }
+
+    private static Model FromNodes(IReadOnlyList<KdlNode> nodes, string file)
+    {
         var problems = new List<string>();
         void Problem(KdlNode n, string message) => problems.Add($"{file}:{n.Line}: {message}");
 
@@ -57,7 +118,7 @@ public static class ModelLoader
                     machines.Add(ReadMachine(n, Problem, invariantNodes));
                     break;
                 default:
-                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, machine, actor or invariant)");
+                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, machine, actor, invariant or variant)");
                     break;
             }
         }

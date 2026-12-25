@@ -156,6 +156,29 @@ Here is what the model language covers:
 or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
 controls, and the roles with no route.
 
+## Variants
+
+A model says more when it is shown that its protection matters: take the guard out, and the rule must break. Write that
+as a variant, in the model's own file, not as a second copy of it. Say only one order may be approved: `approve` has
+`requires "count(Order, Approved) == 0"`, and the rule is `invariant "only-one-approved" "count(Order, Approved) <= 1"`.
+
+```kdl
+variant "anyone-may-approve" expect="only-one-approved" description="the limit is not looked at" {
+    remove "Order.approve" "requires" from="count(Order, Approved) == 0"
+}
+```
+
+- `remove "Order.approve" "requires"`, `remove "Order.cancel"` or `remove "a-rule"` takes something out.
+- `change ... from="..." to="..."` changes a guard, a rule's expression, or where a move or an effect ends. In a block it
+  changes properties: `change "Order.Draft" { terminal #true; }`.
+- `add "Order.submit" { effect instance="o2" from="Draft" to="None"; }` adds nodes to what it names, and `add { ... }` adds to the model.
+- `expect` names what must break: an invariant, or `deadlock`.
+
+`statewalk check order.kdl --variants` checks the model and that each variant breaks what it names. An edit must find
+exactly one thing and change it. When the model has moved on and an edit no longer fits, every command says so. `statewalk
+expand order.kdl --variant anyone-may-approve` prints the variant as a plain model, and every other command takes
+`--variant` too. The design is in [docs/design/variants.md](docs/design/variants.md).
+
 ## Scenarios
 
 ```

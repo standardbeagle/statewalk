@@ -29,6 +29,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). |
 | `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
+| `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
 | `statewalk --version` | Version and driver protocol version. |
 
@@ -46,6 +47,13 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `--no-confirm` | Do not replay a failure's shortest path to confirm it. |
 
 Every command takes `--json`. An unknown option is a usage error.
+
+### Variants
+
+`--variant NAME` on any command that reads a model means that variant of it: the model with the edits of its
+`variant "NAME"` node, called `<model>-NAME` (README, "Variants"). `statewalk check <model.kdl> --variants` checks the model
+and then every variant it declares. A variant passes when every rule its `expect` names breaks in it; the exit code is 1 when one does
+not, or when the model itself fails. A variant that no longer fits its model is a model error (exit code 2) in every command.
 
 ### `run --jobs N`
 
@@ -118,6 +126,13 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 `data` is `null` for a model with no fields. `violations[].kind` is `invariant` or `deadlock`;
 `instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
 path from the initial world.
+
+With `--variants`, `variants` holds one object per variant: `name`, `model` (the expanded model's name), `ok`, `expect`, `missing`
+(expected and not broken), `alsoBreaks`, `states`, `truncated` and `violations` (as above). Without it there is no `variants`.
+
+### `statewalk.expand/1`
+
+`ok`, `exitCode`, `model`, `variant` (null for the model itself) and `text`, the KDL.
 
 ### `statewalk.tlc/1`
 
