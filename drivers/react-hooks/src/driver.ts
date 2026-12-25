@@ -380,6 +380,7 @@ export class HookSession<P = any, R = any, S = any> {
     // The fake clock puts a zero-delay timer set inside another timer's callback 1 ms ahead, where advancing by 0 never
     // reaches it. `nested` holds those: only for them does the clock move.
     let nested: number[] = [];
+    let waited = false;
     for (let i = 0; i < 6 || nested.length > 0; i++) {
       await new Promise<void>((r) => realSetImmediate(r));
       if (!vi.isFakeTimers()) {
@@ -392,8 +393,11 @@ export class HookSession<P = any, R = any, S = any> {
       nested = nested.filter((id) => pending.includes(id));
       vi.advanceTimersByTime(0);
       // A timer that ran just now may have queued a promise that clears a nested one: that promise gets its turn first.
-      const ran = this.resources?.pendingZeroDelay().length !== pending.length;
-      if (nested.length > 0 && !ran) {
+      // One turn only: a hook that polls on zero-delay timers has one to run every time.
+      const left = this.resources?.pendingZeroDelay() ?? [];
+      const wait = !waited && pending.some((id) => !left.includes(id));
+      waited = wait;
+      if (nested.length > 0 && !wait) {
         vi.advanceTimersByTime(1);
         this.zeroDelayMs++;
         // One that is still there was taken away without clearTimeout.

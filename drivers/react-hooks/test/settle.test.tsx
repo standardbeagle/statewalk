@@ -123,6 +123,20 @@ describe('zero-delay timers under fake timers', () => {
     await session.handle({ op: 'bye' });
   });
 
+  it('runs a nested timer beside a loop that polls on zero-delay timers', async () => {
+    const session = timerSession((show) => {
+      let ready = false;
+      setTimeout(() => setTimeout(() => (ready = true), 0), 0);
+      void (async () => {
+        while (!ready) await new Promise<void>((r) => setTimeout(r, 0));
+        show('Ready');
+      })();
+    });
+    await session.handle({ op: 'reset' });
+    expect(await step(session, 'mount')).toEqual({ state: 'Ready', elapsed: 1 });
+    await session.handle({ op: 'bye' });
+  });
+
   it('stops after 50 ms at a timer that sets itself again without end', async () => {
     const session = timerSession(() => {
       const again = () => void setTimeout(again, 0);
