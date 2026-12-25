@@ -27,12 +27,13 @@ public static class ModelLoader
         var model = FromNodes(nodes, file);
         var problems = new List<string>();
         void Problem(KdlNode n, string message) => problems.Add($"{file}:{n.Line}: {message}");
+        var names = new List<string>();
         var variants = new List<VariantDef>();
         Model? wanted = null;
         foreach (var n in all.Where(n => n.Name == "variant"))
         {
             if (Variants.Read(n, Problem) is not { } def) continue;
-            variants.Add(def);
+            names.Add(def.Name);
             if (Variants.Apply(nodes, n, Problem) is not { } edited) continue;
             Model expanded;
             try
@@ -44,11 +45,16 @@ public static class ModelLoader
                 problems.AddRange(e.Problems.Select(p => $"{p} (in variant '{def.Name}')"));
                 continue;
             }
+            // A rule's name may hold spaces: the whole text is one name when the variant has a rule of that name.
+            if (n.Prop("expect") is { } whole && expanded.Invariants.Any(i => i.Name == whole)) def = def with { Expect = [whole] };
+            if (def.Expect.Contains(VariantDef.Deadlock) && expanded.Invariants.Any(i => i.Name == VariantDef.Deadlock))
+                Problem(n, $"variant '{def.Name}': expect=\"{VariantDef.Deadlock}\" could mean the invariant of that name or a deadlock; rename the invariant");
+            variants.Add(def);
             foreach (var rule in def.Expect.Where(r => r != VariantDef.Deadlock && expanded.Invariants.All(i => i.Name != r)))
                 Problem(n, $"variant '{def.Name}': expect names '{rule}', which is no invariant of it (or {VariantDef.Deadlock})");
             if (def.Name == variant) wanted = expanded;
         }
-        Duplicates(variants.Select(v => v.Name), "variant", problems, file);
+        Duplicates(names, "variant", problems, file);
         if (problems.Count > 0) throw new ModelException(problems);
         if (variant == null) return model with { Variants = variants };
         return wanted ?? throw new ModelException([$"{file}: the model has no variant '{variant}' ({(variants.Count == 0 ? "it declares none" : "it has " + string.Join(", ", variants.Select(v => v.Name)))})"]);

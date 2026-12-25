@@ -17,6 +17,30 @@ public sealed record VariantDef(string Name, IReadOnlyList<string> Expect, strin
 /// </summary>
 public static class Variants
 {
+    /// <summary>
+    /// The properties the loader reads, per kind of node (a description is the reader's, on any of them). A model may hold
+    /// others, which mean nothing; an edit may not, since it would change nothing.
+    /// </summary>
+    private static readonly Dictionary<string, string[]> Properties = new()
+    {
+        ["machine"] = [],
+        ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe"],
+        ["instance"] = ["initial"],
+        ["field"] = ["type", "initial", "tolerance", "bound", "observe"],
+        ["action"] = ["creates", "environment"],
+        ["actor"] = ["role"],
+        ["invariant"] = [],
+        ["requires"] = ["bound"],
+        ["move"] = ["from", "to", "surface"],
+        ["effect"] = ["instance", "machine", "from", "to"],
+        ["param"] = ["type", "default", "min", "max", "min-length", "max-length", "refusal"],
+        ["report"] = ["type", "min", "max", "default"],
+        ["refusal"] = ["from", "reason", "role", "text"],
+        ["control"] = ["adapter", "from"],
+        ["clock"] = ["by", "to"],
+        ["add"] = ["cap"],
+    };
+
     private sealed class EditException(string message) : Exception(message);
 
     /// <summary>What a <c>variant</c> node declares, or null with the problems told.</summary>
@@ -69,7 +93,9 @@ public static class Variants
         {
             if (edit.Name != "add") throw new EditException($"{edit.Name} needs what it is about: {edit.Name} \"Machine.action\" ...");
             if (edit.Props.Count > 0 || edit.Children.Count == 0) throw new EditException("add at the top of the model takes a block of nodes: add { ... }");
-            return [.. nodes, .. edit.Children];
+            if (edit.Children.FirstOrDefault(c => c.Name is "model" or "variant") is { } own) throw new EditException($"add: a variant adds no {own.Name}");
+            if (edit.Children.Any(c => c.Name == "fixture") && nodes.Any(n => n.Name == "fixture")) throw new EditException("add: the model has a fixture; change it");
+            return Added(nodes, edit.Children, "the model");
         }
         var named = edit.Arg(0) ?? throw new EditException($"{edit.Name} takes a name in quotes first");
         var kind = edit.Prop("kind");
@@ -130,12 +156,17 @@ public static class Variants
         var wantedArgs = edit.Args.Skip(2).ToList();
         var wantedProps = edit.Props.Where(p => p.Key != "kind" && !(p.Key is "from" && TextAt(name) >= 0) && !(edit.Name == "change" && p.Key == "to")).ToList();
         var found = Matching(node.Children, c =>
-            c.Name == name && c.Args.Count >= wantedArgs.Count && wantedArgs.Select((a, i) => Same(a, c.Args[i])).All(x => x)
+            // A list (roles) is named whole: by its first entry, an edit would take the others with it.
+            c.Name == name && (name is "roles" or "no-route" or "control" && wantedArgs.Count > 0 ? c.Args.Count == wantedArgs.Count : c.Args.Count >= wantedArgs.Count) && wantedArgs.Select((a, i) => Same(a, c.Args[i])).All(x => x)
             && wantedProps.All(p => c.Props.TryGetValue(p.Key, out var v) && Same(p.Value, v)));
         if (TextAt(name) is >= 0 and var text && edit.Props.TryGetValue("from", out var old) && found.Count > 1)
             found = [.. found.Where(i => node.Children[i].Args.Count > text && SameText(node.Children[i].Args[text], old))];
         var what = string.Concat(wantedArgs.Select(a => $" \"{a}\"")) + string.Concat(wantedProps.Select(p => $" {p.Key}=\"{Text(p.Value)}\""));
-        if (found.Count == 0) throw new EditException($"{edit.Name}: {node.Name} '{named}' has no {name}{what}");
+        if (found.Count == 0)
+        {
+            var there = node.Children.Where(c => c.Name == name).Select(KdlWriter.Line).ToList();
+            throw new EditException($"{edit.Name}: {node.Name} '{named}' has no {name}{what}{(there.Count > 0 ? $" (it has {string.Join("; ", there)})" : "")}");
+        }
         if (found.Count > 1) throw new EditException($"{edit.Name}: {node.Name} '{named}' has {found.Count} times {name}{what}; name more of its properties");
         return found[0];
     }
@@ -168,11 +199,41 @@ public static class Variants
             case "add":
                 if (edit.Children.Count == 0) throw new EditException("add takes a block with what it adds");
                 if (direct && edit.Props.Keys.Any(k => k != "kind")) throw new EditException("add takes no from= or to=");
-                return node with { Children = [.. node.Children, .. edit.Children] };
+                if (node.Name is not ("machine" or "action" or "move" or "param")) throw new EditException($"add: a {node.Name} holds no nodes");
+                if (node.Name == "param" && edit.Children.FirstOrDefault(c => c.Name != "choice") is { } other) throw new EditException($"add: a param holds only choice, not '{other.Name}'");
+                return node with { Children = Added(node.Children, edit.Children, $"{node.Name} '{edit.Arg(0)}'") };
             default:
                 return Changed(node, edit, text);
         }
     }
+
+    /// <summary>The nodes with the new ones after them. One that is there already would add nothing, and the edit would have aged.</summary>
+    private static List<KdlNode> Added(IReadOnlyList<KdlNode> nodes, IReadOnlyList<KdlNode> more, string where)
+    {
+        var all = nodes.ToList();
+        foreach (var c in more)
+        {
+            if (all.Any(n => Equal(n, c))) throw new EditException($"add: {where} already has {KdlWriter.Line(c)}");
+            if (c.Name == "effect" && all.FirstOrDefault(n => n.Name == "effect" && new[] { "instance", "machine", "from" }.All(p => n.Prop(p) == c.Prop(p))) is { } effect)
+                throw new EditException($"add: {where} already has {KdlWriter.Line(effect)}; change it");
+            all.Add(c);
+        }
+        return all;
+    }
+
+    private static bool Equal(KdlNode a, KdlNode b) =>
+        a.Name == b.Name && a.Args.SequenceEqual(b.Args) && SameProps(a.Name, a.Props, b.Props)
+        && a.Children.Count == b.Children.Count && a.Children.Zip(b.Children).All(x => Equal(x.First, x.Second));
+
+    /// <summary>The same properties to the loader: for a flag, false and absent are one.</summary>
+    private static bool SameProps(string kind, IReadOnlyDictionary<string, object?> a, IReadOnlyDictionary<string, object?> b) =>
+        a.Keys.Union(b.Keys).All(p =>
+        {
+            var (x, y) = (a.GetValueOrDefault(p), b.GetValueOrDefault(p));
+            return (kind, p) is ("state", "initial" or "terminal" or "unborn") or ("action", "creates" or "environment") or ("requires", "bound")
+                ? (x is true) == (y is true)
+                : Equals(x, y);
+        });
 
     private static KdlNode Changed(KdlNode node, KdlNode edit, int text)
     {
@@ -196,12 +257,13 @@ public static class Variants
         {
             if (c.Args.Count != 1 || c.Props.Count > 0 || c.Children.Count > 0)
                 throw new EditException($"a change's block holds properties and their new values, one a line (terminal #true); '{c.Name}' is not one. Children are added with add");
+            if (c.Name != "description" && !(Properties.TryGetValue(node.Name, out var known) && known.Contains(c.Name)))
+                throw new EditException($"change: {(node.Name[0] is 'a' or 'e' or 'i' ? "an" : "a")} {node.Name} has no property '{c.Name}'{(known is { Length: > 0 } ? $" (it has {string.Join(", ", known)})" : "")}");
             // #null takes a property away: a node without it is not a node that has it false.
             if (c.Args[0] is null) props.Remove(c.Name);
             else props[c.Name] = c.Args[0];
         }
-        var same = args.SequenceEqual(node.Args) && props.Count == node.Props.Count && props.All(p => node.Props.TryGetValue(p.Key, out var v) && Equals(v, p.Value));
-        if (same) throw new EditException($"change: it changes nothing ({KdlWriter.Line(node)})");
+        if (args.SequenceEqual(node.Args) && SameProps(node.Name, props, node.Props)) throw new EditException($"change: it changes nothing ({KdlWriter.Line(node)})");
         return node with { Args = args, Props = props };
     }
 

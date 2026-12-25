@@ -310,7 +310,8 @@ public static class Program
         var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, o) : (Ok: true, Json: (JsonArray?)null);
         var exit = violations.Count == 0 && !truncated && variants.Ok ? ExitPass : ExitFailures;
         if (_json)
-            Emit(new JsonObject
+        {
+            var report = new JsonObject
             {
                 ["schema"] = "statewalk.check/1",
                 ["ok"] = exit == ExitPass,
@@ -337,9 +338,12 @@ public static class Program
                 ["targets"] = new JsonObject { ["transitions"] = t.Count, ["pairs"] = p.Count, ["refusals"] = r.Count, ["params"] = pt.Count },
                 ["warnings"] = Strings(warnings),
                 ["violations"] = ViolationsJson(violations),
-                ["variants"] = variants.Json,
                 ["files"] = Strings(files),
-            });
+            };
+            // Only where it was asked for: the report of a plain check stays as it was.
+            if (variants.Json != null) report["variants"] = variants.Json;
+            Emit(report);
+        }
         return exit;
     }
 

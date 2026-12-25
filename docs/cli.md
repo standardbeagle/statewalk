@@ -128,7 +128,7 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 path from the initial world.
 
 With `--variants`, `variants` holds one object per variant: `name`, `model` (the expanded model's name), `ok`, `expect`, `missing`
-(expected and not broken), `alsoBreaks`, `states`, `truncated` and `violations` (as above). Without it, `variants` is null.
+(expected and not broken), `alsoBreaks`, `states`, `truncated` and `violations` (as above). Without it there is no `variants`.
 
 ### `statewalk.expand/1`
 

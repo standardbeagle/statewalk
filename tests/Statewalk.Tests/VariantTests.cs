@@ -119,6 +119,14 @@ public class VariantTests : IDisposable
     [InlineData("""remove "Door.shut" "requires" """, "action 'Door.shut' has no requires")]
     [InlineData("""add "Door" { state "lock"; }; remove "Door.lock" """, "'Door.lock' is more than one thing")]
     [InlineData("""remove "Door.lock" instance="lamp" """, "instance= has no meaning here")]
+    [InlineData("""add "Door.Open" { effect instance="lamp" from="On" to="Off"; }""", "a state holds no nodes")]
+    [InlineData("""change "Door.lock" { enviroment #true; }""", "an action has no property 'enviroment' (it has creates, environment)")]
+    [InlineData("""change "Door.Open" { terminal #false; }""", "it changes nothing")]
+    [InlineData("""add "Door.lock" { effect instance="lamp" from="On" to="Off"; }""", "already has effect")]
+    [InlineData("""add "Door.lock" { effect instance="lamp" from="On" to="On"; }""", "change it")]
+    [InlineData("""add "Door.lock" { requires "g is Out"; }""", "already has requires")]
+    [InlineData("""add "Door.lock" { roles "owner"; }; remove "Door.lock" "roles" "guest" ; add { model "other"; }""", "a variant adds no model")]
+    [InlineData("""add "Door.lock" { roles "owner" "guest"; }; remove "Door.lock" "roles" "owner" """, "has no roles \"owner\" (it has roles \"guest\"; roles \"owner\" \"guest\")")]
     [InlineData("""drop "Door.lock" """, "unknown edit 'drop'")]
     [InlineData("""remove "Door.Open" """, "(in variant 'v')")]
     public void An_edit_that_does_not_fit_is_a_problem_even_when_the_variant_was_not_asked_for(string edit, string expected) =>
@@ -131,6 +139,8 @@ public class VariantTests : IDisposable
     [Fact]
     public void Expect_is_needed_and_names_a_rule_of_the_variant()
     {
+        Assert.Equal("no two, ever", Assert.Single(ModelLoader.Parse(With("""add { invariant "no two, ever" "d is Open"; }""", "no two, ever")).Variants[0].Expect));
+        Assert.Contains("rename the invariant", Problem("""add { invariant "deadlock" "d is Open"; }""", "deadlock"));
         Assert.Contains("it needs expect=", Problem("""remove "Guest.leave" """, ""));
         Assert.Contains("expect names 'no-such-rule'", Problem("""remove "Guest.leave" """, "no-such-rule"));
         Assert.Contains("has no variant 'w' (it has v)", Assert.Throws<ModelException>(() => ModelLoader.Parse(With("""remove "Guest.leave" """), "door.kdl", "w")).Message);

@@ -57,7 +57,8 @@ variant "not-held-is-proof" expect="a-running-terminal-keeps-its-manager" descri
 | `add { invariant ... }` | nodes at the top of the model |
 
 **Loud when the model moves on.** Each edit must find exactly one node. None, or more than one, is a model error naming the
-variant's line, and so is a `from=` text that is no longer there or a change that changes nothing. A variant cannot
+variant's line, and so is a `from=` text that is no longer there, a change that changes nothing (a property the kind of node does not have,
+a flag it already lacks) or an `add` of what is there already. A variant cannot
 fall behind its model in silence.
 
 `from=` finds and `to=` is the new value, for a guard as for a move. A name that means two things (a state and an action

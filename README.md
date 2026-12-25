@@ -159,11 +159,12 @@ controls, and the roles with no route.
 ## Variants
 
 A model says more when it is shown that its protection matters: take the guard out, and the rule must break. Write that
-as a variant, in the model's own file, not as a second copy of it:
+as a variant, in the model's own file, not as a second copy of it. Say only one order may be approved: `approve` has
+`requires "count(Order, Approved) == 0"`, and the rule is `invariant "only-one-approved" "count(Order, Approved) <= 1"`.
 
 ```kdl
 variant "anyone-may-approve" expect="only-one-approved" description="the limit is not looked at" {
-    change "Order.approve" "requires" from="count(Order, Approved) == 0" to="o1 in (None, Draft, Submitted, Approved)"
+    remove "Order.approve" "requires" from="count(Order, Approved) == 0"
 }
 ```
 
