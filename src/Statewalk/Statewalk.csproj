@@ -4,7 +4,7 @@
     <RootNamespace>Statewalk</RootNamespace>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>statewalk</ToolCommandName>
-    <Description>Model-based state testing: write a lifecycle model in KDL, explore every reachable state, export to TLA+ and run TLC, generate scenarios for every transition, pair and forbidden attempt, and run them against your real app through a driver. A mismatch comes back as the shortest path that reproduces it.</Description>
+    <Description>Model-based state testing: write a lifecycle model in KDL, explore every reachable state, export to TLA+ and run TLC, generate scenarios for every transition, pair and forbidden attempt, and run them against your real app through a driver. It can replay the model's shortest path to see whether a mismatch recurs.</Description>
     <PackageTags>model-based-testing;state-machine;tla;tlc;kdl;testing;dotnet-tool</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
