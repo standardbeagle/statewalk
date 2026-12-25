@@ -33,16 +33,17 @@ public static class Generator
         var sb = Header(b.Model, $"binder {b.Binder.Name}", "What is placed at this binder, reached by the actions it performs.");
         var wanted = placement.For(b).ToList();
         HashSet<string> Keys(ObligationKind k) => wanted.Where(o => o.Kind == k).Select(o => o.Key).ToHashSet(StringComparer.Ordinal);
-        var transitions = Keys(ObligationKind.Transition);
-        foreach (var rule in Keys(ObligationKind.Invariant)) transitions.UnionWith(b.Invariants[rule]);
+        var steps = new HashSet<Edge>(ReferenceEqualityComparer.Instance);
+        foreach (var t in Keys(ObligationKind.Transition)) steps.Add(b.Transitions[t]);
+        foreach (var rule in Keys(ObligationKind.Invariant)) steps.UnionWith(b.Invariants[rule].Values);
+        var names = new HashSet<string>(StringComparer.Ordinal);
         var refusals = Keys(ObligationKind.Refusal);
         var values = Keys(ObligationKind.Param);
         var count = 0;
-        foreach (var e in b.Space.Edges)
+        foreach (var e in b.Space.Edges.Where(steps.Contains))
         {
-            var t = LocalTransition.Of(b.Model, e.From, e.Step);
-            if (!transitions.Remove(t.ToString())) continue;
-            sb.AppendLine($"Scenario: {t}");
+            var name = LocalTransition.Of(b.Model, e.From, e.Step).ToString();
+            sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
             WritePath(sb, b.Model, b.Model.Initial, PathTo(b, e.From).Append(WithActor(b.Model, e.Step)));
             sb.AppendLine();
             count++;

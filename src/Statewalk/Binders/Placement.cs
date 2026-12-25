@@ -39,34 +39,36 @@ public sealed class BinderSpace
     public IReadOnlySet<string> Params { get; }
 
     /// <summary>
-    /// Per invariant it can judge: the transitions here that touch a machine the rule reads. The rule is checked once it was
-    /// judged after every one of them; a rule nothing here can disturb is not checked here at all.
+    /// Per invariant it can judge: the transitions here that touch a machine the rule reads, each with the first step that
+    /// takes it and leaves the rule something to hold for. The rule is checked once it was judged after every one of them; a rule
+    /// nothing here can disturb is not checked here at all.
     /// </summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<string>> Invariants { get; }
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, Edge>> Invariants { get; }
 
     public BinderSpace(BinderDef binder, Model.Model model)
     {
         Binder = binder;
         Model = binder.Narrow(model);
-        Space = StateSpace.Explore(Model);
+        // A move its adapter has no surface for stays in the model (it is allowed, so no refusal is asked), and leads nowhere here.
+        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.MoveFor(s.Action, w[Model.IndexOf(s.Instance)])!.HasSurface(binder.Adapter));
         var taken = new Dictionary<string, Edge>(StringComparer.Ordinal);
         var touches = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        foreach (var e in Space.Edges)
-        {
-            var t = LocalTransition.Of(Model, e.From, e.Step);
-            if (!Semantics.MoveFor(e.Step.Action, t.From)!.HasSurface(binder.Adapter) || !taken.TryAdd(t.ToString(), e)) continue;
-            touches[t.ToString()] = Semantics.Touches(Model, e.Step.Action, t.From);
-        }
+        var edges = Space.Edges.Select(e => (Edge: e, Transition: LocalTransition.Of(Model, e.From, e.Step))).Select(x => (x.Edge, x.Transition.From, Key: x.Transition.ToString())).ToList();
+        foreach (var (e, from, key) in edges)
+            if (taken.TryAdd(key, e)) touches[key] = Semantics.Touches(Model, e.Step.Action, from);
         Transitions = taken.Where(t => touches[t.Key].All(binder.CanObserve)).ToDictionary(StringComparer.Ordinal);
-        Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && binder.CanObserve(p.Step.Action.Machine)).ToDictionary(p => p.Key, StringComparer.Ordinal);
+        Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
         var able = Transitions.Values.Select(e => e.Step.Action).ToHashSet();
-        Params = able.SelectMany(a => a.Params.SelectMany(p => Statewalk.Model.Params.Variants(p).Select(v => Coverage.ParamKey(a, p, v.Value)))).ToHashSet(StringComparer.Ordinal);
-        var invariants = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        Params = able.Where(a => Semantics.Touches(Model, a).All(binder.CanObserve)).SelectMany(a => a.Params.SelectMany(p => Statewalk.Model.Params.Variants(p).Select(v => Coverage.ParamKey(a, p, v.Value)))).ToHashSet(StringComparer.Ordinal);
+        var invariants = new Dictionary<string, IReadOnlyDictionary<string, Edge>>(StringComparer.Ordinal);
         foreach (var inv in Model.Invariants)
         {
             var reads = inv.Reads(Model);
             if (!reads.All(binder.CanObserve)) continue;
-            var after = taken.Keys.Where(t => touches[t].Overlaps(reads)).ToList();
+            var disturb = taken.Keys.Where(t => touches[t].Overlaps(reads)).ToHashSet(StringComparer.Ordinal);
+            var after = new Dictionary<string, Edge>(StringComparer.Ordinal);
+            foreach (var (e, _, key) in edges)
+                if (disturb.Contains(key) && !after.ContainsKey(key) && Semantics.HasSubject(Model, inv, e.To)) after[key] = e;
             if (after.Count > 0) invariants[inv.Name] = after;
         }
         Invariants = invariants;
@@ -104,6 +106,9 @@ public sealed class Placement
     /// <summary>Some exploration stopped at the state limit: what lies past it is not in the report.</summary>
     public bool Truncated { get; }
 
+    /// <summary>The place rules that decide nothing: no obligation is like that, or an earlier rule takes them all.</summary>
+    public IReadOnlyList<PlaceRule> IdleRules { get; }
+
     public Placement(Model.Model model, BinderFile file)
     {
         Model = model;
@@ -132,10 +137,10 @@ public sealed class Placement
                     return Action(a, Semantics.Touches(model, a, t.From));
                 case ObligationKind.Refusal:
                     var p = refusals[o.Key];
-                    return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, new HashSet<string> { p.Step.Action.Machine });
+                    return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(model, p.Step.Action));
                 case ObligationKind.Param:
                     var of = model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
-                    return Action(of, new HashSet<string> { of.Machine });
+                    return Action(of, Semantics.Touches(model, of));
                 default:
                     var reads = model.Invariants.First(i => i.Name == o.Key).Reads(model);
                     return file.Binders.Any(b => reads.All(b.CanObserve))
@@ -144,9 +149,15 @@ public sealed class Placement
             }
         }
 
+        var used = new HashSet<PlaceRule>();
         Placed Place(Obligation o)
         {
-            var start = file.Rules.FirstOrDefault(r => r.Matches(o)) is { } rule ? Binders.ToList().FindIndex(b => b.Binder.Name == rule.At) : 0;
+            var start = 0;
+            if (file.Rules.FirstOrDefault(r => r.Matches(o)) is { } rule)
+            {
+                used.Add(rule);
+                start = Binders.ToList().FindIndex(b => b.Binder.Name == rule.At);
+            }
             if (Binders.Skip(start).FirstOrDefault(b => b.CanCheck(o)) is { } at) return new Placed(o, at);
             return new Placed(o, null, start > 0 && Binders.Any(b => b.CanCheck(o)) ? $"a place rule puts it at '{Binders[start].Binder.Name}', and no binder from there on gets to it" : WhyNot(o));
         }
@@ -156,6 +167,7 @@ public sealed class Placement
             .Concat(Coverage.ParamTargets(model).Select(k => new Obligation(ObligationKind.Param, k)))
             .Concat(model.Invariants.Select(i => new Obligation(ObligationKind.Invariant, i.Name)));
         Obligations = [.. all.Select(Place)];
+        IdleRules = [.. file.Rules.Where(r => !used.Contains(r))];
         Wirings = [.. Binders.Skip(1).SelectMany(Wire)];
     }
 

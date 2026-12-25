@@ -102,9 +102,18 @@ public static class Semantics
         return machines;
     }
 
-    /// <summary>False when the rule reads something nobody established (a field the driver left out), so it neither held nor broke.</summary>
+    /// <summary>The machines an action may change, whichever of its moves is taken: those a refusal of it has to leave alone.</summary>
+    public static HashSet<string> Touches(Model.Model model, ActionDef action) =>
+        action.Moves.SelectMany(m => Touches(model, action, m.From)).Append(action.Machine).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>False when a machine's rule has no instance to hold for in this world: none exists yet.</summary>
+    public static bool HasSubject(Model.Model model, InvariantDef inv, World world) =>
+        inv.Machine == null || model.Machine(inv.Machine) is var m && m.Instances.Any(i => !m.State(world[model.IndexOf(i.Name)]).Unborn);
+
+    /// <summary>False when the rule had nothing to hold for, or reads something nobody established (a field the driver left out): it neither held nor broke.</summary>
     public static bool Judged(Model.Model model, InvariantDef inv, World world, DataValues? data)
     {
+        if (!HasSubject(model, inv, world)) return false;
         if (inv.Machine == null) return inv.Expr.Eval(new WorldEnv(model, world, data)) is bool;
         var m = model.Machine(inv.Machine);
         return m.Instances.All(i => m.State(world[model.IndexOf(i.Name)]).Unborn || inv.Expr.Eval(new WorldEnv(model, world, data, i.Name)) is bool);
@@ -151,7 +160,8 @@ public sealed class StateSpace
 
     private StateSpace(Model.Model model) => Model = model;
 
-    public static StateSpace Explore(Model.Model model, int limit = DefaultLimit)
+    /// <summary>Explores the model; with <paramref name="can"/>, only by the steps it lets through (what one binder is able to do).</summary>
+    public static StateSpace Explore(Model.Model model, int limit = DefaultLimit, Func<World, Step, bool>? can = null)
     {
         var space = new StateSpace(model);
         var start = model.Initial;
@@ -170,6 +180,7 @@ public sealed class StateSpace
             {
                 var next = Semantics.Apply(model, w, step.Action, step.Instance)!;
                 any = true;
+                if (can?.Invoke(w, step) == false) continue;
                 space.Edges.Add(new Edge(w, step, next));
                 if (space._parents.ContainsKey(next)) continue;
                 if (space._parents.Count >= limit)

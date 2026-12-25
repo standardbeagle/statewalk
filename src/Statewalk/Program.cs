@@ -205,6 +205,14 @@ public static class Program
         return ModelLoader.Load(path, variant);
     }
 
+    /// <summary>The model and the digest of the very text it was read from: the file may change while a run goes on.</summary>
+    private static (Model.Model Model, string Digest) LoadWithDigest(string path, string? variant)
+    {
+        if (!File.Exists(path)) throw new UsageException($"no model file '{path}'");
+        var text = File.ReadAllText(path);
+        return (ModelLoader.Parse(text, path, variant), Evidence.DigestOf(text, path, variant));
+    }
+
     private static int Expand(string[] argv)
     {
         var a = Args.Parse(argv, ["--variant"]);
@@ -440,9 +448,8 @@ public static class Program
     {
         var a = Args.Parse(argv, ["--binders", "--variant"]);
         if (a.Positional.Count < 1 || a["--binders"] is not { } path) throw new UsageException("place takes a model, --binders FILE and any coverage files of binder runs");
-        var model = LoadModel(a.Positional[0], a["--variant"]);
+        var (model, digest) = LoadWithDigest(a.Positional[0], a["--variant"]);
         var placement = new Placement(model, LoadBinders(path, model));
-        var digest = Evidence.DigestOf(a.Positional[0], a["--variant"]);
         var evidence = new Dictionary<string, Evidence>(StringComparer.Ordinal);
         var warnings = new List<string>();
         foreach (var p in a.Positional.Skip(1))
@@ -458,10 +465,12 @@ public static class Program
                 }
                 else if (e.Digest != digest) warnings.Add($"{f} is from another version of the model: left out");
                 else if (placement.Binders.All(b => b.Binder.Name != e.Binder)) warnings.Add($"{f} is of binder '{e.Binder}', which {path} does not have: left out");
+                else if (placement.Binder(e.Binder).Binder.Digest != e.BinderDigest) warnings.Add($"{f} is of binder '{e.Binder}' as it was declared before {path} changed: left out");
                 else if (evidence.TryGetValue(e.Binder, out var before)) before.Add(e);
                 else evidence[e.Binder] = e;
             }
         }
+        warnings.AddRange(placement.IdleRules.Select(r => $"{r} decides nothing: no obligation is like that, or an earlier rule takes it"));
         if (placement.Truncated) warnings.Add("the exploration stopped at the state limit: what lies past it is not listed");
         var rows = PlaceReport.Rows(placement, evidence);
         var o = Out;
@@ -527,7 +536,7 @@ public static class Program
         if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
         if (a.Positional.Count < (asBinder ? 1 : 2) || !asBinder && a["--driver"] == null)
             throw new UsageException("run takes a model, one or more scenario files or directories, and --driver \"<command>\"; or a model, --binders FILE and --binder NAME");
-        var model = LoadModel(a.Positional[0], a["--variant"]);
+        var (model, digest) = LoadWithDigest(a.Positional[0], a["--variant"]);
         var placed = PlacementFor(a, model);
         var binder = placed?.Binder.Binder;
         var command = binder?.Driver ?? a["--driver"]!;
@@ -593,14 +602,14 @@ public static class Program
         {
             await Task.WhenAll(drivers.Select(d => d.DisposeAsync().AsTask()));
         }
-        var space = StateSpace.Explore(model);
+        var space = placed?.Binder.Space ?? StateSpace.Explore(model);
         o.WriteLine();
         var notCheckedRefusals = results.SelectMany(r => r.NotChecked ?? []).Select(n => n.Split(':')[0]).Distinct().Count();
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
         o.WriteLine($"{results.Count} scenarios: {Count(Outcome.Passed)} passed, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked" +
                     (notCheckedRefusals > 0 ? $"; {notCheckedRefusals} distinct expected refusals not checked" : ""));
         o.WriteLine(coverage.Summary(space));
-        var evidence = binder == null ? null : Evidence.Of(binder.Name, Evidence.DigestOf(a.Positional[0], a["--variant"]), coverage);
+        var evidence = binder == null ? null : Evidence.Of(binder, digest, coverage);
         if (evidence != null)
         {
             var here = PlaceReport.Rows(placed!.Value.Placement, new Dictionary<string, Evidence> { [binder!.Name] = evidence }).Where(r => r.Binder == binder.Name).ToList();

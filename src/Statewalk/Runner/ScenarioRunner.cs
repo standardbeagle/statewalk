@@ -57,6 +57,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public bool Replaying;
         /// <summary>The obligations the step or attempt under way is about: what a failure at it speaks of.</summary>
         public List<string> Attempting = [];
+        /// <summary>The data as the last look saw it; <see cref="Unknown"/> where the driver left a field out.</summary>
+        public DataValues? Seen;
     }
 
     /// <summary>Stops a scenario: a failure (the product disagreed), an error (nothing could be concluded) or not checked (the driver cannot do a step).</summary>
@@ -253,7 +255,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             }
             return;
         }
-        ctx.Attempting = [Obligation.IdOf(ObligationKind.Refusal, probe.Key), .. ParamIds(probe.Step, args)];
+        // Only the value that is refused is shown by the refusal: the others were never accepted.
+        var outside = probe.Reason == "param" ? Params.FirstOutOfDomain(probe.Step.Action, args) : null;
+        ctx.Attempting = [Obligation.IdOf(ObligationKind.Refusal, probe.Key), .. ParamIds(probe.Step, args, p => p == outside)];
         var reply = await driver.SendAsync(PerformRequest(world, probe.Step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{probe.Step} (forbidden: {probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
@@ -288,12 +292,36 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         await CheckAsync(ctx, world, probe.Step, ct, probeCheck: true);
         if (ctx.Replaying) return;
         coverage.Refusals.Add(probe.Key);
-        // Refused with a code the adapter cannot see, where the model names one: the result was seen only in part.
-        if (reply.Uncoded != true || (expectedCode ?? probe.ExpectedCode(args)) == null) coverage.Held.UnionWith(ctx.Attempting);
+        // A scenario may name a code of its own. What counts for the model is the model's.
+        var named = probe.ExpectedCode(args);
+        if (named != null && reply.Uncoded != true && reply.Code != named) coverage.Disagreed.UnionWith(ctx.Attempting);
+        else Hold(ctx, named != null && reply.Uncoded == true
+            ? $"refused, but the driver could not see the code, which is to be '{named}'"
+            : Unseen(ctx, probe.Step, Semantics.Touches(model, probe.Step.Action), probe.Step.Action.AllDataOps));
     }
 
-    private static IEnumerable<string> ParamIds(Step step, IReadOnlyDictionary<string, string> args) =>
-        step.Action.Params.Select(p => Obligation.IdOf(ObligationKind.Param, Coverage.ParamKey(step.Action, p, args.TryGetValue(p.Name, out var v) ? v : p.Default!)));
+    /// <summary>Notes that what is under way came out as the model says, or, with <paramref name="unseen"/>, that only a part of it was seen.</summary>
+    private void Hold(Ctx ctx, string? unseen)
+    {
+        if (unseen == null) coverage.Held.UnionWith(ctx.Attempting);
+        else foreach (var id in ctx.Attempting) coverage.HalfSeen.TryAdd(id, unseen);
+    }
+
+    /// <summary>What the last look left out of the machines and fields a step may change; null when it saw them all.</summary>
+    private string? Unseen(Ctx ctx, Step step, IEnumerable<string> machines, IEnumerable<DataOp> ops)
+    {
+        if (machines.Order(StringComparer.Ordinal).FirstOrDefault(m => !Observes(m)) is { } machine) return $"{machine} is not observed";
+        foreach (var o in ops.Where(o => o.Kind != "keep"))
+        {
+            var instance = o.Instance ?? step.Instance;
+            var of = model.MachineOf(instance);
+            if (!of.State(ctx.World[model.IndexOf(instance)]).Unborn && ctx.Seen![model.SlotOf(instance, o.Field)] is Unknown) return $"the driver left out {of.Name}.{o.Field}";
+        }
+        return null;
+    }
+
+    private static IEnumerable<string> ParamIds(Step step, IReadOnlyDictionary<string, string> args, Func<ParamDef, bool>? which = null) =>
+        step.Action.Params.Where(p => which?.Invoke(p) != false).Select(p => Obligation.IdOf(ObligationKind.Param, Coverage.ParamKey(step.Action, p, args.TryGetValue(p.Name, out var v) ? v : p.Default!)));
 
     private string Why(Probe probe, World world) => probe.Reason switch
     {
@@ -365,9 +393,13 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 $"the observed data differs from the model {what}{DataWhy(step, probeCheck, ctx.World)}", before, step, probeCheck, dataMismatches);
         ctx.Data = data;
         var performed = step != null && !probeCheck && !ctx.Replaying;
-        if (performed) coverage.Held.UnionWith(ctx.Attempting);
         var resolved = Resolve(ctx.World, observed);
-        var seen = new DataValues(observedData);
+        var seen = ctx.Seen = new DataValues(observedData);
+        if (performed)
+        {
+            var from = before[model.IndexOf(step!.Instance)];
+            Hold(ctx, Unseen(ctx, step, Semantics.Touches(model, step.Action, from), step.Action.DataOpsFrom(from)));
+        }
         foreach (var inv in model.Invariants)
         {
             if (options.Binder != null && !inv.Reads(model).All(Observes)) continue;

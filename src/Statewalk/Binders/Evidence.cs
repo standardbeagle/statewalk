@@ -17,6 +17,9 @@ public sealed class Evidence
     public required string Binder { get; init; }
     public required string Digest { get; init; }
 
+    /// <summary>The binder's own (<see cref="BinderDef.Digest"/>): what another driver showed, or one that observed less, does not count.</summary>
+    public required string BinderDigest { get; init; }
+
     /// <summary>Obligations (<see cref="Obligation.Id"/>) a run did and saw come out as the model says.</summary>
     public HashSet<string> Checked { get; init; } = new(StringComparer.Ordinal);
 
@@ -26,24 +29,26 @@ public sealed class Evidence
     /// <summary>Refusals the driver had no way to attempt.</summary>
     public HashSet<string> Unsupported { get; init; } = new(StringComparer.Ordinal);
 
-    /// <summary>Refusals that came, with a code the driver could not see and the model names: half of the result.</summary>
-    public HashSet<string> Uncoded { get; init; } = new(StringComparer.Ordinal);
+    /// <summary>Obligations of which a run saw only a part (a code or a field the driver left out), and which part it missed.</summary>
+    public Dictionary<string, string> HalfSeen { get; init; } = new(StringComparer.Ordinal);
 
     /// <summary>Per invariant, the transitions it was judged after.</summary>
     public Dictionary<string, HashSet<string>> Judged { get; init; } = new(StringComparer.Ordinal);
 
     /// <summary>Comments and layout do not count: the digest is of the model as <c>expand</c> prints it.</summary>
-    public static string DigestOf(string modelFile, string? variant) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(KdlWriter.Write(ModelLoader.Expand(modelFile, variant)))));
+    public static string DigestOf(string modelText, string modelFile, string? variant) => Sha(KdlWriter.Write(ModelLoader.ExpandText(modelText, modelFile, variant)));
 
-    public static Evidence Of(string binder, string digest, Coverage c) => new()
+    internal static string Sha(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    public static Evidence Of(BinderDef binder, string digest, Coverage c) => new()
     {
-        Binder = binder,
+        Binder = binder.Name,
         Digest = digest,
+        BinderDigest = binder.Digest,
         Checked = [.. c.Held],
         Failed = [.. c.Disagreed],
         Unsupported = [.. c.Unsupported.Select(k => Obligation.IdOf(ObligationKind.Refusal, k))],
-        Uncoded = [.. c.CodesUnchecked.Select(k => Obligation.IdOf(ObligationKind.Refusal, k))],
+        HalfSeen = new(c.HalfSeen, StringComparer.Ordinal),
         Judged = c.Judged.ToDictionary(kv => kv.Key, kv => kv.Value.ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal),
     };
 
@@ -52,7 +57,7 @@ public sealed class Evidence
         Checked.UnionWith(other.Checked);
         Failed.UnionWith(other.Failed);
         Unsupported.UnionWith(other.Unsupported);
-        Uncoded.UnionWith(other.Uncoded);
+        foreach (var (id, missed) in other.HalfSeen) HalfSeen.TryAdd(id, missed);
         foreach (var (rule, after) in other.Judged)
             if (Judged.TryGetValue(rule, out var mine)) mine.UnionWith(after);
             else Judged[rule] = [.. after];
@@ -65,10 +70,11 @@ public sealed class Evidence
         {
             ["name"] = Binder,
             ["modelDigest"] = Digest,
+            ["binderDigest"] = BinderDigest,
             ["checked"] = Arr(Checked),
             ["failed"] = Arr(Failed),
             ["unsupported"] = Arr(Unsupported),
-            ["uncoded"] = Arr(Uncoded),
+            ["halfSeen"] = new JsonObject(HalfSeen.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))),
             ["judged"] = new JsonObject(Judged.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Arr(kv.Value)))),
         };
     }
@@ -84,10 +90,11 @@ public sealed class Evidence
             {
                 Binder = b["name"]!.GetValue<string>(),
                 Digest = b["modelDigest"]!.GetValue<string>(),
+                BinderDigest = b["binderDigest"]!.GetValue<string>(),
                 Checked = Set(b["checked"]),
                 Failed = Set(b["failed"]),
                 Unsupported = Set(b["unsupported"]),
-                Uncoded = Set(b["uncoded"]),
+                HalfSeen = b["halfSeen"]!.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value!.GetValue<string>(), StringComparer.Ordinal),
                 Judged = b["judged"]!.AsObject().ToDictionary(kv => kv.Key, kv => Set(kv.Value), StringComparer.Ordinal),
             };
         }
@@ -108,14 +115,19 @@ public static class PlaceReport
     public static IReadOnlyList<PlaceRow> Rows(Placement placement, IReadOnlyDictionary<string, Evidence> evidence)
     {
         var rows = new List<PlaceRow>();
+        // A disagreement anywhere outweighs a pass where the obligation is placed: the cheaper binder did not see it.
+        string? Elsewhere(Obligation o, string? at) =>
+            evidence.Values.Where(e => e.Binder != at && e.Failed.Contains(o.Id)).Select(e => e.Binder).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } names
+                ? $"the product disagreed at {string.Join(", ", names)}" : null;
         foreach (var p in placement.Obligations)
         {
             if (p.At == null)
             {
-                rows.Add(new PlaceRow(NotBindable, null, p.Obligation.KindName, p.Obligation.Key, p.Why));
+                rows.Add(new PlaceRow(NotBindable, null, p.Obligation.KindName, p.Obligation.Key, Elsewhere(p.Obligation, null) is { } bad ? $"{p.Why}; {bad}" : p.Why));
                 continue;
             }
             var (status, note) = Stand(p.At, p.Obligation, evidence.GetValueOrDefault(p.At.Binder.Name));
+            if (Elsewhere(p.Obligation, p.At.Binder.Name) is { } worse) (status, note) = (NotChecked, note == null ? worse : $"{note}; {worse}");
             rows.Add(new PlaceRow(status, p.At.Binder.Name, p.Obligation.KindName, p.Obligation.Key, note));
         }
         foreach (var w in placement.Wirings)
@@ -135,13 +147,13 @@ public static class PlaceReport
     private static (string Status, string? Note) Stand(BinderSpace at, Obligation o, Evidence? e)
     {
         if (e == null) return (NotChecked, "no run");
-        if (e.Failed.Contains(o.Id)) return (NotChecked, "a run failed here");
+        if (e.Failed.Contains(o.Id)) return (NotChecked, "the product disagreed here");
         if (e.Checked.Contains(o.Id)) return (Checked, null);
         if (e.Unsupported.Contains(o.Id)) return (NotChecked, "the driver answered unsupported");
-        if (e.Uncoded.Contains(o.Id)) return (NotChecked, $"refused, but the driver could not see the code, which is to be '{o.Code}'");
+        if (e.HalfSeen.TryGetValue(o.Id, out var missed)) return (NotChecked, missed);
         if (o.Kind != ObligationKind.Invariant) return (NotChecked, "no run did it");
         var after = at.Invariants[o.Key];
-        var judged = e.Judged.TryGetValue(o.Key, out var j) ? after.Count(j.Contains) : 0;
+        var judged = e.Judged.TryGetValue(o.Key, out var j) ? after.Keys.Count(j.Contains) : 0;
         return judged == after.Count ? (Checked, null) : (NotChecked, $"judged after {judged} of the {after.Count} transitions that touch what it reads");
     }
 }

@@ -36,9 +36,11 @@ action, and everything that only follows from it moves to the next binder. No ta
   the next one that can.
 - Each later binder also gets its wiring: every action it performs, once allowed and once refused.
 
-**What counts as checked.** A transition: taken, with every machine it changes observed, so a binder that sees half of its result
-does not get it. A refusal: refused, unchanged, and with the code the model names. An invariant: judged after every transition
-that binder can take that touches what the rule reads; one that nothing there can disturb is not placed there. A failure outweighs any pass.
+**What counts as checked.** A transition: taken, with every machine and field it changes observed, so a binder that sees half of its
+result does not get it. A refusal: refused, with every machine the action could have changed observed and unchanged, and with the code the
+model names, whatever code a scenario expects. A parameter's value: taken by a step, or refused for being that value. An invariant: judged
+after every transition that binder can take that touches what the rule reads, with something there for it to hold for; one that nothing there
+can disturb is not placed there. A failure outweighs any pass, at whichever binder it came.
 
 **The report**, `statewalk place <model> [coverage files] --binders FILE`, is a table of obligation by binder:
 
@@ -48,7 +50,8 @@ that binder can take that touches what the rule reads; one that nothing there ca
 | not checked | placed, and no run has done it, or the binder answered `unsupported` |
 | not bindable | no binder can reach it |
 
-It reads the `--coverage` files of the binders' runs. One made from another version of the model counts for nothing, and is named.
+It reads the `--coverage` files of the binders' runs. One made from another version of the model, or by a binder declared differently, counts
+for nothing, and is named.
 
 **A declaration is checked.** A run fails as a driver fault when a binder answers `unsupported` to a step it says it performs. To an
 attempt the model forbids it may (a page has no button to press): that refusal is not checked.

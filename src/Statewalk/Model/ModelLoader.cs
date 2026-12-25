@@ -61,9 +61,10 @@ public static class ModelLoader
     }
 
     /// <summary>The nodes a model or a variant of it is read from, with no variant in them: what <c>expand</c> prints.</summary>
-    public static IReadOnlyList<KdlNode> Expand(string path, string? variant = null)
+    public static IReadOnlyList<KdlNode> Expand(string path, string? variant = null) => ExpandText(File.ReadAllText(path), path, variant);
+
+    public static IReadOnlyList<KdlNode> ExpandText(string text, string path, string? variant = null)
     {
-        var text = File.ReadAllText(path);
         var model = Parse(text, path, variant);
         var all = ReadNodes(text, path);
         var nodes = all.Where(n => n.Name != "variant").ToList();

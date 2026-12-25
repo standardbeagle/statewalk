@@ -9,6 +9,9 @@ namespace Statewalk.Binders;
 /// </summary>
 public sealed record BinderDef(string Name, string Driver, string? Adapter, IReadOnlyList<string> Performs, IReadOnlyList<string> Observes)
 {
+    /// <summary>Of everything that decides what a run of it shows; the order names stand in does not.</summary>
+    public string Digest => Evidence.Sha(System.Text.Json.JsonSerializer.Serialize<string[][]>([[Driver], [Adapter ?? ""], [.. Performs.Order(StringComparer.Ordinal)], [.. Observes.Order(StringComparer.Ordinal)]]));
+
     public bool CanPerform(ActionDef a) => Performs.Any(p => Names(p, a));
 
     public bool CanObserve(string machine) => Observes.Contains(machine);
@@ -26,12 +29,15 @@ public sealed record BinderDef(string Name, string Driver, string? Adapter, IRea
 public sealed record PlaceRule(ObligationKind Kind, string? Reason, string? Code, string At)
 {
     public bool Matches(Obligation o) => o.Kind == Kind && (Reason == null || Reason == o.Reason) && (Code == null || Code == o.Code);
+
+    public override string ToString() =>
+        $"place \"{Obligation.KindNames[(int)Kind]}\"{(Reason == null ? "" : $" reason=\"{Reason}\"")}{(Code == null ? "" : $" code=\"{Code}\"")} at=\"{At}\"";
 }
 
 /// <summary>The binders of a model, cheapest first (<c>binders.kdl</c>).</summary>
 public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<PlaceRule> Rules)
 {
-    private static readonly string[] Reasons = ["state", "guard", "role", "param"];
+    private static readonly string[] Reasons = ["state", "guard", "role"];
 
     public static BinderFile Load(string path, Model.Model model) => Parse(File.ReadAllText(path), path, model);
 
@@ -83,9 +89,16 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             problem(n, $"unknown property '{k}' of {n.Name} (expected {string.Join(", ", known)})");
     }
 
+    /// <summary>One plain name and nothing more: a word that would be passed over is a word somebody meant.</summary>
+    private static void OnlyName(KdlNode n, Action<KdlNode, string> problem)
+    {
+        if (n.Args.Count > 1) problem(n, $"{n.Name} takes one name, and has {n.Args.Count}: {string.Join(", ", n.StringArgs().Select(a => $"'{a}'"))}");
+    }
+
     private static BinderDef? ReadBinder(KdlNode n, Model.Model model, Action<KdlNode, string> problem)
     {
         KnownProps(n, problem, "driver", "adapter");
+        OnlyName(n, problem);
         if (n.Arg(0) is not { Length: > 0 } name || n.Prop("driver") is not { Length: > 0 } driver)
         {
             problem(n, "a binder needs a name and driver=\"<command>\"");
@@ -97,6 +110,11 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
         var observes = new List<string>();
         foreach (var c in n.Children)
         {
+            if (c.Name is "performs" or "observes")
+            {
+                if (c.Args.Count == 0) problem(c, $"binder '{name}': {c.Name} names nothing");
+                if (c.Props.Count > 0 || c.Children.Count > 0) problem(c, $"binder '{name}': {c.Name} takes names only");
+            }
             switch (c.Name)
             {
                 case "performs":
@@ -126,6 +144,8 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
     private static PlaceRule? ReadRule(KdlNode n, Action<KdlNode, string> problem)
     {
         KnownProps(n, problem, "reason", "code", "at");
+        OnlyName(n, problem);
+        if (n.Children.Count > 0) problem(n, "place takes no block");
         if (n.Prop("at") is not { } at || n.Arg(0) is not { } text)
         {
             problem(n, "place needs a kind and at=\"<binder>\": place \"refusal\" reason=\"role\" at=\"api\"");
@@ -139,6 +159,7 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
         var reason = n.Prop("reason");
         var code = n.Prop("code");
         if ((reason ?? code) != null && kind != ObligationKind.Refusal) problem(n, "place: only a refusal has a reason or a code");
+        else if (reason == "param") problem(n, "place: a value outside its domain is an obligation of its own kind: place \"param\" at=...");
         else if (reason != null && !Reasons.Contains(reason)) problem(n, $"place: '{reason}' is no reason of a refusal ({string.Join(", ", Reasons)})");
         return new PlaceRule(kind, reason, code, at);
     }

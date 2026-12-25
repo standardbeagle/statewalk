@@ -82,6 +82,8 @@ public sealed class Coverage
     public HashSet<string> Held { get; } = [];
     /// <summary>Obligations at which the product disagreed with the model.</summary>
     public HashSet<string> Disagreed { get; } = [];
+    /// <summary>Obligations that came out as the model says as far as the driver could see, and what it could not see.</summary>
+    public Dictionary<string, string> HalfSeen { get; } = new(StringComparer.Ordinal);
     /// <summary>Per invariant, the transitions after which it was judged (and held).</summary>
     public Dictionary<string, HashSet<string>> Judged { get; } = new(StringComparer.Ordinal);
 
@@ -234,6 +236,7 @@ public sealed class Coverage
         Params.UnionWith(other.Params);
         Held.UnionWith(other.Held);
         Disagreed.UnionWith(other.Disagreed);
+        foreach (var (id, unseen) in other.HalfSeen) HalfSeen.TryAdd(id, unseen);
         foreach (var (rule, after) in other.Judged)
             if (Judged.TryGetValue(rule, out var mine)) mine.UnionWith(after);
             else Judged[rule] = [.. after];

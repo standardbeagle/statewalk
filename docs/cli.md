@@ -69,14 +69,15 @@ place "refusal" reason="role" at="api"
 
 - `performs` takes `Machine.action` or `Machine.*`, `observes` takes machines. A name the model does not have is an input error (exit 2).
 - `place KIND at=BINDER` starts the search for a place at that binder. KIND is `transition`, `refusal`, `param` or `invariant`; a
-  refusal also takes `reason=` (`state`, `guard`, `role`, `param`) and `code=`.
+  refusal also takes `reason=` (`state`, `guard`, `role`) and `code=`. A rule that decides nothing gets a warning from `place`.
 - `run --binder NAME` starts that binder's `driver` with its `adapter` (so it takes neither option). Without scenario files it runs what is
   placed there. With files it runs the scenarios whose steps the binder performs and names the others (`leftOut` in `--json`).
   It observes only the machines the binder observes, and judges only the invariants that read no other. `unsupported` to a step the binder declares is
   an `error` (exit 3). The JUnit suite is named `<model>@<binder>`.
 - `gen --binders FILE --binder NAME` writes the scenarios of such a run as `binder-NAME.feature`.
 - `place` reads the `--coverage` files of binder runs (or folders of them) and exits 0 whatever is not checked, 1 only when the
-  exploration was truncated. Files of another version of the model or of an unknown binder are left out with a warning.
+  exploration was truncated. Files of another version of the model, of an unknown binder, or of a binder whose driver, adapter, `performs` or
+  `observes` has changed since are left out with a warning. Where the product disagreed with the model at any binder, the obligation is not checked.
 
 ### `run --jobs N`
 
@@ -276,8 +277,8 @@ on the values used), and it reads `the run took this path`.
 - `params.total` counts each parameter's generation values. `data` counts, per `Machine.field`, the
   observations that compared it and those of an existing instance that left it out.
 
-A binder's run adds `binder`, which `place` reads: `name`, `modelDigest`, the obligations `checked` and `failed`, the refusals
-`unsupported` and `uncoded`, and in `judged` the transitions after which each invariant was judged. Its other numbers count
+A binder's run adds `binder`, which `place` reads: `name`, `modelDigest`, `binderDigest`, the obligations `checked` and `failed`, the
+refusals `unsupported`, in `halfSeen` the obligations of which the driver left out a part (a code, a field) and which, and in `judged` the transitions after which each invariant was judged. Its other numbers count
 what that binder can reach, not the whole model.
 
 ### `statewalk.place/1`

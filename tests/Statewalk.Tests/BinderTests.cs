@@ -63,7 +63,8 @@ public class BinderTests
 
     private static string? At(Placement p, string id) => p.Obligations.Single(o => o.Obligation.Id == id).At?.Binder.Name;
 
-    private static async Task<(IReadOnlyList<ScenarioResult> Results, Evidence Evidence, ModelFake Fake)> Run(Placement p, string binder, Action<ModelFake>? defect = null)
+    /// <summary>Runs what is placed at the binder, or the scenarios given.</summary>
+    private static async Task<(IReadOnlyList<ScenarioResult> Results, Evidence Evidence, ModelFake Fake)> Run(Placement p, string binder, Action<ModelFake>? defect = null, string? scenarios = null)
     {
         var b = p.Binder(binder);
         var fake = new ModelFake(p.Model);
@@ -71,8 +72,8 @@ public class BinderTests
         var coverage = new Coverage();
         var runner = new ScenarioRunner(b.Model, fake, new RunOptions { Binder = b.Binder }, coverage);
         var results = new List<ScenarioResult>();
-        foreach (var s in ScenarioParser.Parse(Generator.ForBinder(p, b).Text).Scenarios) results.Add(await runner.RunAsync(s));
-        return (results, Evidence.Of(binder, "x", coverage), fake);
+        foreach (var s in ScenarioParser.Parse(scenarios ?? Generator.ForBinder(p, b).Text).Scenarios) results.Add(await runner.RunAsync(s));
+        return (results, Evidence.Of(b.Binder, "x", coverage), fake);
     }
 
     private static List<PlaceRow> Rows(Placement p, params Evidence[] evidence) => [.. PlaceReport.Rows(p, evidence.ToDictionary(e => e.Binder))];
@@ -144,7 +145,7 @@ public class BinderTests
         var (results, shown, _) = await Run(p, "domain", f => f.DropEffects.Add("take"));
         Assert.Contains(results, r => r.Outcome == Outcome.Failed);
         var rows = Rows(p, shown);
-        Assert.Equal((PlaceReport.NotChecked, "a run failed here"), rows.Where(r => r.What == "take c1: Idle -> Held").Select(r => (r.Status, r.Note)).Single());
+        Assert.Equal((PlaceReport.NotChecked, "the product disagreed here"), rows.Where(r => r.What == "take c1: Idle -> Held").Select(r => (r.Status, r.Note)).Single());
         Assert.Equal(PlaceReport.NotChecked, rows.Single(r => r.Kind == "invariant").Status);
     }
 
@@ -156,7 +157,7 @@ public class BinderTests
         var coverage = new Coverage();
         var one = ScenarioParser.Parse("Scenario: s\n  Do take on c1 as ann").Scenarios[0];
         await new ScenarioRunner(b.Model, new ModelFake(M), new RunOptions { Binder = b.Binder }, coverage).RunAsync(one);
-        var row = Rows(p, Evidence.Of("domain", "x", coverage)).Single(r => r.Kind == "invariant");
+        var row = Rows(p, Evidence.Of(b.Binder, "x", coverage)).Single(r => r.Kind == "invariant");
         Assert.Equal((PlaceReport.NotChecked, "judged after 1 of the 2 transitions that touch what it reads"), (row.Status, row.Note));
     }
 
@@ -176,6 +177,7 @@ public class BinderTests
     {
         var p = Place("""binder "claims" driver="d" { performs "Claim.*"; observes "Claim"; }""");
         var (results, _, fake) = await Run(p, "claims", f => f.DropEffects.Add("take"));
+        Assert.NotEmpty(results);
         Assert.DoesNotContain(fake.Requests, r => r.Machine == "Box");
         // It cannot see that the box stays free, so it must not fail on it, and take is not bindable here (above).
         Assert.All(results, r => Assert.Equal(Outcome.Passed, r.Outcome));
@@ -197,6 +199,11 @@ public class BinderTests
     [InlineData("""binder "d" driver="x" { performs "Claim.*"; observes "Claim"; }; place "refusal" reason="rle" at="d" """, "is no reason of a refusal")]
     [InlineData("""binder "d" driver="x" { performs "Claim.*"; observes "Claim"; }; place "refusal" at="api" """, "is no binder of this file")]
     [InlineData("""binder "d" driver="x" { performs "Claim.*"; observes "Claim"; }; place "refusal" code="gone" at="d" """, "names the refusal code 'gone'")]
+    [InlineData("""binder "d" driver="x" { performs "Claim.*"; observes "Claim"; }; place "refusal" reason="param" at="d" """, "place \"param\" at=")]
+    [InlineData("""binder "d" driver="x" { performs "Claim.*"; observes "Claim"; }; place "refusal" "role" at="d" """, "place takes one name, and has 2: 'refusal', 'role'")]
+    [InlineData("""binder "d" "e" driver="x" { performs "Claim.*"; observes "Claim"; }""", "binder takes one name")]
+    [InlineData("""binder "d" driver="x" { performs; observes "Claim"; }""", "performs names nothing")]
+    [InlineData("""binder "d" driver="x" { performs "Claim.*" only=#true; observes "Claim"; }""", "performs takes names only")]
     [InlineData("", "declares no binder")]
     public void A_file_that_does_not_fit_the_model_is_refused(string text, string problem)
     {
@@ -204,10 +211,163 @@ public class BinderTests
         Assert.Contains(problem, string.Join("\n", e.Problems));
     }
 
+    /// <summary>A bill on a desk that exists before it: data, a parameter with a domain and a rule for each bill there is.</summary>
+    private const string Bills = """
+        model "bills"
+        actor "ann" role="clerk"
+        actor "eve" role="guest"
+
+        machine "Desk" {
+            state "Free" initial=#true
+            state "Busy"
+            instance "desk"
+            action "occupy" {
+                move from="Free" to="Busy"
+                roles "clerk"
+            }
+            action "leave" {
+                move from="Busy" to="Free"
+                roles "clerk"
+            }
+        }
+        machine "Bill" {
+            state "None" unborn=#true
+            state "Open" initial=#true
+            state "Paid" terminal=#true
+            field "total" type="int" bound=100
+            instance "b1" initial="None"
+            action "open" creates=#true {
+                move from="None" to="Open"
+                roles "clerk"
+            }
+            action "charge" {
+                move from="Open" to="Open" {
+                    add "total" "param.amount" cap=100
+                }
+                roles "clerk"
+                param "amount" type="int" min=0 max=5 default=1 refusal="bad-amount"
+                refusal "no-token" reason="role"
+            }
+            action "pay" {
+                move from="Open" to="Paid"
+                roles "clerk"
+            }
+            invariant "open-somewhere" "self is Open => (desk is Free or desk is Busy)"
+        }
+        """;
+
+    private const string All = """binder "all" driver="d" { performs "Desk.*" "Bill.*"; observes "Desk" "Bill"; }""";
+
+    private static Placement PlaceBills() => Place(All, Models.Load(Bills));
+
+    private static PlaceRow Row(Placement p, string id, params Evidence[] evidence) => Rows(p, evidence).Single(r => !r.Wiring && $"{r.Kind} {r.What}" == id);
+
+    [Fact]
+    public async Task A_value_is_checked_by_a_step_that_took_it_or_by_the_refusal_of_that_very_value()
+    {
+        var p = PlaceBills();
+        var (results, byRole, _) = await Run(p, "all", null, "Scenario: s\n  Do open on b1 as ann\n  Do charge on b1 as eve\n  Expect refused");
+        Assert.Equal(Outcome.Passed, Assert.Single(results).Outcome);
+        Assert.Contains("refusal Bill.charge b1@Open by guest (role)", byRole.Checked);
+        Assert.DoesNotContain(byRole.Checked, id => id.StartsWith("param "));
+        var (_, outside, _) = await Run(p, "all", null, "Scenario: s\n  Do open on b1 as ann\n  Do charge on b1 as ann with amount=6\n  Expect refused bad-amount");
+        Assert.Equal(["param Bill.charge amount=6"], outside.Checked.Where(id => id.StartsWith("param ")));
+        var (_, taken, _) = await Run(p, "all", null, "Scenario: s\n  Do open on b1 as ann\n  Do charge on b1 as ann with amount=5");
+        Assert.Equal(["param Bill.charge amount=5"], taken.Checked.Where(id => id.StartsWith("param ")));
+    }
+
+    [Fact]
+    public async Task A_field_the_driver_leaves_out_leaves_what_changes_it_unchecked()
+    {
+        var p = PlaceBills();
+        var (results, shown, _) = await Run(p, "all", f => f.HideFields.Add("total"));
+        Assert.All(results, r => Assert.Equal(Outcome.Passed, r.Outcome));
+        foreach (var id in new[] { "transition charge b1: Open -> Open", "param Bill.charge amount=5", "param Bill.charge amount=6", "refusal Bill.charge b1@Open by guest (role)" })
+            Assert.Equal((id, PlaceReport.NotChecked, "the driver left out Bill.total"), (id, Row(p, id, shown).Status, Row(p, id, shown).Note));
+        // pay changes no data: leaving the field out hides nothing of it.
+        Assert.Equal(PlaceReport.Checked, Row(p, "transition pay b1: Open -> Paid", shown).Status);
+    }
+
+    [Fact]
+    public async Task A_code_that_a_scenario_expects_and_the_model_does_not_name_is_a_disagreement()
+    {
+        var p = PlaceBills();
+        var (results, shown, _) = await Run(p, "all", f => f.WrongCode = "other", "Scenario: s\n  Do open on b1 as ann\n  Do charge on b1 as eve\n  Expect refused other");
+        Assert.Equal(Outcome.Passed, Assert.Single(results).Outcome);
+        var row = Row(p, "refusal Bill.charge b1@Open by guest (role)", shown);
+        Assert.Equal((PlaceReport.NotChecked, "the product disagreed here"), (row.Status, row.Note));
+    }
+
+    [Fact]
+    public async Task A_rule_of_a_machine_is_judged_only_where_one_of_it_exists()
+    {
+        var p = PlaceBills();
+        var model = p.Model;
+        var rule = model.Invariants.Single();
+        Assert.False(Semantics.Judged(model, rule, model.Initial, model.InitialData));
+        var (_, early, _) = await Run(p, "all", null, "Scenario: s\n  Do occupy on desk as ann\n  Do leave on desk as ann");
+        Assert.Empty(early.Judged);
+        // The generated steps occupy and leave the desk while there is a bill, so the rule had something to hold for.
+        var (_, shown, _) = await Run(p, "all");
+        Assert.Contains("occupy desk: Free -> Busy", shown.Judged["open-somewhere"]);
+        Assert.All(Rows(p, shown), r => Assert.Equal(PlaceReport.Checked, r.Status));
+    }
+
+    [Fact]
+    public void One_disagreement_outweighs_any_pass_at_whichever_binder_it_came()
+    {
+        const string id = "transition take c1: Idle -> Held";
+        var p = Place(Two);
+        Evidence E(string binder, HashSet<string> passed, HashSet<string> failed) => new() { Binder = binder, Digest = "x", BinderDigest = "y", Checked = passed, Failed = failed };
+        Assert.Equal(PlaceReport.Checked, Row(p, id, E("domain", [id], [])).Status);
+        var twoRuns = E("domain", [id], []);
+        twoRuns.Add(E("domain", [], [id]));
+        Assert.Equal((PlaceReport.NotChecked, "the product disagreed here"), (Row(p, id, twoRuns).Status, Row(p, id, twoRuns).Note));
+        var later = Row(p, id, E("domain", [id], []), E("api", [], [id]));
+        Assert.Equal((PlaceReport.NotChecked, "the product disagreed at api"), (later.Status, later.Note));
+    }
+
+    [Fact]
+    public async Task What_a_binder_sees_half_of_is_neither_placed_there_nor_checked_by_its_run()
+    {
+        var p = Place("""binder "claims" driver="d" { performs "Claim.*"; observes "Claim"; }""");
+        // A refused take has to leave the box alone, and this binder cannot tell.
+        Assert.Null(At(p, "refusal Claim.take c1@Idle by guest (role)"));
+        Assert.Equal("claims", At(p, "refusal Claim.askAgain c1@Idle by worker (state)"));
+        var (_, shown, _) = await Run(p, "claims", null, "Scenario: s\n  Do take on c1 as eve\n  Expect refused\n  Do take on c1 as ann");
+        Assert.Empty(shown.Checked);
+        Assert.Equal("Box is not observed", shown.HalfSeen["transition take c1: Idle -> Held"]);
+        Assert.Equal("Box is not observed", shown.HalfSeen["refusal Claim.take c1@Idle by guest (role)"]);
+    }
+
+    [Fact]
+    public async Task What_lies_behind_a_move_without_a_surface_goes_to_the_next_binder()
+    {
+        // A person's move here: only those can declare a surface, an environment action has none anyway.
+        var model = Models.Load(Claims.Replace("\"loseReply\" environment=#true", "\"loseReply\"").Replace("from=\"Held\" to=\"Unsure\"", "from=\"Held\" to=\"Unsure\" surface=\"api\""));
+        var p = Place("""
+            binder "ui" driver="u" adapter="ui" { performs "Claim.*"; observes "Claim" "Box"; }
+            binder "api" driver="a" adapter="api" { performs "Claim.*"; observes "Claim" "Box"; }
+            """, model);
+        Assert.Equal("ui", At(p, "transition take c1: Idle -> Held"));
+        Assert.Equal("api", At(p, "transition loseReply c1: Held -> Unsure"));
+        Assert.Equal("api", At(p, "transition askAgain c1: Unsure -> Held"));
+        var (results, shown, _) = await Run(p, "ui");
+        Assert.All(results, r => Assert.Equal(Outcome.Passed, r.Outcome));
+        Assert.All(Rows(p, shown).Where(r => r.Binder == "ui"), r => Assert.Equal(PlaceReport.Checked, r.Status));
+    }
+
+    [Fact]
+    public void A_place_rule_that_decides_nothing_is_named()
+    {
+        Assert.Equal("place \"refusal\" reason=\"guard\" at=\"api\"", Assert.Single(Place(Two + "\nplace \"refusal\" reason=\"guard\" at=\"api\"").IdleRules).ToString());
+        Assert.Empty(Place(Two + "\nplace \"refusal\" reason=\"role\" at=\"api\"").IdleRules);
+    }
+
     [Fact]
     public void Evidence_reads_back_as_written_and_other_json_is_none()
     {
-        var e = new Evidence { Binder = "api", Digest = "abc", Checked = ["transition a"], Failed = ["param b"], Unsupported = ["refusal c"], Uncoded = ["refusal d"], Judged = { ["rule"] = ["a"] } };
+        var e = new Evidence { Binder = "api", Digest = "abc", BinderDigest = "def", Checked = ["transition a"], Failed = ["param b"], Unsupported = ["refusal c"], HalfSeen = { ["refusal d"] = "no code" }, Judged = { ["rule"] = ["a"] } };
         Assert.Equal(e.ToJson().ToJsonString(), Evidence.Read(new JsonObject { ["binder"] = e.ToJson() }.ToJsonString())!.ToJson().ToJsonString());
         Assert.All(new[] { "{}", "[]", "no json", """{"binder":{"name":"x"}}""" }, t => Assert.Null(Evidence.Read(t)));
     }
@@ -276,6 +436,12 @@ public class BinderCliTests : IDisposable
         var (_, stale) = await Cli("place", changed, cov, "--binders", _binders);
         Assert.Equal(0, stale["counts"]!["checked"]!.GetValue<int>());
         Assert.Equal(2, stale["warnings"]!.AsArray().Count);
+
+        // Another driver behind the same name: what the old one showed counts for nothing.
+        var other = Write("other.kdl", File.ReadAllText(_binders).Replace("Order.Driver.dll api", "Order.Driver.dll api v2"));
+        var (_, moved) = await Cli("place", Order, cov, "--binders", other);
+        Assert.Contains("as it was declared before", Assert.Single(moved["warnings"]!.AsArray())!.GetValue<string>());
+        Assert.All(moved["rows"]!.AsArray(), r => Assert.Equal(r!["binder"]!.GetValue<string>() == "domain" ? "checked" : "not_checked", r["status"]!.GetValue<string>()));
     }
 
     [Fact]
