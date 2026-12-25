@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A test project can call `SeamsAbsence`.** The Statewalk.Seams package kept its assembly out of every build without
+  `StatewalkSeams=true`, the test project's too, so the documented absence test failed with `FileNotFoundException`.
+  A project with `IsTestProject` or `IsTestingPlatformApplication` now gets it. (#8)
 - **`check` and `tlc` without `--out` no longer write into the current folder.** `out/<model>` landed in whatever
   checkout the command was started from. They now write below the user's cache and print where. A script that reads
   `out/<model>` names it: `--out out/<model>`.

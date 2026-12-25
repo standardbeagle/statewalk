@@ -4,11 +4,12 @@
     defines STATEWALK_SEAMS, so each Seams.At("point") call is compiled in and the package's assembly ships with the
     build. Without it, every Seams.At call is removed by the compiler ([Conditional("STATEWALK_SEAMS")]), the
     product assembly references nothing of the package, and the package's assembly is not copied to the output.
+    A test project keeps the assembly: it calls SeamsAbsence, and it does not ship.
   -->
   <PropertyGroup Condition="'$(StatewalkSeams)' == 'true'">
     <DefineConstants>$(DefineConstants);STATEWALK_SEAMS</DefineConstants>
   </PropertyGroup>
-  <Target Name="StatewalkSeamsStayOut" AfterTargets="ResolvePackageAssets" Condition="'$(StatewalkSeams)' != 'true'">
+  <Target Name="StatewalkSeamsStayOut" AfterTargets="ResolvePackageAssets" Condition="'$(StatewalkSeams)' != 'true' and '$(IsTestProject)' != 'true' and '$(IsTestingPlatformApplication)' != 'true'">
     <ItemGroup>
       <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'Statewalk.Seams'" />
     </ItemGroup>
