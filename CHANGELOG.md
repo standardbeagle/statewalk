@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A machine with no actions no longer makes every finished world a deadlock.** A lock or a file that only other
+  machines' effects move had to mark each of its states `terminal`. With none marked, it may now end in any state, in
+  `check` and in the TLA+ export. Marks on such a machine count as before, so existing models give the same results
+  unless they were reported as a deadlock for this reason. (standardbeagle/testwalk#7)
 - **The React hook kit runs a zero-delay timer that another timer sets.** Under fake timers such a timer is due 1 ms
   later, and the kit only ever advanced by 0, so a state that arrived through one was observed as it was before. The
   kit now moves the clock 1 ms for each, at most 50 ms in a step. Vendored copies get it with `vendor.mjs`. (#12)

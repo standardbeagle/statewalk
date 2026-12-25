@@ -158,12 +158,12 @@ public static class TlaExport
                 sb.AppendLine();
             }
         }
-        sb.AppendLine("\\* A world where every instance is terminal or not yet created: the end, not a deadlock.");
+        sb.AppendLine("\\* A world where every instance is terminal, not yet created or never acts: the end, not a deadlock.");
         sb.AppendLine("Settled ==");
         foreach (var inst in model.Instances)
         {
             var m = model.Machine(inst.Machine);
-            var ok = m.States.Where(s => s.Terminal || s.Unborn).Select(s => Q(s.Name)).ToList();
+            var ok = m.States.Where(m.Ends).Select(s => Q(s.Name)).ToList();
             sb.AppendLine($"    /\\ {V(inst.Name)} \\in {{{string.Join(", ", ok)}}}");
         }
         sb.AppendLine("\\* A world where a creating action waits only for an instance the model does not declare: the model's bound.");
