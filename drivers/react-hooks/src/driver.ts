@@ -16,6 +16,9 @@ const realSetImmediate: (fn: () => void) => unknown =
 // Captured at load, before any scenario fakes the timers.
 const realSetTimeout: (fn: () => void, ms: number) => unknown = globalThis.setTimeout.bind(globalThis);
 
+/** The most a step moves the fake clock for zero-delay timers: a timer that sets itself again without end stops here. */
+const MAX_ZERO_DELAY_MS = 50;
+
 type ReactModule = typeof import('react');
 let realReact: ReactModule | undefined;
 /** The unmocked React: the kit's own components must never count as the hook's effects. */
@@ -195,6 +198,8 @@ export class HookSession<P = any, R = any, S = any> {
   private stepCount = 0;
   /** Calls of the hook: how a settle round sees that a render happened. */
   private hookCalls = 0;
+  /** How far this step has moved the fake clock for zero-delay timers. */
+  private zeroDelayMs = 0;
   private emitters = new Map<string, Emitter<any>>();
   private renderCounts = new Map<string, number>();
   private mountCounts = new Map<string, number>();
@@ -220,9 +225,11 @@ export class HookSession<P = any, R = any, S = any> {
           return { result: 'ok' };
         case 'perform':
           this.stepCount++;
+          this.zeroDelayMs = 0;
           return await this.perform(req);
         case 'advance':
           this.stepCount++;
+          this.zeroDelayMs = 0;
           return await this.advance(req);
         case 'observe':
           return this.observe(req.machine ?? this.hookMachine, req.instance ?? '');
@@ -383,12 +390,37 @@ export class HookSession<P = any, R = any, S = any> {
     return `${this.hookCalls}/${this.kit?.requests.all().length ?? 0}/${vi.isFakeTimers() ? vi.getTimerCount() : 0}`;
   }
 
-  private async inAct<T>(fn: () => T | Promise<T>): Promise<T> {
+  private async inAct<T>(fn: () => T | Promise<T>, mayMoveClock = true): Promise<T> {
     let out!: T;
     await act(async () => {
       out = await fn();
       await this.drain();
     });
+    await this.settle();
+    if (!mayMoveClock) return out;
+    // The fake clock puts a zero-delay timer set inside another timer's callback 1 ms ahead, where advancing by 0 never
+    // reaches it. The clock moves only for such a timer, and only once everything else has settled: a promise or an
+    // effect's cleanup may still clear it.
+    for (let due = this.nestedLeft(); due.length > 0; due = this.nestedLeft()) {
+      this.zeroDelayMs++;
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+        await this.drain();
+      });
+      // One that is still there was taken away without clearTimeout.
+      this.resources?.forgetNested(due);
+      await this.settle();
+    }
+    return out;
+  }
+
+  /** The zero-delay timers other timers set that are still pending, while this step may move it for them. */
+  private nestedLeft(): number[] {
+    if (!vi.isFakeTimers() || vi.getTimerCount() === 0 || this.zeroDelayMs >= MAX_ZERO_DELAY_MS) return [];
+    return this.resources?.pendingNested() ?? [];
+  }
+
+  private async settle(): Promise<void> {
     // An update made inside act renders when act ends, and that render's effects can start more work: a read's answer renders,
     // its effect starts a write. Keep going until two rounds in a row change nothing, so the step's consequences land in it.
     for (let quiet = 0, round = 0; quiet < 2 && round < 20; round++) {
@@ -398,7 +430,6 @@ export class HookSession<P = any, R = any, S = any> {
       });
       quiet = this.progress() === before ? quiet + 1 : 0;
     }
-    return out;
   }
 
   private async mount(props: P, strict: boolean): Promise<void> {
@@ -505,7 +536,8 @@ export class HookSession<P = any, R = any, S = any> {
       }
       case 'unmount': {
         if (this.phase !== 'Mounted' && this.phase !== 'Crashed') return { result: 'unsupported', message: `cannot unmount while ${this.phase}` };
-        await this.inAct(() => this.harness!.unmount());
+        // The clock waits until the hook counts as unmounted, or an update from a timer its cleanup set would not count as late.
+        await this.inAct(() => this.harness!.unmount(), false);
         this.phase = 'Unmounted';
         tracker().phase = 'unmounted';
         await this.inAct(() => undefined);
