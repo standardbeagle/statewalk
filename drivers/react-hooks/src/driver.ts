@@ -395,7 +395,7 @@ export class HookSession<P = any, R = any, S = any> {
       // A timer that ran just now may have queued a promise that clears a nested one: that promise gets its turn first.
       // One turn only: a hook that polls on zero-delay timers has one to run every time.
       const left = this.resources?.pendingZeroDelay() ?? [];
-      const wait = !waited && pending.some((id) => !left.includes(id));
+      const wait = nested.length > 0 && !waited && pending.some((id) => !left.includes(id));
       waited = wait;
       if (nested.length > 0 && !wait) {
         vi.advanceTimersByTime(1);
