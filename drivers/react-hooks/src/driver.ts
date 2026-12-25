@@ -390,33 +390,34 @@ export class HookSession<P = any, R = any, S = any> {
     return `${this.hookCalls}/${this.kit?.requests.all().length ?? 0}/${vi.isFakeTimers() ? vi.getTimerCount() : 0}`;
   }
 
-  private async inAct<T>(fn: () => T | Promise<T>): Promise<T> {
+  private async inAct<T>(fn: () => T | Promise<T>, mayMoveClock = true): Promise<T> {
     let out!: T;
     await act(async () => {
       out = await fn();
       await this.drain();
     });
     await this.settle();
+    if (!mayMoveClock) return out;
     // The fake clock puts a zero-delay timer set inside another timer's callback 1 ms ahead, where advancing by 0 never
     // reaches it. The clock moves only for such a timer, and only once everything else has settled: a promise or an
     // effect's cleanup may still clear it.
-    for (let due = this.zeroDelayLeft(); due.length > 0; due = this.zeroDelayLeft()) {
+    for (let due = this.nestedLeft(); due.length > 0; due = this.nestedLeft()) {
       this.zeroDelayMs++;
       await act(async () => {
         vi.advanceTimersByTime(1);
         await this.drain();
       });
       // One that is still there was taken away without clearTimeout.
-      this.resources?.forgetZeroDelay(due);
+      this.resources?.forgetNested(due);
       await this.settle();
     }
     return out;
   }
 
-  /** The zero-delay timers still pending on the fake clock, while this step may move it for them. */
-  private zeroDelayLeft(): number[] {
+  /** The zero-delay timers other timers set that are still pending, while this step may move it for them. */
+  private nestedLeft(): number[] {
     if (!vi.isFakeTimers() || vi.getTimerCount() === 0 || this.zeroDelayMs >= MAX_ZERO_DELAY_MS) return [];
-    return this.resources?.pendingZeroDelay() ?? [];
+    return this.resources?.pendingNested() ?? [];
   }
 
   private async settle(): Promise<void> {
@@ -535,7 +536,8 @@ export class HookSession<P = any, R = any, S = any> {
       }
       case 'unmount': {
         if (this.phase !== 'Mounted' && this.phase !== 'Crashed') return { result: 'unsupported', message: `cannot unmount while ${this.phase}` };
-        await this.inAct(() => this.harness!.unmount());
+        // The clock waits until the hook counts as unmounted, or an update from a timer its cleanup set would not count as late.
+        await this.inAct(() => this.harness!.unmount(), false);
         this.phase = 'Unmounted';
         tracker().phase = 'unmounted';
         await this.inAct(() => undefined);

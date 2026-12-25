@@ -167,6 +167,26 @@ describe('zero-delay timers under fake timers', () => {
     await session.handle({ op: 'bye' });
   });
 
+  it('sees an update after unmount that comes through a nested timer', async () => {
+    const session = new HookSession(
+      defineHookDriver({
+        name: 'late-through-nested',
+        hook: () => {
+          const [, show] = useState('');
+          useEffect(() => () => void setTimeout(() => setTimeout(() => show('late'), 0), 0), []);
+        },
+        observe: ({ phase }) => ({ state: phase }),
+      }),
+    );
+    await session.handle({ op: 'reset' });
+    for (const action of ['mount', 'unmount']) {
+      expect(await session.handle({ op: 'perform', action, args: {}, machine: 'Hook', instance: 'h1' })).toEqual({ result: 'done' });
+    }
+    const seen = await session.handle({ op: 'observe', machine: 'Hook', instance: 'h1' });
+    expect(seen.fields).toMatchObject({ lateUpdates: 1, leaks: 0 });
+    await session.handle({ op: 'bye' });
+  });
+
   it('ends the step beside a poll that sets and clears a zero-delay timer every time', async () => {
     const session = timerSession(() => {
       const poll = async () => {
@@ -178,9 +198,7 @@ describe('zero-delay timers under fake timers', () => {
       setTimeout(poll, 0);
     });
     await session.handle({ op: 'reset' });
-    const mounted = await step(session, 'mount');
-    expect(mounted.state).toBe('Waiting');
-    expect(mounted.elapsed).toBeLessThanOrEqual(50);
+    expect(await step(session, 'mount')).toEqual({ state: 'Waiting', elapsed: 0 });
     await session.handle({ op: 'bye' });
   });
 

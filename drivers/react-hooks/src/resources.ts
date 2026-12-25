@@ -76,8 +76,10 @@ export interface ResourceCounts {
 /** Installs the patches. `restore()` takes every one back out. */
 export class ResourceTracker {
   private readonly timers = new Map<unknown, 'timeout' | 'interval' | 'frame'>();
-  /** The ids of pending fake setTimeout callbacks with no delay, whoever created them. */
-  private readonly zeroDelay = new Set<number>();
+  /** The ids of pending fake timeouts with no delay that were set inside a timer's callback, whoever set them. */
+  private readonly nested = new Set<number>();
+  /** How many timer callbacks are running now. */
+  private inTimer = 0;
   private readonly listeners = new Map<EventTarget, Listener[]>();
   private readonly observers = new Set<{ live: boolean }>();
   private subscriptionCount = 0;
@@ -99,7 +101,7 @@ export class ResourceTracker {
   restore(): void {
     while (this.undo.length) this.undo.pop()!();
     this.timers.clear();
-    this.zeroDelay.clear();
+    this.nested.clear();
     this.listeners.clear();
     this.observers.clear();
     this.subscriptionCount = 0;
@@ -110,14 +112,14 @@ export class ResourceTracker {
     this.subscriptionCount += delta;
   }
 
-  /** The zero-delay timers pending now on the fake clock. */
-  pendingZeroDelay(): number[] {
-    return [...this.zeroDelay];
+  /** The pending zero-delay timers that a timer's callback set: the fake clock has them 1 ms ahead. */
+  pendingNested(): number[] {
+    return [...this.nested];
   }
 
   /** Stops counting these as pending: something other than clearTimeout took them away. */
-  forgetZeroDelay(ids: number[]): void {
-    for (const id of ids) this.zeroDelay.delete(id);
+  forgetNested(ids: number[]): void {
+    for (const id of ids) this.nested.delete(id);
   }
 
   counts(): ResourceCounts {
@@ -153,10 +155,19 @@ export class ResourceTracker {
     });
   }
 
+  private runTimer<T>(callback: () => T): T {
+    this.inTimer++;
+    try {
+      return callback();
+    } finally {
+      this.inTimer--;
+    }
+  }
+
   private patchTimers(): void {
     const g = globalThis as any;
     const timers = this.timers;
-    const zeroDelay = this.zeroDelay;
+    const nested = this.nested;
     const self = this;
     const setT = g.setTimeout;
     const faked = setT !== loadedSetTimeout;
@@ -168,27 +179,30 @@ export class ResourceTracker {
       const owned = self.owned();
       const id = setT(function (this: unknown, ...args: unknown[]) {
         timers.delete(id);
-        zeroDelay.delete(Number(id));
-        return (fn as Function).apply(this, args);
+        nested.delete(Number(id));
+        return self.runTimer(() => (fn as Function).apply(this, args));
       }, ms, ...rest);
       if (owned) timers.set(id, 'timeout');
-      if (faked && !(Math.trunc(Number(ms)) > 0)) zeroDelay.add(Number(id));
+      if (faked && self.inTimer > 0 && !(Math.trunc(Number(ms)) > 0)) nested.add(Number(id));
       return id;
     });
     this.replace(g, 'clearTimeout', function (id: unknown) {
       timers.delete(id);
-      zeroDelay.delete(Number(id));
+      nested.delete(Number(id));
       return clearT(id);
     });
     this.replace(g, 'setInterval', function (fn: unknown, ms?: number, ...rest: unknown[]) {
       const owned = self.owned();
-      const id = setI(fn, ms, ...rest);
+      const run = typeof fn !== 'function' ? fn : function (this: unknown, ...args: unknown[]) {
+        return self.runTimer(() => (fn as Function).apply(this, args));
+      };
+      const id = setI(run, ms, ...rest);
       if (owned) timers.set(id, 'interval');
       return id;
     });
     this.replace(g, 'clearInterval', function (id: unknown) {
       timers.delete(id);
-      zeroDelay.delete(Number(id));
+      nested.delete(Number(id));
       return clearI(id);
     });
     if (typeof g.requestAnimationFrame === 'function') {
@@ -198,7 +212,7 @@ export class ResourceTracker {
         const owned = self.owned();
         const id = raf((t: number) => {
           timers.delete(`raf:${id}`);
-          fn(t);
+          self.runTimer(() => fn(t));
         });
         if (owned) timers.set(`raf:${id}`, 'frame');
         return id;
