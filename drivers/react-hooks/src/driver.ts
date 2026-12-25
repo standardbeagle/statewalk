@@ -18,6 +18,8 @@ const realSetTimeout: (fn: () => void, ms: number) => unknown = globalThis.setTi
 
 /** The most a step moves the fake clock for zero-delay timers: a timer that sets itself again without end stops here. */
 const MAX_ZERO_DELAY_MS = 50;
+/** The most turns one drain takes, whatever the timers do: a hook can set and clear them for ever without the clock moving. */
+const MAX_DRAIN_TURNS = 6 + 2 * MAX_ZERO_DELAY_MS;
 
 type ReactModule = typeof import('react');
 let realReact: ReactModule | undefined;
@@ -381,7 +383,7 @@ export class HookSession<P = any, R = any, S = any> {
     // reaches it. `nested` holds those: only for them does the clock move.
     let nested: number[] = [];
     let waited = false;
-    for (let i = 0; i < 6 || nested.length > 0; i++) {
+    for (let i = 0; i < 6 || (nested.length > 0 && i < MAX_DRAIN_TURNS); i++) {
       await new Promise<void>((r) => realSetImmediate(r));
       if (!vi.isFakeTimers()) {
         nested = [];

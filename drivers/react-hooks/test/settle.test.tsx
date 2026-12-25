@@ -137,6 +137,23 @@ describe('zero-delay timers under fake timers', () => {
     await session.handle({ op: 'bye' });
   });
 
+  it('ends the step beside a poll that sets and clears a zero-delay timer every time', async () => {
+    const session = timerSession(() => {
+      const poll = async () => {
+        const spinner = setTimeout(() => undefined, 0);
+        await Promise.resolve();
+        clearTimeout(spinner);
+        setTimeout(poll, 0);
+      };
+      setTimeout(poll, 0);
+    });
+    await session.handle({ op: 'reset' });
+    const mounted = await step(session, 'mount');
+    expect(mounted.state).toBe('Waiting');
+    expect(mounted.elapsed).toBeLessThanOrEqual(50);
+    await session.handle({ op: 'bye' });
+  });
+
   it('stops after 50 ms at a timer that sets itself again without end', async () => {
     const session = timerSession(() => {
       const again = () => void setTimeout(again, 0);
