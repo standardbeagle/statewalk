@@ -18,7 +18,7 @@ statewalk --version
 
 Every command takes `--json` and then prints one JSON object on stdout. Exit codes are the same for every
 command: **0** pass, **1** failures (a violation, a failed scenario, a TLC finding), **2** a model,
-scenario or usage error, **3** a driver fault or a tool that could not run. `docs/cli.md` is the full
+scenario or usage error, **3** a driver fault, a tool that could not run or a file that could not be read or written. `docs/cli.md` is the full
 reference, including every JSON shape.
 
 ## Install

@@ -16,8 +16,8 @@ namespace Statewalk;
 
 /// <summary>
 /// The command line. Exit codes are stable: 0 pass, 1 failures (a violation, a failed scenario, a TLC
-/// finding), 2 a model, scenario or usage error, 3 a driver fault or a tool that could not run (docker,
-/// TLC). With <c>--json</c> every command prints exactly one JSON object on stdout (its <c>schema</c>
+/// finding), 2 a model, scenario or usage error, 3 a driver fault, or a tool (docker, TLC) that could not run
+/// or a file that could not be read or written. With <c>--json</c> every command prints exactly one JSON object on stdout (its <c>schema</c>
 /// names the shape, docs/cli.md documents it) and its progress goes to stderr.
 /// </summary>
 public static class Program
@@ -46,7 +46,7 @@ public static class Program
               parameters, the accessible controls and the roles with no route.
           statewalk --version
 
-        Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault or tool could not run.
+        Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault, or a tool could not run or a file not be read or written.
         Reference: docs/cli.md.
         """;
 
@@ -98,6 +98,11 @@ public static class Program
         {
             return Error(ExitFault, "fault", e.Message, []);
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // A full disk or a folder that may not be written to is no fault of the model or of this program.
+            return Error(ExitFault, "fault", $"a file could not be read or written: {e.Message}", []);
+        }
     }
 
     private sealed class UsageException(string message) : Exception(message);
@@ -106,18 +111,28 @@ public static class Program
 
     private static int Error(int code, string kind, string message, IReadOnlyList<string> problems)
     {
-        Console.Error.WriteLine("statewalk: " + message);
-        foreach (var p in problems) Console.Error.WriteLine("  " + p);
+        // The output itself can be on the disk that is full: the exit code is told all the same.
+        Told(() =>
+        {
+            Console.Error.WriteLine("statewalk: " + message);
+            foreach (var p in problems) Console.Error.WriteLine("  " + p);
+        });
         if (_json)
-            Emit(new JsonObject
+            Told(() => Emit(new JsonObject
             {
                 ["schema"] = "statewalk.error/1",
                 ["exitCode"] = code,
                 ["kind"] = kind,
                 ["message"] = message,
                 ["problems"] = Strings(problems),
-            });
+            }));
         return code;
+
+        static void Told(Action write)
+        {
+            try { write(); }
+            catch (IOException) { }
+        }
     }
 
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };

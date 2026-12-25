@@ -108,6 +108,46 @@ public class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task An_out_folder_that_cannot_be_made_exits_3_and_says_so()
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var below = Path.Combine(Write("a-file", ""), "out");
+        foreach (var command in new[] { "check", "gen" })
+        {
+            var (exit, text) = await Cli(command, model, "--out", below, "--json");
+            Assert.Equal(3, exit);
+            var j = Json(text);
+            Assert.Equal(("statewalk.error/1", "fault"), (j["schema"]!.GetValue<string>(), j["kind"]!.GetValue<string>()));
+            Assert.StartsWith("a file could not be read or written: ", j["message"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public async Task Output_that_cannot_be_written_still_exits_3()
+    {
+        var model = Write("timer.kdl", Timer.Text);
+        var (stdout, stderr) = (Console.Out, Console.Error);
+        Console.SetOut(new FullDisk());
+        Console.SetError(new FullDisk());
+        try
+        {
+            Assert.Equal(3, await Program.Main(["check", model, "--out", Path.Combine(_dir, "out"), "--json"]));
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+    }
+
+    private sealed class FullDisk : StringWriter
+    {
+        public override void Write(char value) => throw new IOException("No space left on device");
+        public override void Write(string? value) => throw new IOException("No space left on device");
+        public override void WriteLine(string? value) => throw new IOException("No space left on device");
+    }
+
+    [Fact]
     public async Task A_model_error_exits_2_with_its_problems()
     {
         var model = Write("broken.kdl", "model \"x\"\nmachine \"M\" {\n  state \"A\"\n  instance \"i\" initial=\"Nope\"\n}\n");
