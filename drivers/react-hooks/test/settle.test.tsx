@@ -137,6 +137,36 @@ describe('zero-delay timers under fake timers', () => {
     await session.handle({ op: 'bye' });
   });
 
+  it("lets an effect's cleanup clear a nested timer first", async () => {
+    let polls = 0;
+    const session = new HookSession(
+      defineHookDriver({
+        name: 'poll-until-ready',
+        hook: () => {
+          const [ready, setReady] = useState(false);
+          useEffect(() => {
+            if (ready) return;
+            let id: ReturnType<typeof setTimeout>;
+            const poll = () => {
+              polls++;
+              id = setTimeout(poll, 0);
+              setReady(true);
+            };
+            id = setTimeout(poll, 100);
+            return () => clearTimeout(id);
+          }, [ready]);
+          return ready;
+        },
+        observe: ({ result }) => ({ state: result ? 'Ready' : 'Waiting', fields: { elapsed: 0 } }),
+      }),
+    );
+    await session.handle({ op: 'reset' });
+    await step(session, 'mount');
+    expect((await step(session, 'tick', { ms: 100 })).state).toBe('Ready');
+    expect(polls).toBe(1);
+    await session.handle({ op: 'bye' });
+  });
+
   it('ends the step beside a poll that sets and clears a zero-delay timer every time', async () => {
     const session = timerSession(() => {
       const poll = async () => {

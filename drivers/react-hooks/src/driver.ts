@@ -18,8 +18,6 @@ const realSetTimeout: (fn: () => void, ms: number) => unknown = globalThis.setTi
 
 /** The most a step moves the fake clock for zero-delay timers: a timer that sets itself again without end stops here. */
 const MAX_ZERO_DELAY_MS = 50;
-/** The most turns one drain takes, whatever the timers do: a hook can set and clear them for ever without the clock moving. */
-const MAX_DRAIN_TURNS = 6 + 2 * MAX_ZERO_DELAY_MS;
 
 type ReactModule = typeof import('react');
 let realReact: ReactModule | undefined;
@@ -379,34 +377,9 @@ export class HookSession<P = any, R = any, S = any> {
 
   /** Lets promise chains, React's act queue and zero-delay timers settle. */
   private async drain(): Promise<void> {
-    // The fake clock puts a zero-delay timer set inside another timer's callback 1 ms ahead, where advancing by 0 never
-    // reaches it. `nested` holds those: only for them does the clock move.
-    let nested: number[] = [];
-    let waited = false;
-    for (let i = 0; i < 6 || (nested.length > 0 && i < MAX_DRAIN_TURNS); i++) {
+    for (let i = 0; i < 6; i++) {
       await new Promise<void>((r) => realSetImmediate(r));
-      if (!vi.isFakeTimers()) {
-        nested = [];
-        continue;
-      }
-      // Promise callbacks may have cleared one since, and vi.clearAllTimers() takes them all without telling the tracker.
-      if (vi.getTimerCount() === 0) this.resources?.forgetZeroDelay(nested);
-      const pending = this.resources?.pendingZeroDelay() ?? [];
-      nested = nested.filter((id) => pending.includes(id));
-      vi.advanceTimersByTime(0);
-      // A timer that ran just now may have queued a promise that clears a nested one: that promise gets its turn first.
-      // One turn only: a hook that polls on zero-delay timers has one to run every time.
-      const left = this.resources?.pendingZeroDelay() ?? [];
-      nested = nested.filter((id) => left.includes(id));
-      const wait = nested.length > 0 && !waited && pending.some((id) => !left.includes(id));
-      waited = wait;
-      if (nested.length > 0 && !wait) {
-        vi.advanceTimersByTime(1);
-        this.zeroDelayMs++;
-        // One that is still there was taken away without clearTimeout.
-        this.resources?.forgetZeroDelay(nested);
-      }
-      nested = this.zeroDelayMs < MAX_ZERO_DELAY_MS ? (this.resources?.pendingZeroDelay() ?? []) : [];
+      if (vi.isFakeTimers()) vi.advanceTimersByTime(0);
     }
     // A zero-delay timer on real timers (TanStack Query tells its observers on one) fires after the immediates above.
     if (!vi.isFakeTimers()) await new Promise<void>((r) => realSetTimeout(r, 0));
@@ -423,6 +396,30 @@ export class HookSession<P = any, R = any, S = any> {
       out = await fn();
       await this.drain();
     });
+    await this.settle();
+    // The fake clock puts a zero-delay timer set inside another timer's callback 1 ms ahead, where advancing by 0 never
+    // reaches it. The clock moves only for such a timer, and only once everything else has settled: a promise or an
+    // effect's cleanup may still clear it.
+    for (let due = this.zeroDelayLeft(); due.length > 0; due = this.zeroDelayLeft()) {
+      this.zeroDelayMs++;
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+        await this.drain();
+      });
+      // One that is still there was taken away without clearTimeout.
+      this.resources?.forgetZeroDelay(due);
+      await this.settle();
+    }
+    return out;
+  }
+
+  /** The zero-delay timers still pending on the fake clock, while this step may move it for them. */
+  private zeroDelayLeft(): number[] {
+    if (!vi.isFakeTimers() || vi.getTimerCount() === 0 || this.zeroDelayMs >= MAX_ZERO_DELAY_MS) return [];
+    return this.resources?.pendingZeroDelay() ?? [];
+  }
+
+  private async settle(): Promise<void> {
     // An update made inside act renders when act ends, and that render's effects can start more work: a read's answer renders,
     // its effect starts a write. Keep going until two rounds in a row change nothing, so the step's consequences land in it.
     for (let quiet = 0, round = 0; quiet < 2 && round < 20; round++) {
@@ -432,7 +429,6 @@ export class HookSession<P = any, R = any, S = any> {
       });
       quiet = this.progress() === before ? quiet + 1 : 0;
     }
-    return out;
   }
 
   private async mount(props: P, strict: boolean): Promise<void> {
