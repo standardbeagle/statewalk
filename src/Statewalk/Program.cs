@@ -48,6 +48,9 @@ public static class Program
           statewalk run <model.kdl> [<scenarios.feature|DIR>...] --binders FILE --binder NAME [the options above]
               Run as one binder of the file, with its driver: what is placed there or, of the scenarios
               named, those whose steps it performs. Its --coverage file is what place reads.
+          statewalk run <model.kdl> --variants (--driver "<command>" [--adapter NAME] | --binders FILE --binder NAME)
+                        [--junit FILE] [--deadline SECONDS] [--json]
+              Test the driver: where each variant breaks its rule, it must report that the product differs.
           statewalk place <model.kdl> [<coverage.json|DIR>...] --binders FILE [--variant NAME] [--json]
               Print where each transition, refusal, parameter value and invariant is checked: checked,
               not checked, or not bindable.
@@ -433,10 +436,14 @@ public static class Program
         if (!a.Has("--binders") && !a.Has("--binder")) return null;
         if (a["--binders"] is not { } path || a["--binder"] is not { } name) throw new UsageException("--binder NAME and --binders FILE go together");
         var file = LoadBinders(path, model);
-        if (file.Binders.All(b => b.Name != name)) throw new UsageException($"{path} has no binder '{name}' (it has {string.Join(", ", file.Binders.Select(b => b.Name))})");
+        var binder = Named(file, name, path);
         var placement = new Placement(model, file);
-        return (placement, placement.Binder(name));
+        return (placement, placement.Binder(binder.Name));
     }
+
+    private static BinderDef Named(BinderFile file, string name, string path) =>
+        file.Binders.FirstOrDefault(b => b.Name == name)
+        ?? throw new UsageException($"{path} has no binder '{name}' (it has {string.Join(", ", file.Binders.Select(b => b.Name))})");
 
     private static BinderFile LoadBinders(string path, Model.Model model)
     {
@@ -531,7 +538,8 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] argv)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder"], "--refusals", "--no-confirm");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder"], "--refusals", "--no-confirm", "--variants");
+        if (a.Has("--variants")) return await RunVariantsAsync(a);
         var asBinder = a.Has("--binders") || a.Has("--binder");
         if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
         if (a.Positional.Count < (asBinder ? 1 : 2) || !asBinder && a["--driver"] == null)
@@ -557,8 +565,7 @@ public static class Program
         // Every scenario is checked against the model before the driver starts: an invalid one is an input error (2).
         var problems = scenarioFiles.SelectMany(f => f.Scenarios).SelectMany(s => ScenarioParser.Validate(model, s)).ToList();
         if (problems.Count > 0) throw new ScenarioException(problems);
-        if (!double.TryParse(a["--deadline"] ?? "120", NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds <= 0)
-            throw new UsageException("--deadline takes a number of seconds");
+        var deadline = Deadline(a);
         if (!int.TryParse(a["--jobs"] ?? "1", NumberStyles.None, CultureInfo.InvariantCulture, out var jobs) || jobs is < 1 or > ScenarioScheduler.MaxJobs)
             throw new UsageException($"--jobs takes a whole number of drivers from 1 to {ScenarioScheduler.MaxJobs}");
         var scenarios = scenarioFiles.SelectMany(f => f.Scenarios).ToList();
@@ -583,15 +590,9 @@ public static class Program
         try
         {
             for (var k = 0; k < workers; k++)
-                drivers.Add(ProcessDriver.Start(command, TimeSpan.FromSeconds(seconds), Console.Error, name: workers == 1 ? "driver" : $"driver {k + 1}"));
-            var helloRequest = new Request { Op = "hello", Protocol = Protocol.Version, Model = model.Name, Adapter = adapter };
-            var hellos = await Task.WhenAll(drivers.Select(d => d.SendAsync(helloRequest)));
-            for (var k = 0; k < hellos.Length; k++)
-                if (!hellos[k].Is("ok"))
-                    throw new FaultException($"the driver{(workers == 1 ? "" : $" {k + 1}")} refused hello: {hellos[k].Message ?? hellos[k].Result}");
-            var hello = hellos[0];
+                drivers.Add(ProcessDriver.Start(command, deadline, Console.Error, name: workers == 1 ? "driver" : $"driver {k + 1}"));
+            var hello = await GreetAsync(drivers, model.Name, adapter);
             driverName = hello.Driver;
-            o.WriteLine($"driver {hello.Driver ?? "?"} (adapters {string.Join(", ", hello.Adapters ?? [])}; capabilities {string.Join(", ", hello.Capabilities ?? [])}), adapter {adapter ?? "default"}");
             if (workers > 1) o.WriteLine($"{workers} drivers, one scenario each at a time; reported in scenario order");
             options = options with { Adapter = adapter, Clock = hello.Capabilities?.Contains("clock") == true };
             var run = await new ScenarioScheduler(model, options, o, Console.Error).RunAsync(scenarios, drivers, adapter);
@@ -622,40 +623,115 @@ public static class Program
             if (evidence != null) c["binder"] = evidence.ToJson();
             return c;
         }
-        if (a["--junit"] is { } junit)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(junit))!);
-            Reports.JUnit(binder == null ? model.Name : $"{model.Name}@{binder.Name}", results).Save(junit);
-        }
+        WriteJUnit(a, model, binder, results);
         if (a["--coverage"] is { } cov) File.WriteAllText(cov, CoverageJson().ToJsonString(Indented));
-        var exit = Count(Outcome.Failed) > 0 ? ExitFailures : Count(Outcome.Error) > 0 ? ExitFault : ExitPass;
+        var exit = ExitOf(results);
         if (_json)
         {
-            var report = new JsonObject
-            {
-                ["schema"] = "statewalk.run/1",
-                ["ok"] = exit == ExitPass,
-                ["exitCode"] = exit,
-                ["model"] = model.Name,
-                ["driver"] = driverName,
-                ["adapter"] = adapter,
-                ["jobs"] = workers,
-                ["summary"] = new JsonObject
-                {
-                    ["scenarios"] = results.Count,
-                    ["passed"] = Count(Outcome.Passed),
-                    ["failed"] = Count(Outcome.Failed),
-                    ["errors"] = Count(Outcome.Error),
-                    ["notChecked"] = Count(Outcome.NotChecked),
-                },
-                ["scenarios"] = new JsonArray(results.Select(r => (JsonNode?)ScenarioJson(r)).ToArray()),
-                ["coverage"] = CoverageJson(),
-            };
+            var report = RunJson(model.Name, driverName, adapter, workers, results);
+            report["coverage"] = CoverageJson();
             // Only in a binder's run: the report of any other stays as it was.
             if (binder != null) report["leftOut"] = Strings(leftOut);
             Emit(report);
         }
         return exit;
+    }
+
+    /// <summary>Tests the driver itself: on the path where each variant breaks its rule, it must tell the variant from the product.</summary>
+    private static async Task<int> RunVariantsAsync(Args a)
+    {
+        if (a.Positional.Count != 1) throw new UsageException("run --variants takes a model and no scenarios: the variants give the paths");
+        foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm" })
+            if (a.Has(no)) throw new UsageException($"{no} does not go with run --variants");
+        var model = LoadModel(a.Positional[0]);
+        BinderDef? binder = null;
+        if (a.Has("--binders") || a.Has("--binder"))
+        {
+            if (a["--binders"] is not { } path || a["--binder"] is not { } name) throw new UsageException("--binder NAME and --binders FILE go together");
+            if (a.Has("--driver") || a.Has("--adapter")) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
+            binder = Named(LoadBinders(path, model), name, path);
+        }
+        var command = binder?.Driver ?? a["--driver"] ?? throw new UsageException("run --variants takes --driver \"<command>\", or --binders FILE and --binder NAME");
+        var adapter = binder?.Adapter ?? a["--adapter"];
+        var deadline = Deadline(a);
+        var o = Out;
+        var test = new VariantTest(model, binder, adapter, name => LoadModel(a.Positional[0], name));
+        var results = new List<ScenarioResult>();
+        string? driverName = null;
+        if (test.Cases.Count == 0) o.WriteLine($"model {model.Name} declares no variants: nothing to test the driver with");
+        else
+        {
+            await using var driver = ProcessDriver.Start(command, deadline, Console.Error);
+            var hello = await GreetAsync([driver], model.Name, adapter);
+            driverName = hello.Driver;
+            var options = new RunOptions { Clock = hello.Capabilities?.Contains("clock") == true };
+            foreach (var c in test.Cases)
+            {
+                var r = await test.RunAsync(c, driver, options);
+                results.Add(r);
+                o.WriteLine(r.Outcome == Outcome.Passed ? $"{r.Name}: {r.Performed[^1]}" : $"{r.Label} {r.Name}: {r.Failure!.Message}");
+            }
+            int Count(Outcome x) => results.Count(r => r.Outcome == x);
+            o.WriteLine();
+            o.WriteLine($"{results.Count} rules broken by variants: {Count(Outcome.Passed)} seen, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked");
+        }
+        WriteJUnit(a, model, binder, results);
+        var exit = ExitOf(results);
+        if (_json) Emit(RunJson(model.Name, driverName, adapter, 1, results));
+        return exit;
+    }
+
+    private static TimeSpan Deadline(Args a) =>
+        double.TryParse(a["--deadline"] ?? "120", NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
+            ? TimeSpan.FromSeconds(seconds)
+            : throw new UsageException("--deadline takes a number of seconds");
+
+    /// <summary>Says hello to every driver and returns the first one's answer; one that refuses is a fault.</summary>
+    private static async Task<Reply> GreetAsync(IReadOnlyList<IDriver> drivers, string model, string? adapter)
+    {
+        var request = new Request { Op = "hello", Protocol = Protocol.Version, Model = model, Adapter = adapter };
+        var hellos = await Task.WhenAll(drivers.Select(d => d.SendAsync(request)));
+        for (var k = 0; k < hellos.Length; k++)
+            if (!hellos[k].Is("ok"))
+                throw new FaultException($"the driver{(drivers.Count == 1 ? "" : $" {k + 1}")} refused hello: {hellos[k].Message ?? hellos[k].Result}");
+        var hello = hellos[0];
+        Out.WriteLine($"driver {hello.Driver ?? "?"} (adapters {string.Join(", ", hello.Adapters ?? [])}; capabilities {string.Join(", ", hello.Capabilities ?? [])}), adapter {adapter ?? "default"}");
+        return hello;
+    }
+
+    private static void WriteJUnit(Args a, Model.Model model, BinderDef? binder, IReadOnlyList<ScenarioResult> results)
+    {
+        if (a["--junit"] is not { } junit) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(junit))!);
+        Reports.JUnit(binder == null ? model.Name : $"{model.Name}@{binder.Name}", results).Save(junit);
+    }
+
+    private static int ExitOf(IReadOnlyList<ScenarioResult> results) =>
+        results.Any(r => r.Outcome == Outcome.Failed) ? ExitFailures : results.Any(r => r.Outcome == Outcome.Error) ? ExitFault : ExitPass;
+
+    private static JsonObject RunJson(string model, string? driver, string? adapter, int jobs, IReadOnlyList<ScenarioResult> results)
+    {
+        int Count(Outcome x) => results.Count(r => r.Outcome == x);
+        var exit = ExitOf(results);
+        return new JsonObject
+        {
+            ["schema"] = "statewalk.run/1",
+            ["ok"] = exit == ExitPass,
+            ["exitCode"] = exit,
+            ["model"] = model,
+            ["driver"] = driver,
+            ["adapter"] = adapter,
+            ["jobs"] = jobs,
+            ["summary"] = new JsonObject
+            {
+                ["scenarios"] = results.Count,
+                ["passed"] = Count(Outcome.Passed),
+                ["failed"] = Count(Outcome.Failed),
+                ["errors"] = Count(Outcome.Error),
+                ["notChecked"] = Count(Outcome.NotChecked),
+            },
+            ["scenarios"] = new JsonArray(results.Select(r => (JsonNode?)ScenarioJson(r)).ToArray()),
+        };
     }
 
     /// <summary>A scenario is a binder's when it performs every step of it and observes every machine it speaks of.</summary>

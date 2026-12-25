@@ -5,6 +5,8 @@
 - **One model, several ways into the product: `binders.kdl`, `statewalk place` and `statewalk run --binder NAME`.** A binder is a driver
   with the actions it performs and the machines it observes. Each transition, refusal, parameter value and invariant goes to the first
   binder that can check it. `place` lists what is checked, what no run has checked, and what no binder can reach.
+- **`statewalk run --variants` tests a driver with the model's variants.** The product is right and the variant is wrong, so the driver
+  must report a mismatch. One that repeats what is expected, or leaves out what differs, is reported as blind. It takes `--driver` or a binder.
 
 ## 1.4.0 (2026-12-25)
 

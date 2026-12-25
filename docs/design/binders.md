@@ -1,6 +1,6 @@
 # One model, several binders
 
-Status: accepted. Step 1 (`binders.kdl`, `place`, `run --binder`) is built; what follows it in "Steps" is not. It builds on
+Status: accepted. Steps 1 (`binders.kdl`, `place`, `run --binder`) and 2 (`run --variants`) are built; what follows them in "Steps" is not. It builds on
 [variants](variants.md).
 
 ## The rule
@@ -59,6 +59,10 @@ attempt the model forbids it may (a page has no button to press): that refusal i
 **A binder is tested with variants.** The product is right and the model is wrong on purpose: run the shortest path of a variant
 against the real product, and the binder must report a mismatch. One that sees none is blind to that rule. This needs no
 change to the product. It cannot test a guard marked `bound`, which is the model's own limit.
+
+The path ends at the first step where the variant and the model differ in something the binder observes. It runs as the model has it first,
+and has to pass: otherwise a product or driver that is wrong on that path would look like one that noticed the variant. Every rule of
+every variant gets an outcome, and one that cannot be tested at this binder says why.
 
 ## Traces
 
