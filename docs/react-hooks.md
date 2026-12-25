@@ -144,6 +144,10 @@ change nothing: no render, no new request, no timer due. A step's consequences l
 renders, and the write its effect starts is request 1 by the time the mount is observed. Nothing in TanStack Query
 needs configuring for this (`test/settle.test.tsx`).
 
+A zero-delay timer set inside another timer's callback is due 1 ms later on the fake clock. The kit moves the clock
+that 1 ms to run it, once for each such timer in a chain and at most 50 ms in a step, so after such a step the clock
+is a little past the time the scenario named. Without such a timer the clock does not move.
+
 ## What the kit controls
 
 Everything comes from `kit`, fresh for each scenario, in `setup(kit)` and every callback:

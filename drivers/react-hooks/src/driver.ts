@@ -16,6 +16,9 @@ const realSetImmediate: (fn: () => void) => unknown =
 // Captured at load, before any scenario fakes the timers.
 const realSetTimeout: (fn: () => void, ms: number) => unknown = globalThis.setTimeout.bind(globalThis);
 
+/** The most a step moves the fake clock for zero-delay timers: a timer that sets itself again without end stops here. */
+const MAX_ZERO_DELAY_MS = 50;
+
 type ReactModule = typeof import('react');
 let realReact: ReactModule | undefined;
 /** The unmocked React: the kit's own components must never count as the hook's effects. */
@@ -195,6 +198,8 @@ export class HookSession<P = any, R = any, S = any> {
   private stepCount = 0;
   /** Calls of the hook: how a settle round sees that a render happened. */
   private hookCalls = 0;
+  /** How far this step has moved the fake clock for zero-delay timers. */
+  private zeroDelayMs = 0;
   private emitters = new Map<string, Emitter<any>>();
   private renderCounts = new Map<string, number>();
   private mountCounts = new Map<string, number>();
@@ -220,9 +225,11 @@ export class HookSession<P = any, R = any, S = any> {
           return { result: 'ok' };
         case 'perform':
           this.stepCount++;
+          this.zeroDelayMs = 0;
           return await this.perform(req);
         case 'advance':
           this.stepCount++;
+          this.zeroDelayMs = 0;
           return await this.advance(req);
         case 'observe':
           return this.observe(req.machine ?? this.hookMachine, req.instance ?? '');
@@ -370,9 +377,28 @@ export class HookSession<P = any, R = any, S = any> {
 
   /** Lets promise chains, React's act queue and zero-delay timers settle. */
   private async drain(): Promise<void> {
-    for (let i = 0; i < 6; i++) {
+    // The fake clock puts a zero-delay timer set inside another timer's callback 1 ms ahead, where advancing by 0 never
+    // reaches it. `nested` holds those: only for them does the clock move.
+    let nested: number[] = [];
+    for (let i = 0; i < 6 || nested.length > 0; i++) {
       await new Promise<void>((r) => realSetImmediate(r));
-      if (vi.isFakeTimers()) vi.advanceTimersByTime(0);
+      if (!vi.isFakeTimers()) {
+        nested = [];
+        continue;
+      }
+      // Promise callbacks may have cleared one since, and vi.clearAllTimers() takes them all without telling the tracker.
+      if (vi.getTimerCount() === 0) this.resources?.forgetZeroDelay(nested);
+      const pending = this.resources?.pendingZeroDelay() ?? [];
+      nested = nested.filter((id) => pending.includes(id));
+      if (nested.length > 0) {
+        vi.advanceTimersByTime(1);
+        this.zeroDelayMs++;
+        // One that is still there was taken away without clearTimeout.
+        this.resources?.forgetZeroDelay(nested);
+      } else {
+        vi.advanceTimersByTime(0);
+      }
+      nested = this.zeroDelayMs < MAX_ZERO_DELAY_MS ? (this.resources?.pendingZeroDelay() ?? []) : [];
     }
     // A zero-delay timer on real timers (TanStack Query tells its observers on one) fires after the immediates above.
     if (!vi.isFakeTimers()) await new Promise<void>((r) => realSetTimeout(r, 0));
