@@ -5,6 +5,9 @@
 - **The React hook kit runs a zero-delay timer that another timer sets.** Under fake timers such a timer is due 1 ms
   later, and the kit only ever advanced by 0, so a state that arrived through one was observed as it was before. The
   kit now moves the clock 1 ms for each, at most 50 ms in a step. Vendored copies get it with `vendor.mjs`. (#12)
+- **A test project can call `SeamsAbsence`.** The Statewalk.Seams package kept its assembly out of every build without
+  `StatewalkSeams=true`, the test project's too, so the documented absence test failed with `FileNotFoundException`.
+  A project with `IsTestProject` or `IsTestingPlatformApplication` now gets it. (#8)
 - **`check` and `tlc` without `--out` no longer write into the current folder.** `out/<model>` landed in whatever
   checkout the command was started from. They now write below the user's cache and print where. A script that reads
   `out/<model>` names it: `--out out/<model>`.

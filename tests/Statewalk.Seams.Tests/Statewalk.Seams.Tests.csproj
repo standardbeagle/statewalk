@@ -12,6 +12,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../../src/Statewalk.Seams/build/Statewalk.Seams.targets" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/Statewalk.Seams/Statewalk.Seams.csproj" />
     <ProjectReference Include="../Statewalk.Seams.Sample.Seamed/Statewalk.Seams.Sample.Seamed.csproj" />
     <ProjectReference Include="../Statewalk.Seams.Sample.Plain/Statewalk.Seams.Sample.Plain.csproj" />
