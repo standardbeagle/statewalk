@@ -22,6 +22,11 @@ jobs:
       id-token: write   # the OIDC token NuGet/login exchanges for a short-lived key
     timeout-minutes: 20
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
