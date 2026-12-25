@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A model can declare variants of itself: `variant "name" expect="rule" { ... }`.** A variant is the model with a few edits
+  (`change`, `remove`, `add`) and names the rule that must then break. It replaces a second model file kept to show that a guard
+  matters. An edit that no longer fits the model is an error, so a variant cannot fall behind.
+- **`statewalk check --variants` checks the model and that each variant breaks what it names.** Every command that reads a
+  model takes `--variant NAME`, and `statewalk expand` prints a model or a variant as plain KDL.
+
 ## 1.3.2 (2026-12-25)
 
 - **Can break a script: `check` and `tlc` now write to the user's cache by default, no longer to the current folder.**
