@@ -111,6 +111,11 @@ describe('zero-delay timers under fake timers', () => {
         const id = setTimeout(() => show('Cancelled'), 0);
         void Promise.resolve().then(() => clearTimeout(Number(id)));
       }, 0);
+      // Cleared by a promise that a second timer, due now, queues.
+      setTimeout(() => {
+        const id = setTimeout(() => show('Cancelled'), 0);
+        void Promise.resolve().then(() => setTimeout(() => void Promise.resolve().then(() => clearTimeout(id)), 0));
+      }, 0);
       setTimeout(() => show('Early'), 1);
     });
     await session.handle({ op: 'reset' });

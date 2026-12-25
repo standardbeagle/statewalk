@@ -390,13 +390,14 @@ export class HookSession<P = any, R = any, S = any> {
       if (vi.getTimerCount() === 0) this.resources?.forgetZeroDelay(nested);
       const pending = this.resources?.pendingZeroDelay() ?? [];
       nested = nested.filter((id) => pending.includes(id));
-      if (nested.length > 0) {
+      vi.advanceTimersByTime(0);
+      // A timer that ran just now may have queued a promise that clears a nested one: that promise gets its turn first.
+      const ran = this.resources?.pendingZeroDelay().length !== pending.length;
+      if (nested.length > 0 && !ran) {
         vi.advanceTimersByTime(1);
         this.zeroDelayMs++;
         // One that is still there was taken away without clearTimeout.
         this.resources?.forgetZeroDelay(nested);
-      } else {
-        vi.advanceTimersByTime(0);
       }
       nested = this.zeroDelayMs < MAX_ZERO_DELAY_MS ? (this.resources?.pendingZeroDelay() ?? []) : [];
     }
