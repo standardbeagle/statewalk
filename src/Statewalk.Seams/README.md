@@ -25,6 +25,7 @@ seams.Go("A");
 ```
 
 `SeamDirectory` does the same across processes (each actor's process started with `EnvironmentFor(actor)`), and
-`SeamsAbsence.Assert(assemblyPath, points)` is the test that proves a normal build carries none of it.
+`SeamsAbsence.Assert(assemblyPath, points)` is the test that proves a normal build carries none of it. The test project
+that calls it references the package too and needs no `StatewalkSeams`: a test project always gets the package's assembly.
 
 The guide: [Finding races with pause points](https://dev.standardbeagle.com/testwalk/models/races/).
