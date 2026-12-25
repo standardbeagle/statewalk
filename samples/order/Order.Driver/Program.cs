@@ -3,7 +3,10 @@ using Statewalk.Driver;
 // A sample driver: binds the order model to a toy in-memory order service. A real driver calls a
 // product through its API or UI; this one shows the shape. ORDER_BUG=cancel-submitted makes the service
 // accept cancelling a submitted order, which the model forbids, to show a failure report.
-return await DriverHost.RunAsync(new OrderDriver(Environment.GetEnvironmentVariable("ORDER_BUG")));
+//
+// It serves two binders (samples/order/binders.kdl): `domain`, the default, calls the service itself; `api` goes through the
+// routes in front of it. ORDER_BUG=no-revise-route leaves a route out: nothing the domain can show, and the api's wiring does.
+return await DriverHost.RunAsync(new OrderDriver(args is ["api"], Environment.GetEnvironmentVariable("ORDER_BUG")));
 
 /// <summary>The "product": a store of orders with its own rules, written separately from the model.</summary>
 sealed class OrderService(string? bug)
@@ -40,12 +43,25 @@ sealed class OrderService(string? bug)
     }
 }
 
-sealed class OrderDriver(string? bug) : IDriverHandler
+/// <summary>The routes in front of the service, as a client meets them: a path in, a status and a code out.</summary>
+sealed class OrderApi(OrderService service, string? bug)
+{
+    public (int Status, string? Code) Post(string path, string role)
+    {
+        if (path.Split('/') is not ["", "orders", var id, "submit" or "approve" or "reject" or "revise" or "cancel"] || !int.TryParse(id, out var n)) return (404, "no_route");
+        var verb = path.Split('/')[3];
+        if (verb == "revise" && bug == "no-revise-route") return (404, "no_route");
+        var refusal = service.Change(n, verb, role);
+        return refusal == null ? (200, null) : (409, refusal);
+    }
+}
+
+sealed class OrderDriver(bool api, string? bug) : IDriverHandler
 {
     private OrderService _service = new(bug);
     private readonly Dictionary<string, int> _ids = new();
 
-    public Reply Hello(Request request) => new() { Result = "ok", Driver = "order-sample", Adapters = ["memory"] };
+    public Reply Hello(Request request) => new() { Result = "ok", Driver = api ? "order-sample-api" : "order-sample", Adapters = ["memory"] };
 
     public Task<Reply> ResetAsync(Request request, CancellationToken ct)
     {
@@ -63,7 +79,7 @@ sealed class OrderDriver(string? bug) : IDriverHandler
             return Task.FromResult(DriverHost.Done());
         }
         if (!_ids.TryGetValue(r.Instance!, out var id)) return Task.FromResult(DriverHost.Unsupported($"{r.Instance} was never drafted, so it has no id"));
-        var refusal = _service.Change(id, r.Action!, r.Role!);
+        var refusal = api ? new OrderApi(_service, bug).Post($"/orders/{id}/{r.Action}", r.Role!).Code : _service.Change(id, r.Action!, r.Role!);
         return Task.FromResult(refusal == null ? DriverHost.Done() : DriverHost.Refused(refusal));
     }
 

@@ -237,6 +237,14 @@ waits on a timer. Waiting for the product is the driver's job, done on events su
 for a state with a deadline.
 
 
+### Several ways into one product
+
+A model never says how the product is reached. A `binders.kdl` lists the ways, cheapest first, each with its driver, the actions it
+performs and the machines it observes. `statewalk place` sends every transition, refusal, parameter value and invariant to the first
+binder that can check it, and lists what no run has checked and what no binder can. `statewalk run --binder api` then
+runs only what is placed there, and each action once through that layer. Try it with `samples/order/binders.kdl`; the details are in
+[docs/cli.md](docs/cli.md) and [docs/design/binders.md](docs/design/binders.md).
+
 ### Races: pause points
 
 A race model's actors are threads or processes, and each of its actions is one atomic step (a lock, a

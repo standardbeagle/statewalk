@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Statewalk.Binders;
 using Statewalk.Driver;
 using Statewalk.Engine;
 using Statewalk.Model;
@@ -20,6 +21,12 @@ public sealed record RunOptions
 
     /// <summary>The driver's hello lists the <c>clock</c> capability, so environment steps with a clock are sent as <c>advance</c>.</summary>
     public bool Clock { get; init; }
+
+    /// <summary>
+    /// The binder the driver is run as. It is asked to observe only the machines it declares, and <c>unsupported</c> to a
+    /// step it declares it performs is a driver fault: its declaration is wrong.
+    /// </summary>
+    public BinderDef? Binder { get; init; }
 }
 
 /// <summary>
@@ -48,6 +55,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public LocalTransition? LastTransition;
         public readonly List<Artifact> Artifacts = [];
         public bool Replaying;
+        /// <summary>The obligations the step or attempt under way is about: what a failure at it speaks of.</summary>
+        public List<string> Attempting = [];
     }
 
     /// <summary>Stops a scenario: a failure (the product disagreed), an error (nothing could be concluded) or not checked (the driver cannot do a step).</summary>
@@ -108,6 +117,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         }
         catch (Stop stop)
         {
+            if (stop.Outcome == Outcome.Failed && stop.Kind != "invariant") coverage.Disagreed.UnionWith(ctx.Attempting);
             var failure = await DescribeAsync(ctx, stop, at, ct);
             return new ScenarioResult(s.Name, s.File, stop.Outcome, failure, ctx.Performed, clock.Elapsed, ctx.NotChecked);
         }
@@ -184,9 +194,12 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         }
         if (step.Action.Clock != null && !options.Clock)
         {
+            if (options.Binder is { } undeclared)
+                throw new Stop(Outcome.Error, "driver-fault", $"binder '{undeclared.Name}' declares that it performs {step.Action.Machine}.{step.Action.Name}, which moves the system's clock, and its hello lists no 'clock' capability", before, step, false);
             if (!ctx.Replaying) coverage.UnsupportedSteps.Add($"{step.Action.Machine}.{step.Action.Name}@{before[model.IndexOf(step.Instance)]}");
             throw new Stop(Outcome.NotChecked, "unsupported", $"the driver cannot move the system's clock for {step} (its hello lists no 'clock' capability)", before, step, false);
         }
+        ctx.Attempting = [Obligation.IdOf(ObligationKind.Transition, LocalTransition.Of(model, before, step).ToString()), .. ParamIds(step, args)];
         var reply = await driver.SendAsync(PerformRequest(before, step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
@@ -199,6 +212,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 throw new Stop(Outcome.Error, "driver-fault", $"{step}: the driver answered refused to time passing, which cannot be refused ({reply.Code}: {reply.Message})", before, step, false);
             case "refused":
                 throw new Stop(Outcome.Failed, "refused-allowed", $"the product refused {step} ({reply.Code}: {reply.Message}), which the model allows", before, step, false);
+            case "unsupported" when options.Binder is { } b:
+                throw new Stop(Outcome.Error, "driver-fault", $"binder '{b.Name}' declares that it performs {step.Action.Machine}.{step.Action.Name}, and answered unsupported to {step}: {reply.Message}", before, step, false);
             case "unsupported":
                 // The adapter has no surface for this step: nothing was attempted, so nothing about the product is
                 // known. The scenario stops as not checked, never as an error and never as a pass.
@@ -238,6 +253,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             }
             return;
         }
+        ctx.Attempting = [Obligation.IdOf(ObligationKind.Refusal, probe.Key), .. ParamIds(probe.Step, args)];
         var reply = await driver.SendAsync(PerformRequest(world, probe.Step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{probe.Step} (forbidden: {probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
@@ -270,8 +286,14 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 throw new Stop(Outcome.Error, "driver-fault", $"{probe.Step}: {reply.Message ?? reply.Result}", world, probe.Step, true);
         }
         await CheckAsync(ctx, world, probe.Step, ct, probeCheck: true);
-        if (!ctx.Replaying) coverage.Refusals.Add(probe.Key);
+        if (ctx.Replaying) return;
+        coverage.Refusals.Add(probe.Key);
+        // Refused with a code the adapter cannot see, where the model names one: the result was seen only in part.
+        if (reply.Uncoded != true || (expectedCode ?? probe.ExpectedCode(args)) == null) coverage.Held.UnionWith(ctx.Attempting);
     }
+
+    private static IEnumerable<string> ParamIds(Step step, IReadOnlyDictionary<string, string> args) =>
+        step.Action.Params.Select(p => Obligation.IdOf(ObligationKind.Param, Coverage.ParamKey(step.Action, p, args.TryGetValue(p.Name, out var v) ? v : p.Default!)));
 
     private string Why(Probe probe, World world) => probe.Reason switch
     {
@@ -293,6 +315,13 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         for (var i = 0; i < model.Instances.Count; i++)
         {
             var inst = model.Instances[i];
+            if (!Observes(inst.Machine))
+            {
+                // Not this binder's to see: taken as the model has it, and no rule that reads it is judged here.
+                observed[i] = model.Machine(inst.Machine).State(ctx.World[i]).ObserveAs;
+                foreach (var f in model.Machine(inst.Machine).Fields) observedData[model.SlotOf(inst.Name, f.Name)] = Unknown.Value;
+                continue;
+            }
             var reply = await driver.SendAsync(new Request { Op = "observe", Machine = inst.Machine, Instance = inst.Name }, ct);
             Collect(ctx, reply);
             if (!reply.Is("ok") || reply.State == null)
@@ -335,16 +364,28 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             throw new Stop(Outcome.Failed, probeCheck ? "refusal-changed-data" : "data-mismatch",
                 $"the observed data differs from the model {what}{DataWhy(step, probeCheck, ctx.World)}", before, step, probeCheck, dataMismatches);
         ctx.Data = data;
+        var performed = step != null && !probeCheck && !ctx.Replaying;
+        if (performed) coverage.Held.UnionWith(ctx.Attempting);
         var resolved = Resolve(ctx.World, observed);
         var seen = new DataValues(observedData);
         foreach (var inv in model.Invariants)
         {
-            if (Semantics.BrokenFor(model, inv, resolved, model.HasData ? seen : null) is not { } at) continue;
+            if (options.Binder != null && !inv.Reads(model).All(Observes)) continue;
+            if (Semantics.BrokenFor(model, inv, resolved, model.HasData ? seen : null) is not { } at)
+            {
+                if (!performed || !Semantics.Judged(model, inv, resolved, model.HasData ? seen : null)) continue;
+                if (!coverage.Judged.TryGetValue(inv.Name, out var after)) coverage.Judged[inv.Name] = after = [];
+                after.Add(ctx.LastTransition!.ToString());
+                continue;
+            }
+            if (!ctx.Replaying) coverage.Disagreed.Add(Obligation.IdOf(ObligationKind.Invariant, inv.Name));
             var over = model.HasData ? $"{resolved.Describe(model)}; {seen.Describe(model)}" : resolved.Describe(model);
             throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck);
         }
         if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
     }
+
+    private bool Observes(string machine) => options.Binder?.CanObserve(machine) ?? true;
 
     /// <summary>The model world the observation stands for: an observed name several states share resolves to the model's own when it is one of them.</summary>
     private World Resolve(World expected, string[] observed)

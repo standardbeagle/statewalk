@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **One model, several ways into the product: `binders.kdl`, `statewalk place` and `statewalk run --binder NAME`.** A binder is a driver
+  with the actions it performs and the machines it observes. Each transition, refusal, parameter value and invariant goes to the first
+  binder that can check it. `place` lists what is checked, what no run has checked, and what no binder can reach.
 - **A model can declare variants of itself: `variant "name" expect="rule" { ... }`.** A variant is the model with a few edits
   (`change`, `remove`, `add`) and names the rule that must then break. It replaces a second model file kept to show that a guard
   matters. An edit that no longer fits the model is an error, so a variant cannot fall behind.

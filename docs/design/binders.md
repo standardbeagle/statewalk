@@ -1,6 +1,7 @@
 # One model, several binders
 
-Status: proposed. Nothing here is built. It builds on [variants](variants.md).
+Status: accepted. Step 1 (`binders.kdl`, `place`, `run --binder`) is built; what follows it in "Steps" is not. It builds on
+[variants](variants.md).
 
 ## The rule
 
@@ -30,10 +31,16 @@ obligation it can reach there, on machines it observes, can be checked there. It
 That one rule also places faults. A lost reply or a restart does not exist in domain code, so that binder does not list the
 action, and everything that only follows from it moves to the next binder. No tag in the model is needed.
 
-- `place "refusal" reason="role" at="api"` overrides it, where a rule lives higher up (roles checked in middleware).
+- `place "refusal" reason="role" at="api"` overrides it, where a rule lives higher up (roles checked in middleware). `code="..."`
+  does the same for one refusal code (one that only the layer proving the caller gives). What the named binder cannot reach goes to
+  the next one that can.
 - Each later binder also gets its wiring: every action it performs, once allowed and once refused.
 
-**The report**, `statewalk place <model> --binders FILE`, is a table of obligation by binder:
+**What counts as checked.** A transition: taken, with every machine it changes observed, so a binder that sees half of its result
+does not get it. A refusal: refused, unchanged, and with the code the model names. An invariant: judged after every transition
+that binder can take that touches what the rule reads; one that nothing there can disturb is not placed there. A failure outweighs any pass.
+
+**The report**, `statewalk place <model> [coverage files] --binders FILE`, is a table of obligation by binder:
 
 | | means |
 |---|---|
@@ -41,7 +48,10 @@ action, and everything that only follows from it moves to the next binder. No ta
 | not checked | placed, and no run has done it, or the binder answered `unsupported` |
 | not bindable | no binder can reach it |
 
-**A declaration is checked.** A run fails as a driver fault when a binder answers `unsupported` to what it says it performs.
+It reads the `--coverage` files of the binders' runs. One made from another version of the model counts for nothing, and is named.
+
+**A declaration is checked.** A run fails as a driver fault when a binder answers `unsupported` to a step it says it performs. To an
+attempt the model forbids it may (a page has no button to press): that refusal is not checked.
 
 **A binder is tested with variants.** The product is right and the model is wrong on purpose: run the shortest path of a variant
 against the real product, and the binder must report a mismatch. One that sees none is blind to that rule. This needs no

@@ -78,6 +78,13 @@ public sealed class Coverage
     /// <summary>Per machine.field: how many observations of an existing instance left it out.</summary>
     public Dictionary<string, int> DataNotObserved { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Obligations (<see cref="Binders.Obligation.Id"/>) performed or attempted, and then observed to agree with the model. <see cref="Transitions"/> also holds those that did not agree.</summary>
+    public HashSet<string> Held { get; } = [];
+    /// <summary>Obligations at which the product disagreed with the model.</summary>
+    public HashSet<string> Disagreed { get; } = [];
+    /// <summary>Per invariant, the transitions after which it was judged (and held).</summary>
+    public Dictionary<string, HashSet<string>> Judged { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The adapter the run used: a move whose declared surface leaves it out counts as satisfied (<c>no_surface</c>).</summary>
     public string? Adapter { get; set; }
 
@@ -225,6 +232,11 @@ public sealed class Coverage
         CodesChecked.UnionWith(other.CodesChecked);
         CodesUnchecked.UnionWith(other.CodesUnchecked);
         Params.UnionWith(other.Params);
+        Held.UnionWith(other.Held);
+        Disagreed.UnionWith(other.Disagreed);
+        foreach (var (rule, after) in other.Judged)
+            if (Judged.TryGetValue(rule, out var mine)) mine.UnionWith(after);
+            else Judged[rule] = [.. after];
         foreach (var (k, n) in other.DataCompared) DataCompared[k] = DataCompared.GetValueOrDefault(k) + n;
         foreach (var (k, n) in other.DataNotObserved) DataNotObserved[k] = DataNotObserved.GetValueOrDefault(k) + n;
     }

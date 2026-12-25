@@ -92,6 +92,24 @@ public static class Semantics
         return false;
     }
 
+    /// <summary>The machines an action's move from a state may change, in state or data: its own, and those its effects and data ops name.</summary>
+    public static HashSet<string> Touches(Model.Model model, ActionDef action, string from)
+    {
+        var machines = new HashSet<string>(StringComparer.Ordinal) { action.Machine };
+        foreach (var e in action.EffectsFrom(from)) machines.Add(e.Machine ?? model.MachineOf(e.Instance!).Name);
+        foreach (var o in action.DataOpsFrom(from))
+            if (o.Kind != "keep" && o.Instance != null) machines.Add(model.MachineOf(o.Instance).Name);
+        return machines;
+    }
+
+    /// <summary>False when the rule reads something nobody established (a field the driver left out), so it neither held nor broke.</summary>
+    public static bool Judged(Model.Model model, InvariantDef inv, World world, DataValues? data)
+    {
+        if (inv.Machine == null) return inv.Expr.Eval(new WorldEnv(model, world, data)) is bool;
+        var m = model.Machine(inv.Machine);
+        return m.Instances.All(i => m.State(world[model.IndexOf(i.Name)]).Unborn || inv.Expr.Eval(new WorldEnv(model, world, data, i.Name)) is bool);
+    }
+
     /// <summary>The invariants known to be false in a world (and its data, when given). A rule that reads data nobody has is not judged.</summary>
     public static IEnumerable<InvariantDef> Broken(Model.Model model, World world, DataValues? data = null) =>
         model.Invariants.Where(inv => BrokenFor(model, inv, world, data) != null);
