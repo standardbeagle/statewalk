@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider, notifyManager, useMutation, useQuery } from '@tanstack/react-query';
 import * as rr from 'react-router';
-import { createContext, useContext, useEffect, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { HookSession, defineHookDriver, memoryRouter, type Kit } from '../src/index.ts';
 
 vi.mock('react', async (importOriginal) => (await import('../src/react-instrument.ts')).instrumentReact(await importOriginal()));
@@ -63,6 +63,71 @@ describe('TanStack Query', () => {
     } finally {
       notifyManager.setScheduler((cb) => setTimeout(cb, 0));
     }
+  });
+});
+
+describe('zero-delay timers under fake timers', () => {
+  /** Runs an effect that sets timers; `show` puts a word on screen. The observed fields hold the fake clock's own time. */
+  function timerSession(effect: (show: (word: string) => void) => void) {
+    let start = 0;
+    return new HookSession(
+      defineHookDriver({
+        name: 'zero-delay',
+        setup: () => {
+          start = Date.now();
+        },
+        hook: () => {
+          const [word, show] = useState('Waiting');
+          useEffect(() => effect(show), []);
+          return word;
+        },
+        observe: ({ result }) => ({ state: String(result), fields: { elapsed: Date.now() - start } }),
+      }),
+    );
+  }
+
+  async function step(session: HookSession, action: string, args: Record<string, unknown> = {}) {
+    expect(await session.handle({ op: 'perform', action, args, machine: 'Hook', instance: 'h1' })).toEqual({ result: 'done' });
+    const seen = await session.handle({ op: 'observe', machine: 'Hook', instance: 'h1' });
+    return { state: seen.state, elapsed: (seen.fields as { elapsed: number }).elapsed };
+  }
+
+  it('runs a zero-delay timer that another timer sets, within the step', async () => {
+    const session = timerSession((show) => {
+      setTimeout(() => setTimeout(() => setTimeout(() => show('Shown'), 0), 0), 100);
+    });
+    await session.handle({ op: 'reset' });
+    expect(await step(session, 'mount')).toEqual({ state: 'Waiting', elapsed: 0 });
+    expect(await step(session, 'tick', { ms: 100 })).toEqual({ state: 'Shown', elapsed: 102 });
+    await session.handle({ op: 'bye' });
+  });
+
+  it('leaves the clock alone when no such timer is due', async () => {
+    const session = timerSession((show) => {
+      setTimeout(() => undefined, 0);
+      clearTimeout(setTimeout(() => show('Cleared'), 0));
+      // Cleared by a promise callback, after the timer that set it has run.
+      setTimeout(() => {
+        const id = setTimeout(() => show('Cancelled'), 0);
+        void Promise.resolve().then(() => clearTimeout(Number(id)));
+      }, 0);
+      setTimeout(() => show('Early'), 1);
+    });
+    await session.handle({ op: 'reset' });
+    expect(await step(session, 'mount')).toEqual({ state: 'Waiting', elapsed: 0 });
+    await session.handle({ op: 'bye' });
+  });
+
+  it('stops after 50 ms at a timer that sets itself again without end', async () => {
+    const session = timerSession(() => {
+      const again = () => void setTimeout(again, 0);
+      again();
+    });
+    await session.handle({ op: 'reset' });
+    expect(await step(session, 'mount')).toEqual({ state: 'Waiting', elapsed: 50 });
+    // Unmounting settles twice, within one step's 50 ms.
+    expect(await step(session, 'unmount')).toEqual({ state: 'Waiting', elapsed: 100 });
+    await session.handle({ op: 'bye' });
   });
 });
 
