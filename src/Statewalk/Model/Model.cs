@@ -218,6 +218,9 @@ public sealed record Model(
     IReadOnlyList<InvariantDef> Invariants,
     string SourceFile)
 {
+    /// <summary>The variants the model's file declares; none on a variant itself.</summary>
+    public IReadOnlyList<VariantDef> Variants { get; init; } = [];
+
     private Dictionary<string, int>? _instanceIndex;
     private Dictionary<(string, string), int>? _slotIndex;
 

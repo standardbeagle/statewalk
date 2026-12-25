@@ -7,6 +7,7 @@ using Statewalk.Driver;
 using Statewalk.Engine;
 using Statewalk.Export;
 using Statewalk.Gen;
+using Statewalk.Kdl;
 using Statewalk.Model;
 using Statewalk.Runner;
 using Statewalk.Scenarios;
@@ -27,21 +28,25 @@ public static class Program
     private const string Usage = """
         statewalk — deterministic, model-based state navigation tests
 
-          statewalk check <model.kdl> [--out DIR] [--json]
+          statewalk check <model.kdl> [--variant NAME | --variants] [--out DIR] [--json]
               Validate the model, explore its states (invariants, deadlocks, unreachable moves) and, when it
               declares data, its data within bounds; write <name>.tla, <name>.cfg and <name>.mmd to DIR
               (default: a folder of its own in the user's cache, printed at the end; never the current one).
-          statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--json]
+              --variants also checks every variant the model declares: each must break the rules its
+              expect names.
+          statewalk tlc <model.kdl> [--variant NAME] [--out DIR] [--image IMAGE] [--json]
               Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
               tman.run=$TMAN_RUN_ID). Reports invariant violations and deadlocks with the shortest trace.
-          statewalk gen <model.kdl> --out DIR [--json]
+          statewalk gen <model.kdl> [--variant NAME] --out DIR [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature.
-          statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME]
+          statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
                         [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm] [--json]
               Run scenarios against the driver; --jobs N runs them on N driver processes at once (1-64,
               default 1), reporting in scenario order.
-          statewalk contract <model.kdl> [--json]
+          statewalk expand <model.kdl> [--variant NAME] [--json]
+              Print the model, or that variant of it, as plain KDL that loads by itself.
+          statewalk contract <model.kdl> [--variant NAME] [--json]
               Print, per machine, the observable states, the data, each action's refusal codes and
               parameters, the accessible controls and the roles with no route.
           statewalk --version
@@ -79,6 +84,7 @@ public static class Program
                 "gen" => Gen(args[1..]),
                 "run" => await RunAsync(args[1..]),
                 "contract" => ContractCmd(args[1..]),
+                "expand" => Expand(args[1..]),
                 _ => throw new UsageException($"unknown command '{args[0]}'\n{Usage}"),
             };
         }
@@ -185,17 +191,95 @@ public static class Program
         return Path.Combine(cache, "statewalk", "out", $"{name}-{Convert.ToHexStringLower(path)[..8]}");
     }
 
-    private static Model.Model LoadModel(string path)
+    private static Model.Model LoadModel(string path, string? variant = null)
     {
         if (!File.Exists(path)) throw new UsageException($"no model file '{path}'");
-        return ModelLoader.Load(path);
+        return ModelLoader.Load(path, variant);
+    }
+
+    private static int Expand(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--variant"]);
+        if (a.Positional.Count != 1) throw new UsageException("expand takes one model file");
+        var model = LoadModel(a.Positional[0], a["--variant"]);
+        var text = KdlWriter.Write(ModelLoader.Expand(a.Positional[0], a["--variant"]));
+        if (_json) Emit(new JsonObject { ["schema"] = "statewalk.expand/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["variant"] = a["--variant"], ["text"] = text });
+        else Console.Write(text);
+        return ExitPass;
+    }
+
+    /// <summary>What is wrong in a model's reachable worlds, each rule once.</summary>
+    private static List<(string Kind, string Rule, string? Instance, string State, List<string> Path)> Violations(Model.Model model, StateSpace space, DataSpace? data)
+    {
+        var violations = space.Violations.Select(v => (v.Kind, v.Rule, Instance: (string?)null, State: v.State.Describe(model), Path: v.Path.Select(s => s.ToString()).ToList())).ToList();
+        // A rule that reads data is judged by data exploration, not by the control-only space.
+        if (data != null)
+            violations.AddRange(data.Violations.Where(v => violations.All(x => x.Rule != v.Rule))
+                .Select(v => ("invariant", v.Rule, (string?)v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
+        return violations;
+    }
+
+    private static JsonArray ViolationsJson(IEnumerable<(string Kind, string Rule, string? Instance, string State, List<string> Path)> violations) =>
+        new(violations.Select(v => (JsonNode?)new JsonObject
+        {
+            ["kind"] = v.Kind,
+            ["rule"] = v.Rule,
+            ["instance"] = v.Instance,
+            ["state"] = v.State,
+            ["path"] = Strings(v.Path),
+        }).ToArray());
+
+    /// <summary>Explores each variant and holds it to its <c>expect</c>: every rule it names must break. Returns what was found, as JSON.</summary>
+    private static (bool Ok, JsonArray? Json) CheckVariants(string file, Model.Model model, TextWriter o)
+    {
+        var allOk = true;
+        var json = new JsonArray();
+        foreach (var def in model.Variants)
+        {
+            var variant = LoadModel(file, def.Name);
+            var space = StateSpace.Explore(variant);
+            var data = variant.HasData ? DataSpace.Explore(variant) : null;
+            var violations = Violations(variant, space, data);
+            bool Expected(string rule, (string Kind, string Rule, string? Instance, string State, List<string> Path) v) =>
+                rule == VariantDef.Deadlock ? v.Kind == "deadlock" : v.Kind == "invariant" && v.Rule == rule;
+            var missing = def.Expect.Where(r => !violations.Any(v => Expected(r, v))).ToList();
+            var others = violations.Where(v => !def.Expect.Any(r => Expected(r, v))).Select(v => v.Kind == "deadlock" ? VariantDef.Deadlock : v.Rule).Distinct().ToList();
+            var truncated = space.Truncated || data?.Truncated == true;
+            allOk &= missing.Count == 0;
+            foreach (var r in def.Expect)
+            {
+                if (missing.Contains(r))
+                {
+                    o.WriteLine($"VARIANT {def.Name}: {r} does not break{(truncated ? " within the state limit" : "")}, and it must");
+                    continue;
+                }
+                var v = violations.First(x => Expected(r, x));
+                o.WriteLine($"variant {def.Name}: breaks {r}, as expected");
+                o.WriteLine($"  shortest path: init{string.Concat(v.Path.Select(s => " → " + s))}");
+            }
+            if (others.Count > 0) o.WriteLine($"  also breaks: {string.Join(", ", others)}");
+            json.Add(new JsonObject
+            {
+                ["name"] = def.Name,
+                ["model"] = variant.Name,
+                ["ok"] = missing.Count == 0,
+                ["expect"] = Strings(def.Expect),
+                ["missing"] = Strings(missing),
+                ["alsoBreaks"] = Strings(others),
+                ["states"] = space.States.Count,
+                ["truncated"] = truncated,
+                ["violations"] = ViolationsJson(violations),
+            });
+        }
+        return (allOk, json);
     }
 
     private static int Check(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out"]);
+        var a = Args.Parse(argv, ["--out", "--variant"], "--variants");
         if (a.Positional.Count != 1) throw new UsageException("check takes one model file");
-        var model = LoadModel(a.Positional[0]);
+        if (a.Has("--variants") && a.Has("--variant")) throw new UsageException("check takes --variant NAME (that one, as a model) or --variants (all, each against its expect), not both");
+        var model = LoadModel(a.Positional[0], a["--variant"]);
         var space = StateSpace.Explore(model);
         var data = model.HasData ? DataSpace.Explore(model) : null;
         var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
@@ -208,11 +292,7 @@ public static class Program
         var (t, p, r) = Coverage.Targets(space);
         var pt = Coverage.ParamTargets(model);
         var warnings = space.UnreachableMoves().Select(u => $"no reachable state enables {u}").ToList();
-        // A rule that reads data is judged by data exploration, not by the control-only space.
-        var violations = space.Violations.Select(v => (v.Kind, v.Rule, Instance: (string?)null, State: v.State.Describe(model), Path: v.Path.Select(s => s.ToString()).ToList())).ToList();
-        if (data != null)
-            violations.AddRange(data.Violations.Where(v => violations.All(x => x.Rule != v.Rule))
-                .Select(v => ("invariant", v.Rule, v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
+        var violations = Violations(model, space, data);
         var truncated = space.Truncated || data?.Truncated == true;
         var o = Out;
         o.WriteLine($"model {model.Name}: {model.Machines.Count} machines, {model.Instances.Count} instances, {model.Actions.Count()} actions, {model.Invariants.Count} invariants, {model.DataSlots.Count} data fields");
@@ -227,7 +307,8 @@ public static class Program
             o.WriteLine($"  shortest path: init{string.Concat(v.Path.Select(s => " → " + s))}");
         }
         o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd");
-        var exit = violations.Count == 0 && !truncated ? ExitPass : ExitFailures;
+        var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, o) : (Ok: true, Json: (JsonArray?)null);
+        var exit = violations.Count == 0 && !truncated && variants.Ok ? ExitPass : ExitFailures;
         if (_json)
             Emit(new JsonObject
             {
@@ -255,14 +336,8 @@ public static class Program
                 },
                 ["targets"] = new JsonObject { ["transitions"] = t.Count, ["pairs"] = p.Count, ["refusals"] = r.Count, ["params"] = pt.Count },
                 ["warnings"] = Strings(warnings),
-                ["violations"] = new JsonArray(violations.Select(v => (JsonNode?)new JsonObject
-                {
-                    ["kind"] = v.Kind,
-                    ["rule"] = v.Rule,
-                    ["instance"] = v.Instance,
-                    ["state"] = v.State,
-                    ["path"] = Strings(v.Path),
-                }).ToArray()),
+                ["violations"] = ViolationsJson(violations),
+                ["variants"] = variants.Json,
                 ["files"] = Strings(files),
             });
         return exit;
@@ -270,9 +345,9 @@ public static class Program
 
     private static async Task<int> TlcAsync(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out", "--image"]);
+        var a = Args.Parse(argv, ["--out", "--image", "--variant"]);
         if (a.Positional.Count != 1) throw new UsageException("tlc takes one model file");
-        var model = LoadModel(a.Positional[0]);
+        var model = LoadModel(a.Positional[0], a["--variant"]);
         var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
         TlcResult result;
         try
@@ -316,9 +391,9 @@ public static class Program
 
     private static int Gen(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out"]);
+        var a = Args.Parse(argv, ["--out", "--variant"]);
         if (a.Positional.Count != 1 || a["--out"] == null) throw new UsageException("gen takes one model file and --out DIR");
-        var model = LoadModel(a.Positional[0]);
+        var model = LoadModel(a.Positional[0], a["--variant"]);
         Directory.CreateDirectory(a["--out"]!);
         var written = new JsonArray();
         foreach (var g in Generator.Generate(model))
@@ -334,9 +409,9 @@ public static class Program
 
     private static int ContractCmd(string[] argv)
     {
-        var a = Args.Parse(argv, []);
+        var a = Args.Parse(argv, ["--variant"]);
         if (a.Positional.Count != 1) throw new UsageException("contract takes one model file");
-        var model = LoadModel(a.Positional[0]);
+        var model = LoadModel(a.Positional[0], a["--variant"]);
         if (_json) Emit(ContractView.Json(model));
         else Console.Write(ContractView.Text(model));
         return ExitPass;
@@ -344,9 +419,9 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] argv)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs"], "--refusals", "--no-confirm");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant"], "--refusals", "--no-confirm");
         if (a.Positional.Count < 2 || a["--driver"] == null) throw new UsageException("run takes a model, one or more scenario files or directories, and --driver \"<command>\"");
-        var model = LoadModel(a.Positional[0]);
+        var model = LoadModel(a.Positional[0], a["--variant"]);
         var files = new List<string>();
         foreach (var p in a.Positional.Skip(1))
         {
