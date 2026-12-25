@@ -62,7 +62,10 @@ Here is what the model language covers:
 
 - **States** can carry these properties:
   - `initial`;
-  - `terminal`;
+  - `terminal`, for a state an instance may end in. A world with no step out is a deadlock unless every instance
+    is in a terminal or unborn state. A machine with no actions of its own (a lock, a file, moved only by other
+    machines' effects) never acts, so it may end in any state; mark some of its states `terminal` when only those
+    are a proper end, and a lock still held once everyone is done is reported;
   - `unborn`, for an instance the product has not created yet;
   - `observe-as`, for two model states the product shows the same way;
   - `observe="..."`, the contract's sentence for how a person or client sees the state;

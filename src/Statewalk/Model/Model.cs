@@ -1,7 +1,7 @@
 namespace Statewalk.Model;
 
 /// <summary>
-/// A state of a machine. Terminal and unborn states may have no step out without being a deadlock.
+/// A state of a machine. Terminal and unborn states may have no step out without being a deadlock (<see cref="MachineDef.Ends"/>).
 /// <paramref name="Observe"/> is the contract's sentence for how a person or a client sees the state
 /// (for example "the row shows the Running badge"); <paramref name="ObserveAs"/> is the name the driver
 /// answers with, shared by states the product shows the same way.
@@ -184,6 +184,14 @@ public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IRe
     public StateDef State(string name) => States.First(s => s.Name == name);
 
     public bool HasState(string name) => States.Any(s => s.Name == name);
+
+    /// <summary>
+    /// Whether an instance in <paramref name="state"/> has nothing left to do. A machine with no actions of its own (a
+    /// lock, a file, moved by the others' effects) never acts, so each of its states is such an end, unless it marks
+    /// some terminal: then those are its ends, and a run that finishes in another (a lock still held) is a deadlock.
+    /// </summary>
+    public bool Ends(StateDef state) =>
+        state.Terminal || state.Unborn || Actions.Count == 0 && !States.Any(s => s.Terminal);
 
     public FieldDef? Field(string name) => Fields.FirstOrDefault(f => f.Name == name);
 }

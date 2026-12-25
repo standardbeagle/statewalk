@@ -183,6 +183,50 @@ public class StateSpaceTests
         Assert.Equal(2, inv.Path.Count);
     }
 
+    /// <summary>A lock that only a run's effects move; <paramref name="free"/> goes on its Free state.</summary>
+    private static Model.Model WithALock(string free, string releases) => Models.Load($$"""
+        model "lock"
+        actor "a" role="r"
+        machine "Lock" {
+            state "Free" initial=#true {{free}}
+            state "Held"
+            instance "l"
+        }
+        machine "Run" {
+            state "Idle" initial=#true
+            state "In"
+            state "Out" terminal=#true
+            instance "r1"
+            action "enter" { move from="Idle" to="In"; requires "l is Free"; effect instance="l" from="Free" to="Held"; }
+            action "leave" { move from="In" to="Out"; {{releases}} }
+        }
+        """);
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("", "effect instance=\"l\" from=\"Held\" to=\"Free\";")]
+    [InlineData("terminal=#true", "effect instance=\"l\" from=\"Held\" to=\"Free\";")]
+    public void A_machine_that_never_acts_does_not_make_a_finished_world_a_deadlock(string free, string releases) =>
+        Assert.Empty(StateSpace.Explore(WithALock(free, releases)).Violations);
+
+    [Fact]
+    public void A_machine_that_never_acts_but_marks_its_ends_is_a_deadlock_in_any_other_state()
+    {
+        var deadlock = Assert.Single(StateSpace.Explore(WithALock("terminal=#true", "")).Violations);
+
+        Assert.Equal("deadlock", deadlock.Kind);
+        Assert.Equal(["Held", "Out"], deadlock.State.States);
+    }
+
+    [Fact]
+    public void Tla_settles_a_machine_that_never_acts_as_exploration_does()
+    {
+        Assert.Contains("/\\ st_l \\in {\"Free\", \"Held\"}\n    /\\ st_r1 \\in {\"Out\"}", Settled(TlaExport.Module(WithALock("", ""))));
+        Assert.Contains("/\\ st_l \\in {\"Free\"}\n    /\\ st_r1 \\in {\"Out\"}", Settled(TlaExport.Module(WithALock("terminal=#true", ""))));
+
+        static string Settled(string tla) => tla.Replace("\r", "").Split("Settled ==\n")[1];
+    }
+
     [Fact]
     public void Every_requires_of_an_action_must_hold_not_only_the_last()
     {

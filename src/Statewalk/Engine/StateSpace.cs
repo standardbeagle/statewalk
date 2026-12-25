@@ -66,13 +66,13 @@ public static class Semantics
                 yield return new Step(a, inst.Name);
     }
 
-    /// <summary>A world where every instance is terminal or still unborn: having no step out of it is the end, not a deadlock.</summary>
+    /// <summary>A world where every instance is at an end (<see cref="MachineDef.Ends"/>): having no step out of it is the end, not a deadlock.</summary>
     public static bool Settled(Model.Model model, World world)
     {
         for (var i = 0; i < world.Count; i++)
         {
-            var st = model.Machine(model.Instances[i].Machine).State(world[i]);
-            if (!st.Terminal && !st.Unborn) return false;
+            var machine = model.Machine(model.Instances[i].Machine);
+            if (!machine.Ends(machine.State(world[i]))) return false;
         }
         return true;
     }
