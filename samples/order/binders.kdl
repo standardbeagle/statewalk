@@ -1,0 +1,11 @@
+// The ways into the sample order store, cheapest first (docs/design/binders.md). The paths are from the repository's root.
+// statewalk place samples/order/order.kdl --binders samples/order/binders.kdl
+binder "domain" driver="dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll domain" {
+    performs "Order.*"
+    observes "Order"
+}
+// Everything the domain can show is placed there; what is left here is the wiring: each route, once allowed and once refused.
+binder "api" driver="dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll api" {
+    performs "Order.*"
+    observes "Order"
+}

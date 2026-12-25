@@ -207,6 +207,20 @@ public sealed record InvariantDef(string Name, string Text, Expr Expr, string? M
 {
     /// <summary>True when the rule reads a field, so only data checks (the runner, data exploration, TLC) can judge it.</summary>
     public bool ReadsData => Expr.Names().Any(n => n.Kind is "field");
+
+    /// <summary>The machines whose states or data the rule reads.</summary>
+    public IReadOnlySet<string> Reads(Model model)
+    {
+        var machines = new HashSet<string>(StringComparer.Ordinal);
+        if (Machine != null) machines.Add(Machine);
+        foreach (var (kind, name, scope) in Expr.Names())
+        {
+            if (kind == "machine") machines.Add(name);
+            var instance = kind == "instance" ? name : kind == "field" ? scope : null;
+            if (instance != null && model.IndexOf(instance) >= 0) machines.Add(model.MachineOf(instance).Name);
+        }
+        return machines;
+    }
 }
 
 /// <summary>A typed model of one or more lifecycles: the single source the checks, exports and runner read.</summary>

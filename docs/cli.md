@@ -29,6 +29,8 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). |
 | `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
+| `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
+| `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
 | `statewalk --version` | Version and driver protocol version. |
@@ -54,6 +56,28 @@ Every command takes `--json`. An unknown option is a usage error.
 `variant "NAME"` node, called `<model>-NAME` (README, "Variants"). `statewalk check <model.kdl> --variants` checks the model
 and then every variant it declares. A variant passes when every rule its `expect` names breaks in it; the exit code is 1 when one does
 not, or when the model itself fails. A variant that no longer fits its model is a model error (exit code 2) in every command.
+
+### Binders
+
+A binder file names the ways into the product, cheapest first ([design](design/binders.md)):
+
+```kdl
+binder "domain" driver="dotnet out/Orders.Domain.dll" { performs "Order.*"; observes "Order"; }
+binder "api" driver="node test/api-driver.mjs" adapter="http" { performs "Order.*" "Claim.*"; observes "Order" "Claim"; }
+place "refusal" reason="role" at="api"
+```
+
+- `performs` takes `Machine.action` or `Machine.*`, `observes` takes machines. A name the model does not have is an input error (exit 2).
+- `place KIND at=BINDER` starts the search for a place at that binder. KIND is `transition`, `refusal`, `param` or `invariant`; a
+  refusal also takes `reason=` (`state`, `guard`, `role`) and `code=`. A rule that decides nothing gets a warning from `place`.
+- `run --binder NAME` starts that binder's `driver` with its `adapter` (so it takes neither option). Without scenario files it runs what is
+  placed there. With files it runs the scenarios whose steps the binder performs and names the others (`leftOut` in `--json`).
+  It observes only the machines the binder observes, and judges only the invariants that read no other. `unsupported` to a step the binder declares is
+  an `error` (exit 3). The JUnit suite is named `<model>@<binder>`.
+- `gen --binders FILE --binder NAME` writes the scenarios of such a run as `binder-NAME.feature`.
+- `place` reads the `--coverage` files of binder runs (or folders of them) and exits 0 whatever is not checked, 1 only when the
+  exploration was truncated. Files of another version of the model, of an unknown binder, or of a binder whose driver, adapter, `performs` or
+  `observes` has changed since are left out with a warning. Where the product disagreed with the model at any binder, the obligation is not checked.
 
 ### `run --jobs N`
 
@@ -252,6 +276,23 @@ on the values used), and it reads `the run took this path`.
 - `unsupportedSteps` lists allowed steps the driver could not perform, as `Machine.action@State`.
 - `params.total` counts each parameter's generation values. `data` counts, per `Machine.field`, the
   observations that compared it and those of an existing instance that left it out.
+
+A binder's run adds `binder`, which `place` reads: `name`, `modelDigest`, `binderDigest`, the obligations `checked` and `failed`, the
+refusals `unsupported`, in `halfSeen` the obligations of which the driver left out a part (a code, a field) and which, and in `judged` the transitions after which each invariant was judged. Its other numbers count
+what that binder can reach, not the whole model.
+
+### `statewalk.place/1`
+
+```json
+{ "schema": "statewalk.place/1", "ok": true, "exitCode": 0, "model": "order", "modelDigest": "…", "binders": ["domain", "api"],
+  "counts": { "obligations": 60, "checked": 58, "notChecked": 1, "notBindable": 1 },
+  "rows": [ { "status": "not_checked", "binder": "api", "kind": "refusal", "obligation": "Order.approve o1@Submitted by customer (role)", "note": "no run" } ],
+  "warnings": [] }
+```
+
+`status` is `checked`, `not_checked` or `not_bindable`; `note` says why. `binder` is null where no binder can reach the obligation.
+`kind` is `transition`, `refusal`, `param`, `invariant` or `wiring` (an action a later binder performs, once allowed and once
+refused); `counts` leaves the wiring out.
 
 ### `statewalk.contract/1`
 

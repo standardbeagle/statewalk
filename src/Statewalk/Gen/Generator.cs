@@ -1,4 +1,5 @@
 using System.Text;
+using Statewalk.Binders;
 using Statewalk.Engine;
 using Statewalk.Model;
 
@@ -24,6 +25,48 @@ public static class Generator
     }
 
     /// <summary>
+    /// What one binder has to show, by paths of the actions it performs: the transitions, refusals and parameter values
+    /// placed there, its wiring, and every transition after which an invariant placed there has to be judged.
+    /// </summary>
+    public static Generated ForBinder(Placement placement, BinderSpace b)
+    {
+        var sb = Header(b.Model, $"binder {b.Binder.Name}", "What is placed at this binder, reached by the actions it performs.");
+        var wanted = placement.For(b).ToList();
+        HashSet<string> Keys(ObligationKind k) => wanted.Where(o => o.Kind == k).Select(o => o.Key).ToHashSet(StringComparer.Ordinal);
+        var steps = new HashSet<Edge>(ReferenceEqualityComparer.Instance);
+        foreach (var t in Keys(ObligationKind.Transition)) steps.Add(b.Transitions[t]);
+        foreach (var rule in Keys(ObligationKind.Invariant)) steps.UnionWith(b.Invariants[rule].Values);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var refusals = Keys(ObligationKind.Refusal);
+        var values = Keys(ObligationKind.Param);
+        var count = 0;
+        foreach (var e in b.Space.Edges.Where(steps.Contains))
+        {
+            var name = LocalTransition.Of(b.Model, e.From, e.Step).ToString();
+            sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b, e.From).Append(WithActor(b.Model, e.Step)));
+            sb.AppendLine();
+            count++;
+        }
+        foreach (var w in b.Space.States)
+        {
+            var probes = Refusals.In(b.Model, w).Where(p => refusals.Remove(p.Key)).ToList();
+            if (probes.Count == 0) continue;
+            sb.AppendLine($"Scenario: refusals when {w.Describe(b.Model)}");
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b, w));
+            WriteProbes(sb, probes);
+            sb.AppendLine();
+            count++;
+        }
+        foreach (var a in b.Model.Actions.Where(a => a.Params.Count > 0))
+            if (b.Transitions.Values.FirstOrDefault(e => e.Step.Action == a) is { } edge)
+                count += WriteParams(sb, b.Model, a, edge, PathTo(b, edge.From), values.Contains);
+        return new Generated($"binder-{b.Binder.Name}.feature", sb.ToString(), count);
+    }
+
+    private static IReadOnlyList<Step> PathTo(BinderSpace b, World to) => [.. b.Space.PathTo(to).Select(s => WithActor(b.Model, s))];
+
+    /// <summary>
     /// For each action with parameters, at the first world the model reaches where it is enabled: one
     /// scenario per value of each parameter (<see cref="Params.Variants"/>), the others at their default.
     /// An in-domain value is performed; an out-of-domain one (only for a parameter that names its refusal)
@@ -37,26 +80,34 @@ public static class Generator
         {
             var edge = space.Edges.FirstOrDefault(e => e.Step.Action == a);
             if (edge == null) continue;
-            var prefix = Planner.ToWorld(model, model.Initial, edge.From)!;
-            var step = WithActor(model, edge.Step);
-            foreach (var p in a.Params)
-            foreach (var (value, cls, inDomain) in Params.Variants(p))
-            {
-                var args = a.Params.Select(x => $"{x.Name}={(x == p ? value : x.Default)}");
-                sb.AppendLine($"Scenario: {a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls})");
-                WritePath(sb, model, model.Initial, prefix);
-                sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", args)}");
-                if (inDomain)
-                {
-                    var after = Semantics.Apply(model, edge.From, a, step.Instance)!;
-                    sb.AppendLine($"  Expect {step.Instance} is {after[model.IndexOf(step.Instance)]}");
-                }
-                else sb.AppendLine($"  Expect refused {p.Refusal}");
-                sb.AppendLine();
-                count++;
-            }
+            count += WriteParams(sb, model, a, edge, Planner.ToWorld(model, model.Initial, edge.From)!, _ => true);
         }
         return new Generated("params.feature", sb.ToString(), count);
+    }
+
+    /// <summary>One scenario per wanted value of each of the action's parameters (<see cref="Coverage.ParamKey"/>), at the step's world.</summary>
+    private static int WriteParams(StringBuilder sb, Model.Model model, ActionDef a, Edge edge, IReadOnlyList<Step> prefix, Func<string, bool> wanted)
+    {
+        var count = 0;
+        var step = WithActor(model, edge.Step);
+        foreach (var p in a.Params)
+        foreach (var (value, cls, inDomain) in Params.Variants(p))
+        {
+            if (!wanted(Runner.Coverage.ParamKey(a, p, value))) continue;
+            var args = a.Params.Select(x => $"{x.Name}={(x == p ? value : x.Default)}");
+            sb.AppendLine($"Scenario: {a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls})");
+            WritePath(sb, model, model.Initial, prefix);
+            sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", args)}");
+            if (inDomain)
+            {
+                var after = Semantics.Apply(model, edge.From, a, step.Instance)!;
+                sb.AppendLine($"  Expect {step.Instance} is {after[model.IndexOf(step.Instance)]}");
+            }
+            else sb.AppendLine($"  Expect refused {p.Refusal}");
+            sb.AppendLine();
+            count++;
+        }
+        return count;
     }
 
     private static string Show(string value) => value.Length == 0 ? "''" : value.Length > 24 ? $"{value[..8]}…({value.Length} chars)" : value;
@@ -114,15 +165,20 @@ public static class Generator
             var prefix = Planner.ToWorld(model, model.Initial, w)!;
             sb.AppendLine($"Scenario: refusals when {w.Describe(model)}");
             WritePath(sb, model, model.Initial, prefix);
-            foreach (var p in probes)
-            {
-                sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}   # forbidden: {p.Reason}");
-                sb.AppendLine("  Expect refused");
-            }
+            WriteProbes(sb, probes);
             sb.AppendLine();
             count++;
         }
         return new Generated("refusals.feature", sb.ToString(), count);
+    }
+
+    private static void WriteProbes(StringBuilder sb, IEnumerable<Probe> probes)
+    {
+        foreach (var p in probes)
+        {
+            sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}   # forbidden: {p.Reason}");
+            sb.AppendLine("  Expect refused");
+        }
     }
 
     private static Step WithActor(Model.Model model, Step s) => s.Actor != null ? s : s with { Actor = Semantics.ActorsFor(model, s.Action).First().Name };

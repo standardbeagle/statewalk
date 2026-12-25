@@ -1,0 +1,193 @@
+using Statewalk.Engine;
+using Statewalk.Model;
+using Statewalk.Runner;
+
+namespace Statewalk.Binders;
+
+public enum ObligationKind { Transition, Refusal, Param, Invariant }
+
+/// <summary>
+/// Something the model says that a run has to show: a transition, a refusal, a parameter's value or an invariant.
+/// <see cref="Key"/> is the name coverage gives it; <see cref="Reason"/> and
+/// <see cref="Code"/> (null when the model names none) are a refusal's.
+/// </summary>
+public sealed record Obligation(ObligationKind Kind, string Key, string? Reason = null, string? Code = null)
+{
+    public static readonly string[] KindNames = ["transition", "refusal", "param", "invariant"];
+
+    public static ObligationKind? KindNamed(string name) => Array.IndexOf(KindNames, name) is >= 0 and var i ? (ObligationKind)i : null;
+
+    public string KindName => KindNames[(int)Kind];
+
+    /// <summary>Kind and key: unique over a model.</summary>
+    public string Id => IdOf(Kind, Key);
+
+    public static string IdOf(ObligationKind kind, string key) => $"{KindNames[(int)kind]} {key}";
+}
+
+/// <summary>What one binder can check: the model explored with only the actions it performs, on the machines it observes.</summary>
+public sealed class BinderSpace
+{
+    public BinderDef Binder { get; }
+    public Model.Model Model { get; }
+    public StateSpace Space { get; }
+
+    /// <summary>The transitions it can take and see the whole result of, by key, each with the first step that takes it.</summary>
+    public IReadOnlyDictionary<string, Edge> Transitions { get; }
+
+    public IReadOnlyDictionary<string, Probe> Refusals { get; }
+    public IReadOnlySet<string> Params { get; }
+
+    /// <summary>
+    /// Per invariant it can judge: the transitions here that touch a machine the rule reads, each with the first step that
+    /// takes it and leaves the rule something to hold for. The rule is checked once it was judged after every one of them; a rule
+    /// nothing here can disturb is not checked here at all.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, Edge>> Invariants { get; }
+
+    public BinderSpace(BinderDef binder, Model.Model model)
+    {
+        Binder = binder;
+        Model = binder.Narrow(model);
+        // A move its adapter has no surface for stays in the model (it is allowed, so no refusal is asked), and leads nowhere here.
+        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.MoveFor(s.Action, w[Model.IndexOf(s.Instance)])!.HasSurface(binder.Adapter));
+        var taken = new Dictionary<string, Edge>(StringComparer.Ordinal);
+        var touches = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var edges = Space.Edges.Select(e => (Edge: e, Transition: LocalTransition.Of(Model, e.From, e.Step))).Select(x => (x.Edge, x.Transition.From, Key: x.Transition.ToString())).ToList();
+        foreach (var (e, from, key) in edges)
+            if (taken.TryAdd(key, e)) touches[key] = Semantics.Touches(Model, e.Step.Action, from);
+        Transitions = taken.Where(t => touches[t.Key].All(binder.CanObserve)).ToDictionary(StringComparer.Ordinal);
+        Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
+        var able = Transitions.Values.Select(e => e.Step.Action).ToHashSet();
+        Params = able.Where(a => Semantics.Touches(Model, a).All(binder.CanObserve)).SelectMany(a => a.Params.SelectMany(p => Statewalk.Model.Params.Variants(p).Select(v => Coverage.ParamKey(a, p, v.Value)))).ToHashSet(StringComparer.Ordinal);
+        var invariants = new Dictionary<string, IReadOnlyDictionary<string, Edge>>(StringComparer.Ordinal);
+        foreach (var inv in Model.Invariants)
+        {
+            var reads = inv.Reads(Model);
+            if (!reads.All(binder.CanObserve)) continue;
+            var disturb = taken.Keys.Where(t => touches[t].Overlaps(reads)).ToHashSet(StringComparer.Ordinal);
+            var after = new Dictionary<string, Edge>(StringComparer.Ordinal);
+            foreach (var (e, _, key) in edges)
+                if (disturb.Contains(key) && !after.ContainsKey(key) && Semantics.HasSubject(Model, inv, e.To)) after[key] = e;
+            if (after.Count > 0) invariants[inv.Name] = after;
+        }
+        Invariants = invariants;
+    }
+
+    public bool CanCheck(Obligation o) => o.Kind switch
+    {
+        ObligationKind.Transition => Transitions.ContainsKey(o.Key),
+        ObligationKind.Refusal => Refusals.ContainsKey(o.Key),
+        ObligationKind.Param => Params.Contains(o.Key),
+        _ => Invariants.ContainsKey(o.Key),
+    };
+}
+
+/// <summary>An obligation and the binder it goes to; null when no binder can reach it, and then <see cref="Why"/>.</summary>
+public sealed record Placed(Obligation Obligation, BinderSpace? At, string? Why = null);
+
+/// <summary>
+/// A later binder's own wiring: an action it performs, once allowed and once refused, where no obligation placed there
+/// shows it already. <see cref="Obligation"/> is null when the binder never gets to a state that allows the action.
+/// </summary>
+public sealed record Wiring(BinderSpace At, string Action, bool Refused, Obligation? Obligation);
+
+/// <summary>
+/// Which binder checks what. Each obligation goes to the first binder of the file that can check it, so a fault that
+/// does not exist in domain code moves to the next binder by itself: the domain's binder does not list the action.
+/// </summary>
+public sealed class Placement
+{
+    public Model.Model Model { get; }
+    public IReadOnlyList<BinderSpace> Binders { get; }
+    public IReadOnlyList<Placed> Obligations { get; }
+    public IReadOnlyList<Wiring> Wirings { get; }
+
+    /// <summary>Some exploration stopped at the state limit: what lies past it is not in the report.</summary>
+    public bool Truncated { get; }
+
+    /// <summary>The place rules that decide nothing: no obligation is like that, or an earlier rule takes them all.</summary>
+    public IReadOnlyList<PlaceRule> IdleRules { get; }
+
+    public Placement(Model.Model model, BinderFile file)
+    {
+        Model = model;
+        Binders = [.. file.Binders.Select(b => new BinderSpace(b, model))];
+        var space = StateSpace.Explore(model);
+        Truncated = space.Truncated || Binders.Any(b => b.Space.Truncated);
+        var transitions = space.LocalTransitions().ToDictionary(t => t.ToString(), StringComparer.Ordinal);
+        var refusals = Coverage.RefusalProbes(space).ToDictionary(p => p.Key, StringComparer.Ordinal);
+
+        string WhyNot(Obligation o)
+        {
+            string Action(ActionDef a, IReadOnlySet<string> machines)
+            {
+                var performing = file.Binders.Where(b => b.CanPerform(a)).ToList();
+                if (performing.Count == 0) return $"no binder performs {a.Machine}.{a.Name}";
+                return performing.Any(b => machines.All(b.CanObserve))
+                    ? $"no binder that performs {a.Machine}.{a.Name} gets there"
+                    : $"no binder performs {a.Machine}.{a.Name} and observes {string.Join(", ", machines.Order(StringComparer.Ordinal))}";
+            }
+            ActionDef Def(string machine, string action) => model.Machine(machine).Actions.First(a => a.Name == action);
+            switch (o.Kind)
+            {
+                case ObligationKind.Transition:
+                    var t = transitions[o.Key];
+                    var a = Def(t.Machine, t.Action);
+                    return Action(a, Semantics.Touches(model, a, t.From));
+                case ObligationKind.Refusal:
+                    var p = refusals[o.Key];
+                    return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(model, p.Step.Action));
+                case ObligationKind.Param:
+                    var of = model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
+                    return Action(of, Semantics.Touches(model, of));
+                default:
+                    var reads = model.Invariants.First(i => i.Name == o.Key).Reads(model);
+                    return file.Binders.Any(b => reads.All(b.CanObserve))
+                        ? "no binder that observes what it reads does anything to it"
+                        : $"no binder observes {string.Join(", ", reads.Order(StringComparer.Ordinal))}";
+            }
+        }
+
+        var used = new HashSet<PlaceRule>();
+        Placed Place(Obligation o)
+        {
+            var start = 0;
+            if (file.Rules.FirstOrDefault(r => r.Matches(o)) is { } rule)
+            {
+                used.Add(rule);
+                start = Binders.ToList().FindIndex(b => b.Binder.Name == rule.At);
+            }
+            if (Binders.Skip(start).FirstOrDefault(b => b.CanCheck(o)) is { } at) return new Placed(o, at);
+            return new Placed(o, null, start > 0 && Binders.Any(b => b.CanCheck(o)) ? $"a place rule puts it at '{Binders[start].Binder.Name}', and no binder from there on gets to it" : WhyNot(o));
+        }
+
+        var all = transitions.Keys.Select(k => new Obligation(ObligationKind.Transition, k))
+            .Concat(refusals.Values.Select(p => new Obligation(ObligationKind.Refusal, p.Key, p.Reason, p.ExpectedCode())))
+            .Concat(Coverage.ParamTargets(model).Select(k => new Obligation(ObligationKind.Param, k)))
+            .Concat(model.Invariants.Select(i => new Obligation(ObligationKind.Invariant, i.Name)));
+        Obligations = [.. all.Select(Place)];
+        IdleRules = [.. file.Rules.Where(r => !used.Contains(r))];
+        Wirings = [.. Binders.Skip(1).SelectMany(Wire)];
+    }
+
+    private IEnumerable<Wiring> Wire(BinderSpace b)
+    {
+        var here = Obligations.Where(p => p.At == b).Select(p => p.Obligation.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var a in b.Model.Actions)
+        {
+            var name = $"{a.Machine}.{a.Name}";
+            var allowed = b.Transitions.Where(t => t.Value.Step.Action == a).Select(t => new Obligation(ObligationKind.Transition, t.Key)).ToList();
+            if (!allowed.Any(o => here.Contains(o.Id))) yield return new Wiring(b, name, false, allowed.FirstOrDefault());
+            // Nothing to refuse (time passing, or an action the model always allows) is no gap in the wiring.
+            var refused = b.Refusals.Values.Where(p => p.Step.Action == a).Select(p => new Obligation(ObligationKind.Refusal, p.Key, p.Reason, p.ExpectedCode())).ToList();
+            if (refused.Count > 0 && !refused.Any(o => here.Contains(o.Id))) yield return new Wiring(b, name, true, refused[0]);
+        }
+    }
+
+    public BinderSpace Binder(string name) => Binders.First(b => b.Binder.Name == name);
+
+    /// <summary>What a run of this binder has to do: the obligations placed there and its wiring.</summary>
+    public IEnumerable<Obligation> For(BinderSpace b) =>
+        Obligations.Where(p => p.At == b).Select(p => p.Obligation).Concat(Wirings.Where(w => w.At == b && w.Obligation != null).Select(w => w.Obligation!));
+}

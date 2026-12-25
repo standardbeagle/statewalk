@@ -13,5 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Statewalk/Statewalk.csproj" />
+    <!-- Started as a process by the binder tests, never loaded. -->
+    <ProjectReference Include="../../samples/order/Order.Driver/Order.Driver.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

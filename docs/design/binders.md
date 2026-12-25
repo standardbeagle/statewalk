@@ -1,0 +1,156 @@
+# One model, several binders
+
+Status: accepted. Step 1 (`binders.kdl`, `place`, `run --binder`) is built; what follows it in "Steps" is not. It builds on
+[variants](variants.md).
+
+## The rule
+
+**A model never names an implementation, and a binder never asserts.** The model says what must hold. A binder says how to do a
+step and how to look, for one way into the product: its domain code, its API, its page. What nobody binds is reported as
+NOT CHECKED, never left out.
+
+A binder is what is called a driver today: any program that speaks the JSON-lines protocol. That protocol stays the base,
+and a run with `--driver` works as before.
+
+## Binders and obligations
+
+Binders stand in a file of their own, `binders.kdl`, cheapest first:
+
+```kdl
+binder "domain" driver="dotnet out/Orders.Domain.dll" { performs "Order.*"; observes "Order"; }
+binder "api"    driver="node test/api-driver.mjs"     { performs "Order.*" "Claim.*"; observes "Order" "Claim"; }
+binder "ui"     driver="node test/ui-driver.mjs"      { performs "Order.submit"; observes "Order"; }
+```
+
+An **obligation** is what `gen` already counts as a coverage target (each transition, refusal and parameter class), and each
+invariant. Pairs of transitions are a way to search, not an obligation.
+
+**Where an obligation goes.** For each binder, statewalk explores the model with only the actions that binder performs. An
+obligation it can reach there, on machines it observes, can be checked there. It goes to the first binder in the file that can.
+
+That one rule also places faults. A lost reply or a restart does not exist in domain code, so that binder does not list the
+action, and everything that only follows from it moves to the next binder. No tag in the model is needed.
+
+- `place "refusal" reason="role" at="api"` overrides it, where a rule lives higher up (roles checked in middleware). `code="..."`
+  does the same for one refusal code (one that only the layer proving the caller gives). What the named binder cannot reach goes to
+  the next one that can.
+- Each later binder also gets its wiring: every action it performs, once allowed and once refused.
+
+**What counts as checked.** A transition: taken, with every machine and field it changes observed, so a binder that sees half of its
+result does not get it. A refusal: refused, with every machine the action could have changed observed and unchanged, and with the code the
+model names, whatever code a scenario expects. A parameter's value: taken by a step, or refused for being that value. An invariant: judged
+after every transition that binder can take that touches what the rule reads, with something there for it to hold for; one that nothing there
+can disturb is not placed there. A failure outweighs any pass, at whichever binder it came.
+
+**The report**, `statewalk place <model> [coverage files] --binders FILE`, is a table of obligation by binder:
+
+| | means |
+|---|---|
+| checked | a run did it and observed the result |
+| not checked | placed, and no run has done it, or the binder answered `unsupported` |
+| not bindable | no binder can reach it |
+
+It reads the `--coverage` files of the binders' runs. One made from another version of the model, or by a binder declared differently, counts
+for nothing, and is named.
+
+**A declaration is checked.** A run fails as a driver fault when a binder answers `unsupported` to a step it says it performs. To an
+attempt the model forbids it may (a page has no button to press): that refusal is not checked.
+
+**A binder is tested with variants.** The product is right and the model is wrong on purpose: run the shortest path of a variant
+against the real product, and the binder must report a mismatch. One that sees none is blind to that rule. This needs no
+change to the product. It cannot test a guard marked `bound`, which is the model's own limit.
+
+## Traces
+
+`statewalk explain <model> <trace.jsonl>` asks whether an execution somebody else drove is one the model allows. The product, or
+its test harness, writes events:
+
+```json
+{"sees": ["Order.*", "Order"]}
+{"action": "approve", "id": "o-17", "actor": "max", "begin": 12, "end": 15, "outcome": "done"}
+{"state": "Approved", "machine": "Order", "id": "o-17", "at": 16}
+```
+
+- **Overlap.** One event is before another only when it ended before the other began. Otherwise every order is tried.
+- **Unseen steps.** What `sees` leaves out may happen in between, up to a limit that is printed.
+- **Identity.** An id takes a free instance of its machine. With more ids than instances, each group is judged alone, and rules
+  that count over a machine are listed as not judged.
+
+| outcome | means |
+|---|---|
+| explained | at least one order of the events, with unseen steps, is a path of the model |
+| broken | an observed state breaks an invariant by itself, in whatever order |
+| not explained | no such path was found: the longest explained part and the next event are shown |
+
+*Not explained* is neither pass nor fail. The model may be too narrow, an event may be missing, or the product may be wrong; a
+person decides. It has its own count and does not change the exit code.
+
+## Probes
+
+An `observe` reply may carry a second reading, `probe`, taken inside the product. The public reading alone gives the verdict. Where the two
+differ, that is a finding of its own, `probe-disagrees`, and the scenario's verdict stays. `Statewalk.Seams` gets
+`Seams.Probe(name, value)`, compiled out of normal builds like its pause points, and `SeamsAbsence` proves that too.
+
+## Templates
+
+As designed in [variants](variants.md): `use "lease" as="Claim" { ... }` expands to plain KDL. The first is a lease: claim, renew,
+expire, reply lost, holder restarts, given back. It comes with a domain and an API binder.
+
+**It has to earn its place.** Take one real module with a lease and its existing tests. Compare the faults found, the run time, and
+the test lines touched when the module's last 20 changes are replayed. Fixed before measuring: templates go on only if
+the model version touches at least a third fewer lines in total and finds every fault the tests find. If not, the result is
+published here and the work on templates stops.
+
+## Eventually, within a bound
+
+`eventually "is-released" "l1 is Free" within=6`, with the actions that are faults marked `fault=#true`: from every reachable world, once no fault
+happens any more, every way on reaches it in at most 6 steps. No fairness is assumed, so a loop that avoids it is reported
+with its path.
+
+## Waiting is not refusing
+
+Two gaps in the language that race models work around today:
+
+- A step blocked on a lock is not refused. `requires "lock is Free" waits=#true` generates no refusal probe; a driver answers
+  `waiting`.
+- A commit that ends another's wait is one step. An action marked `follows=#true` is taken in the same step as whatever makes its
+  guard true.
+
+## Ranking tests that exist
+
+A test's trace that the model explains and a variant does not is a test that tells the two apart: it *kills* that variant.
+So the variants give a first kill matrix without changing the product. It speaks only about what is modelled; faults put into the code
+come beside it. testwalk owns the matrix, the ranking and the quarantine before any deletion.
+
+## Who does what
+
+| | |
+|---|---|
+| statewalk | the language, expansion, exploring, placement, traces, probes |
+| testwalk | which binder runs in which tier, the report over a project, the ranking |
+| the runner of the machine | when and where it runs |
+
+statewalk also speaks testwalk's driver protocol, so a scenario is a unit testwalk can list, split, stop and resume. Its id is
+`<model>/<feature>/<scenario>`, and `inputs` is a digest of everything its result depends on.
+
+## Decided
+
+| question | answer |
+|---|---|
+| a new layer above both tools? | no |
+| template language | KDL expansion, parameters only |
+| obligations to binders: declared or inferred? | what a binder can do is declared; the place follows from exploring; runs check both |
+| languages for the helper kits | .NET first, then TypeScript; others use the protocol |
+
+## Steps, each useful alone
+
+1. `binders.kdl`, `place`, and `run --binder NAME` with only that binder's scenarios.
+2. Binder tests by variant.
+3. The driver protocol towards testwalk.
+4. `explain`, first on one product area whose tests exist: how many of their assertions does the model already make?
+5. Probes.
+6. The lease template and its measurement: go on, or stop.
+7. The kill matrix in testwalk.
+8. `eventually`, `waits` and `follows`.
+
+Mining rules from recorded states comes last, as proposals a person accepts or drops.
