@@ -1,10 +1,37 @@
 # statewalk
 
-Deterministic, model-based state navigation tests. You write a small model of a product's lifecycles in
-KDL. statewalk checks the model, exports it to TLA+ and Mermaid, and model-checks it with TLC. It also
-generates scenarios that cover every transition, every pair of transitions and every forbidden attempt,
-and runs them against the real product through a driver. After every step it compares what the product
-shows with what the model says, and on a mismatch it reports the shortest path that reproduces it.
+Programs with state fail on an action at the wrong moment or two actions in an order nobody tried. statewalk tries those orders against the real program. You get more checking per line, not fewer lines.
+
+You list a feature's states, actions, and rules in a text format (KDL). That is the model. Code connecting it to the real program runs actions and reports state. That is the driver. statewalk runs generated sequences through the driver and checks each step against the model. It exports the model as a formal specification (TLA+) and a Mermaid diagram, checks the specification with TLC, and can replay the model’s shortest path to see whether a mismatch recurs.
+
+In the terminal program BeagleTerm, a desktop is a tab. Closing it puts it away; shutting it down removes it for good.
+
+In `models/desktops.kdl` ([commit a335bf7e8](https://github.com/standardbeagle/beagle-term/tree/a335bf7e80f44162e30bd034fb4d348afee270a3/tests/Statewalk)), this action states that a desktop that was put away can be brought back; one that is already open or was shut down cannot:
+
+```kdl
+action "reattach" description="desktop.reattach {id}: back as a tab, with everything it had" {
+    move from="Detached" to="Attached"
+    roles "user"
+    refusal "already-attached" from="Attached" reason="state" text="desktop.reattach: reattached false, known true"
+    refusal "unknown" from="Gone" reason="state" text="desktop.reattach: known false"
+}
+```
+
+The test has two desktops:
+
+| Item | Count |
+| --- | --- |
+| Each state change once | 20 scenarios |
+| Every pair of changes, one after the other | 234 scenarios |
+| Everything forbidden in a situation | 12 scenarios, one per situation, 16 attempts in all |
+| Total | 266 scenarios, all passed |
+| Different expected refusals checked | 4 of 4 |
+| Lines written for this feature | 79 model + 112 driver |
+| Driver lines shared by all BeagleTerm models | 621 |
+
+The scenarios ran against BeagleTerm's real request code with a temporary database, not the window on the screen.
+
+statewalk does not promise less code. An estimated 10 or 20 conventional tests would usually be shorter. It is not for calculations, layout, or simple cases. It only knows what the model holds. A state or rule missing from it is not tested.
 
 ```
 statewalk check    <model.kdl> [--out DIR]        validate, explore states and data, write .tla .cfg .mmd

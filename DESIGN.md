@@ -10,7 +10,8 @@ and the rules that must always hold. From it, statewalk can:
   gets stuck;
 - generate a covering set of scenarios;
 - drive the real product through them, comparing after every step;
-- report a disagreement as the shortest sequence of actions that reproduces it, replayed once to confirm.
+- report a disagreement with the model's shortest path to it, and replay that path once to see whether the
+  mismatch recurs.
 
 Nothing about it is probabilistic. Exploration is breadth-first in declaration order, so the same model
 always generates the same scenarios and the same shortest paths.
