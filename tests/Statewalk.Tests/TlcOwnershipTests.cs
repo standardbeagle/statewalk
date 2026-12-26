@@ -47,6 +47,7 @@ public class TlcOwnershipTests
     [Theory]
     [InlineData("TLC2 Version 2.19\nError: Java ran out of memory.  Running Java with a larger memory allocation pool\n", 1)]
     [InlineData("TLC2 Version 2.19\nProgress(9): 1,000 states generated\n", 137)]
+    [InlineData("TLC2 Version 2.19\nException in thread \"main\" java.lang.OutOfMemoryError: Java heap space\n", 1)]
     public void A_run_that_was_short_of_memory_says_how_to_give_it_more(string output, int exit)
     {
         var result = TlcRunner.Parse(output, exit);
