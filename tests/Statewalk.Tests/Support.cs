@@ -108,6 +108,12 @@ public sealed class ModelFake(Model.Model model) : IDriver
     /// <summary>Refuses these allowed actions.</summary>
     public HashSet<string> RefuseAllowed { get; } = [];
 
+    /// <summary>Refuses these actions where the model has them wait.</summary>
+    public HashSet<string> RefuseInsteadOfWaiting { get; } = [];
+
+    /// <summary>Holds these actions wherever they are tried.</summary>
+    public HashSet<string> AlwaysWaits { get; } = [];
+
     /// <summary>Applies these actions' moves but not their effects.</summary>
     public HashSet<string> DropEffects { get; } = [];
 
@@ -173,6 +179,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
         var step = new Step(action, r.Instance!, r.Actor);
         var reason = Refusals.ReasonFor(model, _world, step, r.Args);
         var allowed = reason == null;
+        if (AlwaysWaits.Contains(action.Name)) return new Reply { Result = "waiting" };
         if (!allowed)
         {
             if (AcceptForbidden.Contains(action.Name))
@@ -189,6 +196,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
                     var other = model.MachineOf(inst).States.First(s => s.Name != _world[j] && !s.Unborn);
                     _world = _world.With(j, other.Name);
                 }
+            if (reason == Probe.Wait && !RefuseInsteadOfWaiting.Contains(action.Name)) return new Reply { Result = "waiting" };
             var role = model.Actor(r.Actor!)!.Role;
             return Refuse(new Probe(step, reason!, _world[model.IndexOf(r.Instance!)], role).ExpectedCode(r.Args), "the fake refuses");
         }

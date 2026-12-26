@@ -26,7 +26,7 @@ public sealed class Evidence
     /// <summary>Obligations a run did and saw come out differently. One failure outweighs any number of passes.</summary>
     public HashSet<string> Failed { get; init; } = new(StringComparer.Ordinal);
 
-    /// <summary>Refusals the driver had no way to attempt.</summary>
+    /// <summary>Refusals and waits the driver had no way to attempt.</summary>
     public HashSet<string> Unsupported { get; init; } = new(StringComparer.Ordinal);
 
     /// <summary>Obligations of which a run saw only a part (a code or a field the driver left out), and which part it missed.</summary>
@@ -47,7 +47,7 @@ public sealed class Evidence
         BinderDigest = binder.Digest,
         Checked = [.. c.Held],
         Failed = [.. c.Disagreed],
-        Unsupported = [.. c.Unsupported.Select(k => Obligation.IdOf(ObligationKind.Refusal, k))],
+        Unsupported = [.. c.Unsupported.Select(k => Obligation.IdOf(ObligationKind.Refusal, k)), .. c.WaitsUnsupported.Select(k => Obligation.IdOf(ObligationKind.Wait, k))],
         HalfSeen = new(c.HalfSeen, StringComparer.Ordinal),
         Judged = c.Judged.ToDictionary(kv => kv.Key, kv => kv.Value.ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal),
     };

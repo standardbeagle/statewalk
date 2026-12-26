@@ -8,7 +8,8 @@ namespace Statewalk.Gen;
 /// <summary>
 /// Writes coverage scenarios from the model: every local transition, every pair of consecutive local
 /// transitions, every refusal in every reachable world and, for an action with parameters, each
-/// parameter's boundary and class values (params.feature, only when the model declares a parameter).
+/// parameter's boundary and class values (params.feature, only when the model declares a parameter); and every
+/// attempt that waits (waits.feature, only when a guard is marked <c>waits=#true</c>).
 /// Each scenario spells out the model's
 /// shortest path as Do lines, so what runs is reviewable text, not a search at run time.
 /// </summary>
@@ -20,6 +21,7 @@ public static class Generator
     {
         var space = StateSpace.Explore(model);
         var files = new List<Generated> { Transitions(model, space), Pairs(model, space), RefusalsPerState(model, space) };
+        if (model.Actions.Any(a => a.RequiresWaits)) files.Add(Waits(model, space));
         if (model.Actions.Any(a => a.Params.Count > 0)) files.Add(ParamValues(model, space));
         return files;
     }
@@ -58,6 +60,7 @@ public static class Generator
             sb.AppendLine();
             count++;
         }
+        count += WriteWaits(sb, b.Model, b.Space, Keys(ObligationKind.Wait).Contains);
         foreach (var a in b.Model.Actions.Where(a => a.Params.Count > 0))
             if (b.Transitions.Values.FirstOrDefault(e => e.Step.Action == a) is { } edge)
                 count += WriteParams(sb, b.Model, a, edge, PathTo(b.Space, edge.From), values.Contains);
@@ -178,6 +181,29 @@ public static class Generator
             count++;
         }
         return new Generated("refusals.feature", sb.ToString(), count);
+    }
+
+    private static Generated Waits(Model.Model model, StateSpace space)
+    {
+        var sb = Header(model, "every wait", "One scenario per attempt that has to wait, at the first world where it does: it is neither performed nor refused, and changes nothing.");
+        var count = WriteWaits(sb, model, space, _ => true);
+        return new Generated("waits.feature", sb.ToString(), count);
+    }
+
+    /// <summary>One scenario per wanted wait, since each leaves a call open and nothing can follow it.</summary>
+    private static int WriteWaits(StringBuilder sb, Model.Model model, StateSpace space, Func<string, bool> wanted)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var w in space.States)
+        foreach (var p in Refusals.WaitsIn(model, w).Where(p => wanted(p.Key) && seen.Add(p.Key)))
+        {
+            sb.AppendLine($"Scenario: {p.Step.Action.Machine}.{p.Step.Action.Name} {p.Step.Instance} waits when {w.Describe(model)}");
+            WritePath(sb, model, model.Initial, PathTo(space, w));
+            sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}");
+            sb.AppendLine("  Expect waiting");
+            sb.AppendLine();
+        }
+        return seen.Count;
     }
 
     private static void WriteProbes(StringBuilder sb, IEnumerable<Probe> probes)

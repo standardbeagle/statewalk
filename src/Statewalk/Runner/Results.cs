@@ -77,6 +77,10 @@ public sealed class Coverage
     public HashSet<string> Refusals { get; } = [];
     /// <summary>Refusal probes the driver answered <c>unsupported</c>.</summary>
     public HashSet<string> Unsupported { get; } = [];
+    /// <summary>Attempts the product left waiting, as the model says, and that changed nothing.</summary>
+    public HashSet<string> Waits { get; } = [];
+    /// <summary>The same the driver answered <c>unsupported</c>.</summary>
+    public HashSet<string> WaitsUnsupported { get; } = [];
     /// <summary>Allowed steps (machine.action@state) the driver answered <c>unsupported</c>: their scenarios are not checked.</summary>
     public HashSet<string> UnsupportedSteps { get; } = [];
     /// <summary>Refusal probes for roles the model declares have no route (<c>no-route</c>): never sent.</summary>
@@ -148,13 +152,16 @@ public sealed class Coverage
     {
         var (t, p, r) = Targets(space);
         var pt = ParamTargets(space.Model);
+        var waits = WaitProbes(space).Select(x => x.Key).ToList();
         var sb = new StringBuilder();
         var model = space.Model;
         var noSurface = t.Count(x => !Transitions.Contains(x) && NoSurface(model, x));
         sb.AppendLine($"coverage: transitions {t.Count(x => Satisfied(model, x))}/{t.Count}{(noSurface > 0 ? $" ({noSurface} with no surface on adapter {Adapter})" : "")}, transition pairs {p.Count(x => Satisfied(model, x))}/{p.Count}, refusals {Refusals.Count(r.Contains)}/{r.Count}" +
-                      (pt.Count > 0 ? $", parameter values {Params.Count(pt.Contains)}/{pt.Count}" : ""));
+                      (pt.Count > 0 ? $", parameter values {Params.Count(pt.Contains)}/{pt.Count}" : "") +
+                      (waits.Count > 0 ? $", waits {waits.Count(Waits.Contains)}/{waits.Count}" : ""));
         var notChecked = new List<string>();
         if (Unsupported.Count > 0) notChecked.Add($"{Unsupported.Count} refusal probes the driver cannot attempt");
+        if (WaitsUnsupported.Count > 0) notChecked.Add($"{WaitsUnsupported.Count} waits the driver cannot attempt");
         if (NoRoute.Count > 0) notChecked.Add($"{NoRoute.Count} refusal probes with no route (no-route)");
         if (UnsupportedSteps.Count > 0) notChecked.Add($"{UnsupportedSteps.Count} allowed steps the driver cannot perform ({string.Join(", ", UnsupportedSteps.Order(StringComparer.Ordinal))})");
         if (notChecked.Count > 0) sb.AppendLine("  not checked: " + string.Join("; ", notChecked));
@@ -178,6 +185,7 @@ public sealed class Coverage
     {
         var (t, p, r) = Targets(space);
         var pt = ParamTargets(space.Model);
+        var waits = WaitProbes(space).OrderBy(x => x.Key, StringComparer.Ordinal).ToList();
         var model = space.Model;
         static System.Text.Json.Nodes.JsonArray Arr(IEnumerable<string> xs) =>
             new(xs.Order(StringComparer.Ordinal).Select(x => (System.Text.Json.Nodes.JsonNode?)x).ToArray());
@@ -201,6 +209,7 @@ public sealed class Coverage
                 ["codesChecked"] = CodesChecked.Count, ["codesUnchecked"] = CodesUnchecked.Count,
             },
             ["params"] = new System.Text.Json.Nodes.JsonObject { ["covered"] = Params.Count(pt.Contains), ["total"] = pt.Count },
+            ["waits"] = new System.Text.Json.Nodes.JsonObject { ["covered"] = waits.Count(x => Waits.Contains(x.Key)), ["total"] = waits.Count, ["unsupported"] = WaitsUnsupported.Count },
             ["data"] = data,
             ["probes"] = new System.Text.Json.Nodes.JsonObject(InsideRead.Select(k => KeyValuePair.Create(k, (System.Text.Json.Nodes.JsonNode?)new System.Text.Json.Nodes.JsonObject
             {
@@ -230,6 +239,16 @@ public sealed class Coverage
                         ["status"] = Refusals.Contains(x.Key) ? "covered" : Unsupported.Contains(x.Key) ? "unsupported" : NoRoute.Contains(x.Key) ? "no_route" : "missing",
                         ["codeChecked"] = CodesChecked.Contains(x.Key) ? true : CodesUnchecked.Contains(x.Key) ? false : null,
                     }).ToArray()),
+                ["waits"] = new System.Text.Json.Nodes.JsonArray(waits
+                    .Select(x => (System.Text.Json.Nodes.JsonNode?)new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["machine"] = x.Step.Action.Machine,
+                        ["action"] = x.Step.Action.Name,
+                        ["instance"] = x.Step.Instance,
+                        ["state"] = x.InstanceState,
+                        ["role"] = x.Role,
+                        ["status"] = Waits.Contains(x.Key) ? "covered" : WaitsUnsupported.Contains(x.Key) ? "unsupported" : "missing",
+                    }).ToArray()),
             },
             ["unsupportedSteps"] = Arr(UnsupportedSteps),
             ["missingTransitions"] = Arr(t.Where(x => !Satisfied(model, x)).Select(x => x.ToString())),
@@ -247,6 +266,11 @@ public sealed class Coverage
     public static IEnumerable<Probe> RefusalProbes(StateSpace space) =>
         space.States.SelectMany(w => Engine.Refusals.In(space.Model, w)).GroupBy(p => p.Key).Select(g => g.First());
 
+    /// <summary>Every attempt that has to wait somewhere, one per key, as the model defines it.</summary>
+    public static IEnumerable<Probe> WaitProbes(StateSpace space) => space.Model.Actions.Any(a => a.RequiresWaits)
+        ? space.States.SelectMany(w => Engine.Refusals.WaitsIn(space.Model, w)).GroupBy(p => p.Key).Select(g => g.First())
+        : [];
+
     public string Json(StateSpace space) => ToJson(space).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
 
     /// <summary>Adds what another run part covered (a <c>--jobs</c> worker's): sets are unioned, counts summed.</summary>
@@ -257,6 +281,8 @@ public sealed class Coverage
         Refusals.UnionWith(other.Refusals);
         Unsupported.UnionWith(other.Unsupported);
         UnsupportedSteps.UnionWith(other.UnsupportedSteps);
+        Waits.UnionWith(other.Waits);
+        WaitsUnsupported.UnionWith(other.WaitsUnsupported);
         NoRoute.UnionWith(other.NoRoute);
         CodesChecked.UnionWith(other.CodesChecked);
         CodesUnchecked.UnionWith(other.CodesUnchecked);

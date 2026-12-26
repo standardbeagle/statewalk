@@ -335,6 +335,7 @@ public static class ModelLoader
         string? requiresText = null;
         var requiresParts = new List<string>();
         var requiresIsBound = false;
+        var requiresWaits = false;
         ClockDef? clock = null;
         foreach (var c in n.Children)
         {
@@ -388,7 +389,15 @@ public static class ModelLoader
                         problem(c, $"action '{name}': its requires are all bound=#true or none is; join them in one requires");
                         break;
                     }
+                    var waits = c.Flag("waits");
+                    if (requiresText != null && waits != requiresWaits)
+                    {
+                        problem(c, $"action '{name}': its requires are all waits=#true or none is; join them in one requires");
+                        break;
+                    }
+                    if (bound && waits) problem(c, $"action '{name}': a requires is bound=#true (the model's own limit) or waits=#true (the product waits), not both");
                     requiresIsBound = bound;
+                    requiresWaits = waits;
                     requiresParts.Add(text);
                     requiresText = requiresParts.Count == 1 ? text : string.Join(" and ", requiresParts.Select(t => $"({t})"));
                     try
@@ -452,7 +461,7 @@ public static class ModelLoader
             }
         }
         if (moves.Count == 0) problem(n, $"action '{name}' has no move");
-        return new ActionDef(name, machine, moves, roles, requires, requiresText, effects, parameters, n.Flag("creates"), n.Flag("environment"), n.Prop("description"), requiresIsBound)
+        return new ActionDef(name, machine, moves, roles, requires, requiresText, effects, parameters, n.Flag("creates"), n.Flag("environment"), n.Prop("description"), requiresIsBound, requiresWaits)
         {
             DataOps = dataOps,
             Reports = reports,
@@ -536,6 +545,10 @@ public static class ModelLoader
                     if (a.Creates && a.Requires.Names().Any(x => x.Kind == "instance" && x.Name == "self"))
                         problems.Add($"{where}: requires names self, but a creating action's instance does not exist yet");
                 }
+                if (a.RequiresWaits && a.Environment)
+                    problems.Add($"{where}: requires waits=#true, but nobody attempts what the world does, so nobody waits");
+                foreach (var rf in a.RefusalCodes.Where(r => a.RequiresWaits && r.Reason == "guard"))
+                    problems.Add($"{where}: refusal '{rf.Code}' has reason 'guard', but the requires is waits=#true: the product waits there and refuses nothing");
                 if (a.Clock != null && !a.Environment)
                     problems.Add($"{where}: clock is time passing, so the action must be environment=#true");
                 foreach (var mv in a.Moves.Where(mv => mv.Surface != null && a.Environment))

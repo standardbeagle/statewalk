@@ -20,6 +20,9 @@ public sealed record ExpectStateStep(int Line, string Text, string Instance, str
 /// <summary><c>Expect refused [code]</c>: the Do before it must be refused, changing nothing.</summary>
 public sealed record ExpectRefusedStep(int Line, string Text, string? Code) : ScenarioStep(Line, Text);
 
+/// <summary><c>Expect waiting</c>: the Do before it must wait, changing nothing. It is a scenario's last line: the call stays open.</summary>
+public sealed record ExpectWaitingStep(int Line, string Text) : ScenarioStep(Line, Text);
+
 public sealed record Scenario(string Name, string File, int Line, IReadOnlyList<ScenarioStep> Steps);
 
 public sealed record ScenarioFile(string Path, string? Feature, IReadOnlyList<Scenario> Scenarios);
@@ -111,6 +114,8 @@ public static class ScenarioParser
                 return new ExpectStateStep(lineNo, line, words[1], words[3]);
             case "Expect" when words.Length is 2 or 3 && words[1] == "refused":
                 return new ExpectRefusedStep(lineNo, line, words.Length == 3 ? words[2] : null);
+            case "Expect" when words.Length == 2 && words[1] == "waiting":
+                return new ExpectWaitingStep(lineNo, line);
             default:
                 return null;
         }
@@ -119,7 +124,7 @@ public static class ScenarioParser
     /// <summary>
     /// Checks a scenario against the model before anything runs: every name exists, every Expect agrees
     /// with the model, a Do the model forbids (including one whose parameter is outside its domain) is
-    /// followed by Expect refused and one it allows is not.
+    /// followed by Expect refused, one it lets wait by Expect waiting, and one it allows by neither.
     /// </summary>
     public static IReadOnlyList<string> Validate(Model.Model model, Scenario s)
     {
@@ -167,8 +172,17 @@ public static class ScenarioParser
                     }
                     foreach (var key in d.Args.Keys.Where(key => action.Params.All(p => p.Name != key)))
                         P(step, $"action '{action.Name}' has no param '{key}'");
-                    var allowed = Semantics.Enabled(model, world, action, d.Instance) && Semantics.ActorAllowed(model, action, d.Actor)
-                                  && Params.FirstOutOfDomain(action, d.Args) == null;
+                    var reason = Refusals.ReasonFor(model, world, new Step(action, d.Instance, d.Actor), d.Args);
+                    var allowed = reason == null;
+                    var waitingNext = k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectWaitingStep;
+                    if (reason == Probe.Wait != waitingNext)
+                    {
+                        P(step, waitingNext
+                            ? $"the model does not let {d.Action} on {d.Instance} as {d.Actor} wait here ({world.Describe(model)}), but the next line expects it to"
+                            : $"the model lets {d.Action} on {d.Instance} as {d.Actor} wait here ({world.Describe(model)}); follow it with 'Expect waiting'");
+                        break;
+                    }
+                    if (waitingNext) break;
                     var refusedNext = k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep;
                     if (allowed && refusedNext) P(step, $"the model allows {d.Action} on {d.Instance} as {d.Actor} here ({world.Describe(model)}), but the next line expects a refusal");
                     if (!allowed && !refusedNext) P(step, $"the model forbids {d.Action} on {d.Instance} as {d.Actor} here ({world.Describe(model)}); follow it with 'Expect refused'");
@@ -182,6 +196,12 @@ public static class ScenarioParser
                 case ExpectRefusedStep when k == 0 || s.Steps[k - 1] is not DoStep:
                     P(step, "'Expect refused' must follow a 'Do' line");
                     break;
+                case ExpectWaitingStep when k == 0 || s.Steps[k - 1] is not DoStep:
+                    P(step, "'Expect waiting' must follow a 'Do' line");
+                    break;
+                case ExpectWaitingStep when k + 1 < s.Steps.Count:
+                    P(s.Steps[k + 1], "nothing can follow 'Expect waiting': the call it leaves open would still act on what comes after");
+                    return problems;
             }
         }
         return problems;

@@ -122,6 +122,9 @@ Here is what the model language covers:
     instances of one machine that share an action (two threads, two requests): `self == pA`, `self != pA`,
     or `self is pA` / `self in (pA, pB)` when the names are instances rather than states (a name that is
     both reads as the state);
+  - `requires "<expression>" waits=#true` when the product neither performs nor refuses the action where the
+    expression does not hold, but holds the call until it does (a lock another has). It is not asked for a
+    refusal there. `gen` writes one scenario for each such wait (`waits.feature`);
   - `effect instance=` or `effect machine=`, which change other instances (the machine form changes the
     machine's other instances);
   - `param "name" type= default=` with a typed domain: `int`/`minutes` take `min=`/`max=`, `string` takes
@@ -190,6 +193,8 @@ Scenario: a customer cannot approve
   Expect o1 is Submitted
 ```
 
+`Expect waiting` after a `Do` says that the product holds the call. It is a scenario's last line, since the call stays open.
+
 There is also `Given o1 is Draft`, which asserts a state. The runner validates every scenario against the
 model before running it.
 
@@ -208,11 +213,14 @@ A driver is any program that speaks JSON lines on stdin and stdout. It handles t
   left out is not checked; every one returned is compared after every step. It may add `probe`, the same instance
   read inside the product: where the two differ, that is a finding of its own, and the verdict stays.
 
-A perform answers in one of four ways:
+A perform answers in one of five ways:
 
 - `done`;
 - `refused`, with a `code`, and `uncoded: true` when the adapter cannot see the product's code (a page
   that shows only a sentence, a disabled button). The refusal is still checked; its code is not;
+- `waiting`, when the product holds the call, neither performing nor refusing it. Answer it once that is known (the
+  database lists the session as blocked, the product says so), not because no answer came for a while. The next
+  `reset` has to end the call;
 - `unsupported`, when the driver has no way to attempt the action through its adapter. For an attempt
   the model forbids, the refusal is listed not checked and the scenario goes on. For a step the model
   allows, the scenario ends NOT CHECKED: never passed, never an error, never a failed exit code.

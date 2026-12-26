@@ -125,6 +125,8 @@ public sealed record ControlDef(IReadOnlyList<string> Names, string? Adapter, IR
 /// passing) that the product cannot refuse, so refusal checks never try it.
 /// <paramref name="RequiresIsBound"/>: the requires expresses the model's own bound (an instance it does
 /// not declare), not a product rule, so a world where it fails is never probed for a refusal.
+/// <paramref name="RequiresWaits"/>: where the requires does not hold, the product neither performs nor refuses the
+/// attempt: it waits (on a lock, for a free place).
 /// </summary>
 public sealed record ActionDef(
     string Name,
@@ -138,7 +140,8 @@ public sealed record ActionDef(
     bool Creates,
     bool Environment,
     string? Description,
-    bool RequiresIsBound = false)
+    bool RequiresIsBound = false,
+    bool RequiresWaits = false)
 {
     /// <summary>Data ops that apply whichever move is taken.</summary>
     public IReadOnlyList<DataOp> DataOps { get; init; } = [];
