@@ -1,6 +1,6 @@
 # Data in models: records, flows, views and node bindings
 
-Status: accepted on 26 December 2026, not built. It starts with a trial that can stop it (see "The trial"). It builds on
+Status: accepted on 26 December 2026, being built on a branch. It starts with a trial that can stop it (see "The trial"). It builds on
 [binders](binders.md) and [variants](variants.md). The syntax below is a sketch.
 
 A model is a small world of typed records. An action is a guarded change to that world. States, diagrams, flows, tests and docs are views of it.
@@ -135,5 +135,30 @@ roles that runs in two configurations. It goes on only if, together:
 3. none needs a workaround.
 
 Driver lines before and after are counted and published too. If it fails, the work stops and the figures are published here.
+
+### The six models, before
+
+Written down on 26 December 2026, before any of the language was built. Lines and characters leave out blank lines, comment lines and indentation,
+and count the variants. "Code" leaves out descriptions and observe sentences too.
+
+| Model | Repository | Lines | Characters | Code | States | Moves | Effects | Data ops | Machines | Variants | Faults caught | Driver lines |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `overuse` | BeagleTerm | 337 | 17745 | 13318 | 23 | 184 | 0 | 57 | 1 | 2 | 2 | 311 |
+| `backlog-rehost` | BeagleTerm | 352 | 15897 | 9809 | 41 | 58 | 24 | 0 | 8 | 9 | 9 | none, checked only |
+| `runaway` | fleet tools (private) | 214 | 10625 | 8119 | 12 | 69 | 0 | 84 | 1 | 1 | 4 rules by 1 variant | 141 |
+| `fix-queue` | fleet tools (private) | 169 | 7947 | 4846 | 13 | 53 | 0 | 20 | 1 | 1 | 5 rules by 1 variant | 219 |
+| `class-ceiling-passes` | tman | 159 | 7038 | 4887 | 19 | 23 | 0 | 0 | 7 | 0 | 3, by text edits in a script | none, checked only |
+| `week-approval` | BifrostQL | | | | | | | | | | | |
+
+- `runaway` and `fix-queue` share a record type and its binding: the notice that stands in the user's inbox. Their drivers share 105 more lines for it.
+- `class-ceiling-passes` keeps its three faults in a shell script that five models share; about 16 of its 119 lines are this model's, and are not counted above.
+- `week-approval` is the BifrostQL flow with several roles: a week is submitted, sent back, approved or opened again, and nobody approves a week they
+  created or submitted. No model of it exists; two C# test files (591 lines) hold its rules. Its row is filled in from a model in today's language, written by
+  the people who keep those tests, before it is rewritten.
+
+**How limit 1 is measured.** Over the six models together, both the lines and the characters fall by at least a third, so that packing two statements into one
+line gains nothing. Descriptions and observe sentences are carried over word for word. **Limit 2:** each fault above is a variant of the rewritten model that breaks
+the rule it broke before. **Limit 3:** a workaround is a machine, state or field that stands for no thing in the product, or a guard that names one instance
+where it means any.
 
 Then, in this order: views and diagrams, comparison with product tables, choice by change.
