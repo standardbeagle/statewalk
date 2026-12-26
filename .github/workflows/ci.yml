@@ -43,3 +43,15 @@ jobs:
           dotnet pack src/Statewalk -c Release --no-build -o nupkg
           dotnet pack src/Statewalk.DriverKit -c Release --no-build -o nupkg
           dotnet pack src/Statewalk.Seams -c Release --no-build -o nupkg
+
+  seams-windows:
+    # Seams talks across processes through files, and Windows has rules of its own for a file somebody else has open.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: test
+        run: dotnet test tests/Statewalk.Seams.Tests -c Release

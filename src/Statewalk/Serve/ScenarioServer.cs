@@ -211,6 +211,8 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
         text.WriteLine(Reports.Text(r));
         foreach (var refusal in coverage.Unsupported.Where(k => _unattempted.Add($"{m.Name}: {k}")).Order(StringComparer.Ordinal))
             log?.WriteLine($"not checked: {m.Name}: the driver cannot attempt {refusal}");
+        // The runner shows nothing of a pass, and this finding leaves the verdict alone.
+        foreach (var d in r.Disagreements) log?.WriteLine($"{s.Id}: {d}");
         return (r, text.ToString());
     }
 

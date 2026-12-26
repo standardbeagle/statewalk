@@ -27,6 +27,12 @@ public sealed record RunOptions
     /// step it declares it performs is a driver fault: its declaration is wrong.
     /// </summary>
     public BinderDef? Binder { get; init; }
+
+    /// <summary>
+    /// The model of the product, when the one that is run is wrong on purpose (a variant): it says which states look alike and how far
+    /// two readings of a field may be apart. Null when it is the one that is run.
+    /// </summary>
+    public Model.Model? Product { get; init; }
 }
 
 /// <summary>
@@ -54,6 +60,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public readonly List<IReadOnlyDictionary<string, string>> PathArgs = [];
         public LocalTransition? LastTransition;
         public readonly List<Artifact> Artifacts = [];
+        public readonly List<Disagreement> Disagreements = [];
         public bool Replaying;
         /// <summary>The obligations the step or attempt under way is about: what a failure at it speaks of.</summary>
         public List<string> Attempting = [];
@@ -115,13 +122,13 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                         break;
                 }
             }
-            return new ScenarioResult(s.Name, s.File, Outcome.Passed, null, ctx.Performed, clock.Elapsed, ctx.NotChecked);
+            return new ScenarioResult(s.Name, s.File, Outcome.Passed, null, ctx.Performed, clock.Elapsed, ctx.NotChecked) { Disagreements = ctx.Disagreements };
         }
         catch (Stop stop)
         {
             if (stop.Outcome == Outcome.Failed && stop.Kind != "invariant") coverage.Disagreed.UnionWith(ctx.Attempting);
             var failure = await DescribeAsync(ctx, stop, at, ct);
-            return new ScenarioResult(s.Name, s.File, stop.Outcome, failure, ctx.Performed, clock.Elapsed, ctx.NotChecked);
+            return new ScenarioResult(s.Name, s.File, stop.Outcome, failure, ctx.Performed, clock.Elapsed, ctx.NotChecked) { Disagreements = ctx.Disagreements };
         }
     }
 
@@ -340,6 +347,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         var dataMismatches = new List<Mismatch>();
         var observedData = new object[model.DataSlots.Count];
         var data = ctx.Data;
+        var what = step == null ? "after reset" : probeCheck ? $"after the refused {step}" : $"after {step}";
         for (var i = 0; i < model.Instances.Count; i++)
         {
             var inst = model.Instances[i];
@@ -357,6 +365,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             observed[i] = reply.State;
             var machine = model.Machine(inst.Machine);
             var state = machine.State(ctx.World[i]);
+            if (reply.Probe is { } inside && !ctx.Replaying) CompareInside(ctx, inst, machine, reply, inside, what);
             if (reply.State != state.ObserveAs) mismatches.Add(new Mismatch(inst.Name, state.ObserveAs, reply.State));
             foreach (var f in machine.Fields)
             {
@@ -384,7 +393,6 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 else data = data.With(slot, value);
             }
         }
-        var what = step == null ? "after reset" : probeCheck ? $"after the refused {step}" : $"after {step}";
         if (mismatches.Count > 0)
             throw new Stop(Outcome.Failed, probeCheck ? "refusal-changed-state" : "state-mismatch",
                 $"the observed state differs from the model {what}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
@@ -415,6 +423,45 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck);
         }
         if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
+    }
+
+    /// <summary>
+    /// Compares what the driver read inside the product with what the product showed it, never with the model: the verdict
+    /// rests on the public reading alone. A state the public reading cannot tell from others agrees with it. Each difference
+    /// is noted once in a scenario.
+    /// </summary>
+    private void CompareInside(Ctx ctx, InstanceDef inst, MachineDef machine, Reply shown, InsideReading inside, string after)
+    {
+        void Count(string name, bool compared)
+        {
+            var counts = compared ? coverage.InsideCompared : coverage.InsideNotCompared;
+            var key = $"{machine.Name}.{name}";
+            counts[key] = counts.GetValueOrDefault(key) + 1;
+        }
+        void Note(string what, string publicly, string within)
+        {
+            if (!ctx.Disagreements.Any(d => d.What == what && d.Shown == publicly && d.Inside == within))
+                ctx.Disagreements.Add(new Disagreement(what, publicly, within, after));
+        }
+
+        machine = options.Product?.Machines.FirstOrDefault(m => m.Name == machine.Name) ?? machine;
+        if (inside.Unreadable is { } raw) Note(inst.Name, shown.State!, $"{raw} (not a probe)");
+        if (inside.State is { } state)
+        {
+            Count("state", true);
+            if (state != shown.State && !machine.States.Any(s => s.Name == state && s.ObserveAs == shown.State)) Note(inst.Name, shown.State!, state);
+        }
+        foreach (var (name, node) in inside.Fields ?? [])
+        {
+            // A field the model lacks is counted by its name, so a misspelt one shows up instead of never being compared in silence.
+            var field = machine.Fields.FirstOrDefault(f => f.Name == name);
+            var seen = field != null && shown.Fields?.GetValueOrDefault(name) is { } s ? Values.FromJson(field.Type, s) : null;
+            Count(name, node != null && seen != null);
+            if (node == null || seen == null) continue;
+            var within = Values.FromJson(field!.Type, node);
+            if (within == null) Note($"{inst.Name}.{name}", Values.Format(seen), $"{node.ToJsonString()} (not a {field.Type})");
+            else if (!Values.Agree(field, seen, within)) Note($"{inst.Name}.{name}", Values.Format(seen), Values.Format(within));
+        }
     }
 
     private bool Observes(string machine) => options.Binder?.CanObserve(machine) ?? true;

@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace Statewalk.Seams;
 
 /// <summary>
@@ -25,6 +27,7 @@ public sealed class SeamControl : IDisposable
     private readonly Dictionary<string, HashSet<string>> _armed = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Parked> _parked = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<string>> _parking = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JsonNode?> _probed = new(StringComparer.Ordinal);
     private bool _disposed;
 
     private sealed class Parked(string point)
@@ -36,7 +39,11 @@ public sealed class SeamControl : IDisposable
     /// <summary>The longest a parked thread waits for <see cref="Go"/> before it fails as a driver fault, never a hang.</summary>
     public TimeSpan Bound { get; init; } = TimeSpan.FromSeconds(20);
 
-    public SeamControl() => Seams.Hook = OnReached;
+    public SeamControl()
+    {
+        Seams.Hook = OnReached;
+        Seams.ProbeHook = OnProbed;
+    }
 
     /// <summary>The actor the current flow of work belongs to under a live controller, or null.</summary>
     public static string? Actor => s_actor.Value.Name;
@@ -74,6 +81,20 @@ public sealed class SeamControl : IDisposable
 
     /// <summary>A pause point of the driver's own fakes, parked exactly as the product's are.</summary>
     public void Reach(string point) => OnReached(point);
+
+    /// <summary>
+    /// The last value the product gave <see cref="Seams.Probe"/> under <paramref name="name"/> since this controller was made, from any
+    /// thread but another scenario's actor. False when it gave none: leave it out of the observe then.
+    /// </summary>
+    public bool TryProbed(string name, out JsonNode? value)
+    {
+        lock (_gate)
+        {
+            var known = _probed.TryGetValue(name, out var last);
+            value = last?.DeepClone();
+            return known;
+        }
+    }
 
     /// <summary>Where <paramref name="actor"/> is parked, or null.</summary>
     public string? ParkedAt(string actor)
@@ -120,6 +141,7 @@ public sealed class SeamControl : IDisposable
     public void Dispose()
     {
         if (Seams.Hook?.Target == this) Seams.Hook = null;
+        if (Seams.ProbeHook?.Target == this) Seams.ProbeHook = null;
         lock (_gate)
         {
             _disposed = true;
@@ -144,6 +166,13 @@ public sealed class SeamControl : IDisposable
                 _parking[actor] = waiting = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             return waiting;
         }
+    }
+
+    private void OnProbed(string name, JsonNode? value)
+    {
+        // Work a disposed scenario let go speaks of that scenario's product, not of this one's.
+        if (s_actor.Value is { Name: not null, Owner: var owner } && !ReferenceEquals(owner, this)) return;
+        lock (_gate) _probed[name] = value;
     }
 
     private void OnReached(string point)

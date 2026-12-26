@@ -109,7 +109,7 @@ public static class Values
     public static bool Agree(FieldDef field, object expected, object observed)
     {
         if (expected is Unknown) return true;
-        if (expected is long e && observed is long o) return Math.Abs(e - o) <= field.Tolerance;
+        if (expected is long e && observed is long o) return Int128.Abs((Int128)e - o) <= field.Tolerance;
         return Equals(expected, observed);
     }
 

@@ -13,7 +13,8 @@ namespace Statewalk.Driver;
 /// A reset may answer <c>unsupported</c> when the build cannot set up the fixture: its scenarios are not checked.
 /// <list type="bullet">
 /// <item><c>ok</c> for hello, reset and observe (observe adds <c>state</c> and the instance's data as
-/// <c>fields</c>: a field it leaves out is not checked);</item>
+/// <c>fields</c>: a field it leaves out is not checked, and may add a second reading taken inside the product as
+/// <c>probe</c>, which is compared with the first and never decides the verdict);</item>
 /// <item><c>done</c>: the product performed the action; its <c>fields</c> carry the values the model
 /// declares with <c>report</c> (read as <c>reported.NAME</c>);</item>
 /// <item><c>refused</c>: the product refused it, with its <c>code</c> and <c>message</c>; <c>uncoded</c> true
@@ -60,6 +61,66 @@ public sealed record Request
     public string? ClockTo { get; init; }
 }
 
+/// <summary>
+/// What an instance looks like inside the product: the second reading of an observe. Leave out what was not read. A state
+/// is the model's name for it or its <c>observe-as</c>.
+/// </summary>
+[JsonConverter(typeof(InsideReadingConverter))]
+public sealed record InsideReading(string? State = null, Dictionary<string, JsonNode?>? Fields = null)
+{
+    /// <summary>On the receiving side: the JSON that came as a probe and is none. The reply it came with counts all the same.</summary>
+    [JsonIgnore]
+    public string? Unreadable { get; init; }
+}
+
+/// <summary>Reads a probe of any shape, so that a wrong one never costs the public reading beside it.</summary>
+internal sealed class InsideReadingConverter : JsonConverter<InsideReading>
+{
+    public override InsideReading Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var read = JsonDocument.ParseValue(ref reader);
+        var root = read.RootElement;
+        var wrong = new InsideReading { Unreadable = root.GetRawText() };
+        if (root.ValueKind != JsonValueKind.Object) return wrong;
+        string? state = null;
+        Dictionary<string, JsonNode?>? fields = null;
+        foreach (var p in root.EnumerateObject())
+        {
+            if (p.Value.ValueKind == JsonValueKind.Null) continue;
+            if (p.NameEquals("state"))
+            {
+                if (p.Value.ValueKind != JsonValueKind.String) return wrong;
+                state = p.Value.GetString();
+            }
+            else if (p.NameEquals("fields"))
+            {
+                if (p.Value.ValueKind != JsonValueKind.Object) return wrong;
+                fields = new(StringComparer.Ordinal);
+                foreach (var f in p.Value.EnumerateObject()) fields[f.Name] = JsonNode.Parse(f.Value.GetRawText());
+            }
+        }
+        return new InsideReading(state, fields);
+    }
+
+    public override void Write(Utf8JsonWriter writer, InsideReading value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        if (value.State != null) writer.WriteString("state", value.State);
+        if (value.Fields != null)
+        {
+            writer.WriteStartObject("fields");
+            foreach (var (name, node) in value.Fields)
+            {
+                writer.WritePropertyName(name);
+                if (node == null) writer.WriteNullValue();
+                else node.WriteTo(writer, options);
+            }
+            writer.WriteEndObject();
+        }
+        writer.WriteEndObject();
+    }
+}
+
 public sealed record PredictedChange(string Machine, string Instance, string From, string To);
 
 public sealed record Reply
@@ -72,6 +133,8 @@ public sealed record Reply
     public string? Message { get; init; }
     public string? State { get; init; }
     public Dictionary<string, JsonNode?>? Fields { get; init; }
+    /// <summary>On an observe: the same instance read inside the product, at the same moment. A difference is reported as a finding and changes no verdict.</summary>
+    public InsideReading? Probe { get; init; }
     public List<Artifact>? Artifacts { get; init; }
     public string? Driver { get; init; }
     public List<string>? Adapters { get; init; }

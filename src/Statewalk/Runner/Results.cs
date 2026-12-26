@@ -18,6 +18,17 @@ public enum Outcome
 
 public sealed record Mismatch(string Instance, string Expected, string Observed);
 
+/// <summary>
+/// The driver's two readings of one instance differ: what the product shows, and what it holds inside. A finding of its own
+/// (<see cref="Kind"/>), beside the scenario's verdict. <paramref name="What"/> is the instance, or the instance and the field.
+/// </summary>
+public sealed record Disagreement(string What, string Shown, string Inside, string After)
+{
+    public const string Kind = "probe-disagrees";
+
+    public override string ToString() => $"{Kind}: {What} shows {Shown}, inside it is {Inside} ({After})";
+}
+
 public sealed record Failure(
     string Kind,
     string Message,
@@ -38,6 +49,9 @@ public sealed record FailingStep(string Machine, string Action, string Instance,
 /// <summary><paramref name="NotChecked"/>: the expected refusals the driver could not attempt (<c>unsupported</c>, <c>no-route</c>), never counted as passed.</summary>
 public sealed record ScenarioResult(string Name, string File, Outcome Outcome, Failure? Failure, IReadOnlyList<string> Performed, TimeSpan Duration, IReadOnlyList<string>? NotChecked = null)
 {
+    /// <summary>Where the driver's reading inside the product differed from the one the verdict rests on, each difference once.</summary>
+    public IReadOnlyList<Disagreement> Disagreements { get; init; } = [];
+
     public string Label => Outcome switch
     {
         Outcome.Passed => "PASSED",
@@ -77,6 +91,11 @@ public sealed class Coverage
     public Dictionary<string, int> DataCompared { get; } = new(StringComparer.Ordinal);
     /// <summary>Per machine.field: how many observations of an existing instance left it out.</summary>
     public Dictionary<string, int> DataNotObserved { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Per <c>Machine.state</c> or <c>Machine.field</c> read inside the product: how often it was compared with the public reading.</summary>
+    public Dictionary<string, int> InsideCompared { get; } = new(StringComparer.Ordinal);
+    /// <summary>The same, for readings the public one had nothing to compare with.</summary>
+    public Dictionary<string, int> InsideNotCompared { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Obligations (<see cref="Binders.Obligation.Id"/>) performed or attempted, and then observed to agree with the model. <see cref="Transitions"/> also holds those that did not agree.</summary>
     public HashSet<string> Held { get; } = [];
@@ -146,10 +165,14 @@ public sealed class Coverage
             var fields = space.Model.Machines.SelectMany(m => m.Fields.Select(f => $"{m.Name}.{f.Name}")).ToList();
             sb.AppendLine("  data: " + string.Join(", ", fields.Select(f => $"{f} compared {DataCompared.GetValueOrDefault(f)}, not observed {DataNotObserved.GetValueOrDefault(f)}")));
         }
+        if (InsideRead.Count > 0)
+            sb.AppendLine("  read inside the product: " + string.Join(", ", InsideRead.Select(k => $"{k} compared {InsideCompared.GetValueOrDefault(k)}, not compared {InsideNotCompared.GetValueOrDefault(k)}")));
         var missing = t.Where(x => !Satisfied(model, x)).ToList();
         if (missing.Count > 0) sb.AppendLine("  transitions not covered: " + string.Join("; ", missing));
         return sb.ToString().TrimEnd();
     }
+
+    private List<string> InsideRead => [.. InsideCompared.Keys.Union(InsideNotCompared.Keys).Order(StringComparer.Ordinal)];
 
     public System.Text.Json.Nodes.JsonObject ToJson(StateSpace space)
     {
@@ -179,6 +202,10 @@ public sealed class Coverage
             },
             ["params"] = new System.Text.Json.Nodes.JsonObject { ["covered"] = Params.Count(pt.Contains), ["total"] = pt.Count },
             ["data"] = data,
+            ["probes"] = new System.Text.Json.Nodes.JsonObject(InsideRead.Select(k => KeyValuePair.Create(k, (System.Text.Json.Nodes.JsonNode?)new System.Text.Json.Nodes.JsonObject
+            {
+                ["compared"] = InsideCompared.GetValueOrDefault(k), ["notCompared"] = InsideNotCompared.GetValueOrDefault(k),
+            }))),
             ["items"] = new System.Text.Json.Nodes.JsonObject
             {
                 ["transitions"] = new System.Text.Json.Nodes.JsonArray(t.OrderBy(x => x.ToString(), StringComparer.Ordinal)
@@ -242,6 +269,8 @@ public sealed class Coverage
             else Judged[rule] = [.. after];
         foreach (var (k, n) in other.DataCompared) DataCompared[k] = DataCompared.GetValueOrDefault(k) + n;
         foreach (var (k, n) in other.DataNotObserved) DataNotObserved[k] = DataNotObserved.GetValueOrDefault(k) + n;
+        foreach (var (k, n) in other.InsideCompared) InsideCompared[k] = InsideCompared.GetValueOrDefault(k) + n;
+        foreach (var (k, n) in other.InsideNotCompared) InsideNotCompared[k] = InsideNotCompared.GetValueOrDefault(k) + n;
     }
 }
 
@@ -254,6 +283,7 @@ public static class Reports
         sb.AppendLine($"{r.Label}  {r.Name}  ({Path.GetFileName(r.File)}, {r.Duration.TotalSeconds:0.0} s)" +
                       (notChecked.Count > 0 ? $"  [{notChecked.Count} not checked]" : ""));
         foreach (var n in notChecked) sb.AppendLine($"  not checked: {n}");
+        foreach (var d in r.Disagreements) sb.AppendLine($"  {d}");
         if (r.Failure is { } f)
         {
             sb.AppendLine($"  {f.Kind}: {f.Message}");
@@ -274,6 +304,19 @@ public static class Reports
         return sb.ToString().TrimEnd();
     }
 
+    /// <summary>The text with every character XML cannot hold written as its code: what a product says must not cost the report.</summary>
+    internal static string Printable(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (i + 1 < text.Length && char.IsSurrogatePair(text[i], text[i + 1])) sb.Append(text[i]).Append(text[++i]);
+            else if (System.Xml.XmlConvert.IsXmlChar(text[i])) sb.Append(text[i]);
+            else sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"\\u{(int)text[i]:x4}");
+        }
+        return sb.ToString();
+    }
+
     public static XDocument JUnit(string suiteName, IReadOnlyList<ScenarioResult> results)
     {
         var suites = new XElement("testsuites");
@@ -289,14 +332,14 @@ public static class Reports
             foreach (var r in file)
             {
                 var tc = new XElement("testcase",
-                    new XAttribute("classname", $"{suiteName}.{Path.GetFileNameWithoutExtension(file.Key)}"),
-                    new XAttribute("name", r.Name),
+                    new XAttribute("classname", Printable($"{suiteName}.{Path.GetFileNameWithoutExtension(file.Key)}")),
+                    new XAttribute("name", Printable(r.Name)),
                     new XAttribute("time", r.Duration.TotalSeconds.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)));
                 if (r.Outcome == Outcome.NotChecked)
-                    tc.Add(new XElement("skipped", new XAttribute("message", r.Failure?.Message ?? "not checked")));
+                    tc.Add(new XElement("skipped", new XAttribute("message", Printable(r.Failure?.Message ?? "not checked"))));
                 else if (r.Failure is { } f)
-                    tc.Add(new XElement(r.Outcome == Outcome.Failed ? "failure" : "error", new XAttribute("message", f.Message), new XAttribute("type", f.Kind), Text(r)));
-                tc.Add(new XElement("system-out", string.Join("\n", r.Performed)));
+                    tc.Add(new XElement(r.Outcome == Outcome.Failed ? "failure" : "error", new XAttribute("message", Printable(f.Message)), new XAttribute("type", f.Kind), Printable(Text(r))));
+                tc.Add(new XElement("system-out", Printable(string.Join("\n", r.Performed.Concat(r.Disagreements.Select(d => d.ToString()))))));
                 suite.Add(tc);
             }
             suites.Add(suite);

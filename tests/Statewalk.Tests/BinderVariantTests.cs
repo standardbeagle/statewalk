@@ -115,6 +115,31 @@ public class BinderVariantTests
         Assert.Equal((Outcome.Failed, "blind", at), (r.Outcome, r.Failure!.Kind, r.Failure.AtStep));
     }
 
+    /// <summary>Repeats what is expected as its public reading, beside an inside reading of the real product.</summary>
+    private sealed class ParrotWithProbe(Model.Model model) : IDriver
+    {
+        private readonly Parrot _says = new(model);
+        private readonly ModelFake _product = new(model);
+
+        public async Task<Reply> SendAsync(Request r, CancellationToken ct = default)
+        {
+            var real = await _product.SendAsync(r, ct);
+            var said = await _says.SendAsync(r, ct);
+            return r.Op == "observe" ? said with { Probe = new InsideReading(real.State) } : said;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    // The probe sees what differs, and the driver is blind all the same: only the public reading decides.
+    [Fact]
+    public async Task A_probe_does_not_make_a_blind_driver_see()
+    {
+        var r = await Test(NoEffect, new ParrotWithProbe(Right));
+        Assert.Equal((Outcome.Failed, "blind"), (r.Outcome, r.Failure!.Kind));
+        Assert.Equal(new Disagreement("desk", "Free", "Busy", "after open on a as ann"), Assert.Single(r.Disagreements));
+    }
+
     [Fact]
     public async Task Data_past_its_limit_is_seen_by_a_driver_that_reads_the_field_and_by_no_other()
     {

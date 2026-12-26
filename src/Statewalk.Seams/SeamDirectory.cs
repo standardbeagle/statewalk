@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json.Nodes;
 
 namespace Statewalk.Seams;
 
@@ -25,6 +26,7 @@ public sealed class SeamDirectory : IDisposable
     {
         Path = System.IO.Path.GetFullPath(path);
         Directory.CreateDirectory(Path);
+        ProbeFiles.Prepare(Path);
         _watcher = new FileSystemWatcher(Path) { NotifyFilter = NotifyFilters.FileName, EnableRaisingEvents = true };
         _watcher.Created += (_, _) => Changed();
         _watcher.Renamed += (_, _) => Changed();
@@ -88,6 +90,15 @@ public sealed class SeamDirectory : IDisposable
         System.IO.File.WriteAllText(System.IO.Path.Combine(Path, $"{actor}.{at.Point}.{at.Pid}.go"), "");
         return true;
     }
+
+    /// <summary>
+    /// The last value a process of this directory gave <see cref="Seams.Probe"/> under <paramref name="name"/>. False when none did
+    /// since the last <see cref="ClearProbes"/>: leave it out of the observe then.
+    /// </summary>
+    public bool TryProbed(string name, out JsonNode? value) => ProbeFiles.TryRead(Path, name, out value);
+
+    /// <summary>Forgets every probed value. Call it on a reset, once the last scenario's processes have ended: the files outlive them.</summary>
+    public void ClearProbes() => ProbeFiles.Clear(Path);
 
     public void Dispose() => _watcher.Dispose();
 

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>Statewalk.Seams</RootNamespace>
-    <Description>Pause points for driving statewalk race models through real code: Seams.At("point") compiles to nothing unless STATEWALK_SEAMS is defined, a controller parks and releases threads by scenario actor, and a check proves a normal build carries none of it.</Description>
+    <Description>Pause points and probes for driving statewalk models through real code: Seams.At("point") and Seams.Probe("name", value) compile to nothing unless STATEWALK_SEAMS is defined, a controller parks and releases threads by scenario actor, and a check proves a normal build carries none of it.</Description>
     <PackageTags>model-based-testing;concurrency;race;statewalk;testing</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>

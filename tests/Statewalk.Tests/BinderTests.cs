@@ -463,6 +463,32 @@ public class BinderCliTests : IDisposable
     }
 
     [Fact]
+    public async Task An_api_that_shows_an_old_state_fails_and_its_probe_says_that_the_product_inside_is_right()
+    {
+        var coverage = Path.Combine(Directory.CreateDirectory(Path.Combine(_dir, "cov")).FullName, "api.json");
+        var submits = Write("s.feature", "Scenario: submits\n  Navigate o1 to Submitted\n");
+        string[] run = ["run", Order, submits, "--binders", _binders, "--binder", "api", "--coverage", coverage];
+        var (exit, right) = await Cli(run);
+        Assert.Equal((0, 0), (exit, right["summary"]!["findings"]!.GetValue<int>()));
+        Assert.NotEqual(0, right["coverage"]!["probes"]!["Order.state"]!["compared"]!.GetValue<int>());
+
+        Environment.SetEnvironmentVariable("ORDER_BUG", "stale-view");
+        try
+        {
+            var (failed, api) = await Cli(run);
+            Assert.Equal((1, 1), (failed, api["summary"]!["findings"]!.GetValue<int>()));
+            var s = Assert.Single(api["scenarios"]!.AsArray())!;
+            Assert.Equal("state-mismatch", s["failure"]!["kind"]!.GetValue<string>());
+            Assert.Equal("""{"kind":"probe-disagrees","what":"o1","shown":"Draft","inside":"Submitted","after":"after submit on o1 as cara"}""",
+                Assert.Single(s["findings"]!.AsArray())!.ToJsonString());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ORDER_BUG", null);
+        }
+    }
+
+    [Fact]
     public async Task Of_named_scenarios_a_binder_runs_those_whose_steps_it_performs()
     {
         var few = Write("few.kdl", File.ReadAllText(_binders).Replace("performs \"Order.*\"", "performs \"Order.draft\" \"Order.submit\""));

@@ -120,6 +120,9 @@ public sealed class ModelFake(Model.Model model) : IDriver
     /// <summary>Answers reset unsupported (a build that cannot set up the fixture).</summary>
     public bool ResetUnsupported { get; set; }
 
+    /// <summary>What an observe of this instance says it read inside the product; null for a driver without a probe.</summary>
+    public Func<string, InsideReading?>? Inside { get; set; }
+
     public List<Request> Requests { get; } = [];
     public int Resets { get; private set; }
 
@@ -136,7 +139,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
                 _overriding = false;
                 return Ok();
             case "observe":
-                return Task.FromResult(new Reply { Result = "ok", State = model.MachineOf(r.Instance!).State(_world[model.IndexOf(r.Instance!)]).ObserveAs, Fields = FieldsOf(r.Instance!) });
+                return Task.FromResult(new Reply { Result = "ok", State = model.MachineOf(r.Instance!).State(_world[model.IndexOf(r.Instance!)]).ObserveAs, Fields = FieldsOf(r.Instance!), Probe = Inside?.Invoke(r.Instance!) });
             case "perform" or "advance":
                 return Task.FromResult(Perform(r));
             default:

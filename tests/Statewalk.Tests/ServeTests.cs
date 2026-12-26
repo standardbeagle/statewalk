@@ -121,6 +121,17 @@ public class ServeTests
     }
 
     [Fact]
+    public async Task A_probe_that_disagrees_is_told_in_the_log_and_the_scenario_still_passes()
+    {
+        var log = new StringWriter();
+        var (_, replies) = await WithFile(Three, path => Talk(
+            new ScenarioServer([Served(files: [path])], new RunOptions(), m => Task.FromResult(new StartedDriver(new ModelFake(m.Model) { Inside = i => i == "owner" ? new InsideReading("Active") : null }, false)), log: log),
+            Hello(), Run("invite/three/reissued")));
+        Assert.Equal("pass", S(replies.Single(r => S(r, "op") == "event"), "outcome"));
+        Assert.Equal("invite/three/reissued: probe-disagrees: owner shows Pending, inside it is Active (after reset)", log.ToString().Trim());
+    }
+
+    [Fact]
     public async Task A_binder_is_served_only_the_scenarios_it_performs_and_sees()
     {
         const string text = """

@@ -205,7 +205,8 @@ A driver is any program that speaks JSON lines on stdin and stdout. It handles t
   answer `done` once the product has acted on it, or `unsupported` when the build has no test clock. Sent
   only to a driver whose hello lists `clock`; otherwise the step is NOT CHECKED;
 - `observe {machine, instance}`, which answers with a `state` and the instance's data as `fields`. A field
-  left out is not checked; every one returned is compared after every step.
+  left out is not checked; every one returned is compared after every step. It may add `probe`, the same instance
+  read inside the product: where the two differ, that is a finding of its own, and the verdict stays.
 
 A perform answers in one of four ways:
 
@@ -250,6 +251,13 @@ where a variant breaks its rule, a driver that looks at the product must report 
 
 Existing tests, and the product in use, take paths too. `statewalk explain order.kdl trace.jsonl` reads what they did as JSON lines and says
 whether the model allows it, even when events overlap or some were not seen. See "Explaining a trace" in [docs/cli.md](docs/cli.md).
+
+### A second look, inside
+
+What the product shows decides whether a scenario passes. A driver may also say what the product holds inside, as `probe` in its observe
+reply. When the two differ, `run` reports `probe-disagrees` beside the verdict: a failed scenario then tells whether the product did the wrong
+thing or only shows it wrongly, and a passed one can still uncover a page that is right by accident. In .NET, `Seams.Probe($"order.{id}.state", state)` from
+[Statewalk.Seams](src/Statewalk.Seams/README.md) hands the value out, and is compiled out of every normal build.
 
 ### Races: pause points
 
