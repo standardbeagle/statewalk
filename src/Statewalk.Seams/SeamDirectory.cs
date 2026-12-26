@@ -57,7 +57,9 @@ public sealed class SeamDirectory : IDisposable
             var parts = System.IO.Path.GetFileName(hit).Split('.');
             // actor . point (may hold dots) . pid . hit
             // A hit with its go beside it was let go: the process is on its way and removes the hit first.
-            if (parts.Length >= 4 && int.TryParse(parts[^2], out var pid) && !System.IO.File.Exists(System.IO.Path.ChangeExtension(hit, ".go")))
+            if (parts.Length >= 4 && int.TryParse(parts[^2], out var pid) && !System.IO.File.Exists(System.IO.Path.ChangeExtension(hit, ".go"))
+                // No go: not let go yet, or on its way since the listing above. Then the hit went before the go, so it is gone now.
+                && System.IO.File.Exists(hit))
                 return (string.Join('.', parts[1..^2]), pid);
         }
         return null;

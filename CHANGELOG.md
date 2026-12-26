@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`SeamDirectory.ParkedAt` and `SettleAsync` no longer call an actor parked that has just gone on.** Its files could go between two looks at them.
+
 ## 1.6.0 (2026-12-26)
 
 - **`check`, `run` and `tlc` tell the terminal how far they are** (OSC 7501), once they have run for a second: states explored or scenarios
