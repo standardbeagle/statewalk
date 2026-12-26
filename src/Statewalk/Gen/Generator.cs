@@ -89,13 +89,17 @@ public static class Generator
     private static int WriteParams(StringBuilder sb, Model.Model model, ActionDef a, Edge edge, IReadOnlyList<Step> prefix, Func<string, bool> wanted)
     {
         var count = 0;
+        var names = new HashSet<string>(StringComparer.Ordinal);
         var step = WithActor(model, edge.Step);
         foreach (var p in a.Params)
         foreach (var (value, cls, inDomain) in Params.Variants(p))
         {
             if (!wanted(Runner.Coverage.ParamKey(a, p, value))) continue;
             var args = a.Params.Select(x => $"{x.Name}={(x == p ? value : x.Default)}");
-            sb.AppendLine($"Scenario: {a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls})");
+            // Two long values can be cut to the same words; the second is told apart by its digest.
+            var name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls})";
+            if (!names.Add(name)) names.Add(name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls}, {Binders.Evidence.Sha(value)[..8]})");
+            sb.AppendLine($"Scenario: {name}");
             WritePath(sb, model, model.Initial, prefix);
             sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", args)}");
             if (inDomain)
