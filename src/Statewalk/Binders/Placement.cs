@@ -154,6 +154,7 @@ public sealed record Wiring(BinderSpace At, string Action, bool Refused, Obligat
 public sealed class Placement
 {
     public Model.Model Model { get; }
+    public BinderFile File { get; }
     public IReadOnlyList<BinderSpace> Binders { get; }
     public IReadOnlyList<Placed> Obligations { get; }
     public IReadOnlyList<Wiring> Wirings { get; }
@@ -167,6 +168,7 @@ public sealed class Placement
     public Placement(Model.Model model, BinderFile file)
     {
         Model = model;
+        File = file;
         Binders = [.. file.Binders.Select(b => new BinderSpace(b, model))];
         var space = StateSpace.Explore(model);
         Truncated = space.Truncated || Binders.Any(b => b.Space.Truncated);

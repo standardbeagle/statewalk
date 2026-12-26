@@ -1,0 +1,4 @@
+// A record models share: what it holds, not what happens to it. Every model that includes it can look at it through the same binder.
+record "Notice" {
+    field "standing" type="int" min=0 max=1 observe="how many notices stand in the inbox for this"
+}

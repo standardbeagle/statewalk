@@ -20,7 +20,7 @@ public class CliTests : IDisposable
         return path;
     }
 
-    private static async Task<(int Exit, string Out)> Cli(params string[] args)
+    internal static async Task<(int Exit, string Out)> Cli(params string[] args)
     {
         var stdout = Console.Out;
         var stderr = Console.Error;

@@ -1,0 +1,27 @@
+// Three ways into the sample's product, and two configurations of them. The paths are from the repository's root.
+// statewalk place samples/weeks/weeks.kdl --binders samples/weeks/binders.kdl
+binder "domain" driver="python3 samples/weeks/weeks_driver.py domain" {
+    performs "Week.*"
+    observes "Week"
+    bind "reset" { gives "actor.session" "Week.store" "Notice.store"; }
+    bind "Week.*" { needs "actor.session"; }
+}
+// The lead's page has one button, and works on the week that is there.
+binder "page" driver="python3 samples/weeks/weeks_driver.py page" {
+    performs "Week.approve"
+    observes "Week"
+    bind "Week.approve" { needs "actor.session" "self.store"; }
+    bind "Week" { needs "self.store"; }
+}
+// Only looks: any model with a Notice can use it.
+binder "inbox" driver="python3 samples/weeks/weeks_driver.py inbox" {
+    observes "Notice"
+    bind "Notice" { needs "self.store"; }
+}
+
+configuration "simulated" { use "domain"; use "inbox"; }
+configuration "mixed" { use "page" "Week.approve"; use "domain"; use "inbox"; }
+
+// Who plays bob: both are leads to the model, and the product must treat them alike.
+cast "bob" "team-lead" "owner"
+data "weeks.json"

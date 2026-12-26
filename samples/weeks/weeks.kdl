@@ -1,0 +1,71 @@
+// A week of hours is submitted, approved, sent back and opened again. Nobody has a say over a week they submitted themselves, so the
+// rule is about who acts, not only about their role: a lead who submits needs another lead.
+// statewalk run samples/weeks/weeks.kdl --binders samples/weeks/binders.kdl --binder mixed --refusals
+model "weeks"
+fixture "one-week"
+include "notice.kdl"
+
+actor "ann" role="member"
+actor "bob" role="lead"
+actor "cas" role="lead"
+
+machine "Week" {
+    state "Open" initial=#true observe="can be edited"
+    state "Submitted" observe="waits for a lead"
+    state "Approved" observe="locked"
+
+    field "hours" type="int" min=0 max=60 observe="the hours written down"
+    field "submitter" ref="actor" observe="who submitted it, or none"
+    field "approver" ref="actor" observe="who approved it, or none"
+
+    instance "w1" { set "hours" 40; }
+
+    action "submit" {
+        roles "member" "lead"
+        requires "hours > 0"
+        move from="Open" to="Submitted"
+        set "submitter" "actor"
+        set "notice.standing" 1
+        refusal "empty" reason="guard"
+        refusal "not-open" reason="state"
+    }
+    action "approve" {
+        roles "lead"
+        requires "actor != submitter"
+        move from="Submitted" to="Approved"
+        set "approver" "actor"
+        set "notice.standing" 0
+        refusal "own-week" reason="guard"
+        refusal "not-submitted" reason="state"
+        refusal "not-a-lead" reason="role"
+    }
+    action "sendBack" {
+        roles "lead"
+        requires "actor != submitter"
+        move from="Submitted" to="Open"
+        set "submitter" "none"
+        set "notice.standing" 0
+        refusal "own-week" reason="guard"
+        refusal "not-submitted" reason="state"
+        refusal "not-a-lead" reason="role"
+    }
+    action "reopen" {
+        roles "lead"
+        move from="Approved" to="Open"
+        set "submitter" "none"
+        set "approver" "none"
+        refusal "not-approved" reason="state"
+        refusal "not-a-lead" reason="role"
+    }
+
+    invariant "nobody-approves-their-own" "approver == none or approver != submitter"
+    invariant "a-notice-while-it-waits" "notice.standing == if(self is Submitted, 1, 0)"
+}
+
+variant "approves-own" expect="nobody-approves-their-own" description="any lead approves any week" {
+    remove "Week.approve" "requires"
+}
+
+variant "keeps-notice" expect="a-notice-while-it-waits" description="a week that is sent back still asks for a decision" {
+    remove "Week.sendBack" "set" "notice.standing"
+}
