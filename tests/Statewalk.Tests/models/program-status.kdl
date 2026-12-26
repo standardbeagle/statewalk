@@ -3,7 +3,6 @@
 // ProgramStatusTests runs every scenario of this model, and its variants, against the real class.
 model "program-status"
 actor "command" role="command"
-actor "timer" role="timer"
 
 machine "Status" {
     state "Quiet" initial=#true description="nothing was written yet"
@@ -18,7 +17,7 @@ machine "Status" {
         move from="Working" to="Working"
         move from="Result" to="Result"
         move from="Silent" to="Silent"
-        roles "timer"
+        roles "command"
     }
     action "finish" {
         move from="Quiet" to="Silent"
