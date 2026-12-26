@@ -180,7 +180,37 @@ ranking leaves out is flagged, and the flag is wrong when that test catches a fa
 - Walking the lease model against the same module caught 10 of the 48, each with a real mismatch, and all 10 were caught by tests too. The
   model leaves out kinds, capacity above one and restarts. For desktops the walk caught 10 of 10, one more than the tests.
 
+A static rule, "a test without an assertion", was tried on the 13,484 tests of the same product. After following helper methods 25 were left. Nearly all
+of them check on purpose that nothing is thrown, a few were mistakes of the scan, and one was hollow. testwalk ships no such rule either.
+
 Two modules of one product, faults chosen by one author: another code base can differ.
+
+## Mining rules
+
+Rules can be proposed from recorded states: what never happened in any of them, though the model allows it. A person would accept or drop each.
+
+**Measured in December 2026: not built.** The cases are 484 variants, in one product's models, that break a rule and reach states their model
+does not. Random walks of the model, 8 steps each, stand for the recordings. The variant stands for a model somebody forgot a guard in. Three
+kinds of rule are proposed: no instance is ever in a state, at most n are, two states never occur together. They are ordered by how surprising it is
+that chance never broke them. A proposal is right when the full model never breaks it. The table gives the average over 5 sets of walks.
+
+| | 20 walks | 100 walks | 500 walks |
+|---|---|---|---|
+| a right one among the first five | 77% | 85% | 88% |
+| the same, proposals in random order | 73% | 83% | 86% |
+| proposals that are right | 21% | 28% | 36% |
+| 103 cases with 100 states or more: a right one among the first five | 46% | 64% | 76% |
+| the same, proposals in random order | 40% | 60% | 68% |
+| the same 103: proposals that are right | 8% | 12% | 17% |
+
+- The mark set before the run was a right one among the first five in half of the cases, at 100 walks. Mining passed it, but the mark was too
+  easy: random order passes it as well, since many cases have only a few proposals.
+- Real recordings can be thinner than walks. The desktops module's tests recorded 194 states. With a fourth kind of rule added, a number that equals
+  a count, they give 5 proposals. One is right, and the model has it already. The other four say what the tests happened to do, such as "at most two
+  desktops are attached".
+- A guard missing from the model needs no mining where a driver exists: `run` takes the step the model allows, and the product refuses it.
+
+What is left is a product with recordings and no driver, and there most proposals would be wrong. If that case comes up, measure on its recordings first.
 
 ## Who does what
 
@@ -199,6 +229,7 @@ statewalk also speaks testwalk's driver protocol, so a scenario is a unit testwa
 |---|---|
 | a new layer above both tools? | no |
 | templates? | no: measured, see "Templates" |
+| mining rules? | no: measured, see "Mining rules" |
 | obligations to binders: declared or inferred? | what a binder can do is declared; the place follows from exploring; runs check both |
 | languages for the helper kits | .NET first, then TypeScript; others use the protocol |
 
@@ -212,5 +243,4 @@ statewalk also speaks testwalk's driver protocol, so a scenario is a unit testwa
 6. The lease template and its measurement: stopped, see "Templates".
 7. The kill matrix in testwalk: built. No rule that calls a test redundant, see "Ranking tests that exist".
 8. `eventually`, `waits` and `follows`.
-
-Mining rules from recorded states comes last, as proposals a person accepts or drops.
+9. Mining rules from recorded states: measured, not built, see "Mining rules".
