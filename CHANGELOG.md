@@ -7,6 +7,9 @@
   binder that can check it. `place` lists what is checked, what no run has checked, and what no binder can reach.
 - **`statewalk run --variants` tests a driver with the model's variants.** The product is right and the variant is wrong, so the driver
   must report a mismatch. One that repeats what is expected, or leaves out what differs, is reported as blind. It takes `--driver` or a binder.
+- **`statewalk serve` makes each scenario a test of its own in testwalk.** It speaks testwalk's driver protocol, so testwalk can select,
+  order, run again and resume single scenarios. A result counts only while the model, the scenario, the driver command and, with `--build`,
+  the driver's build are the same.
 
 ## 1.4.0 (2026-12-25)
 

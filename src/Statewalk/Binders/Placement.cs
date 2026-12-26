@@ -1,6 +1,7 @@
 using Statewalk.Engine;
 using Statewalk.Model;
 using Statewalk.Runner;
+using Statewalk.Scenarios;
 
 namespace Statewalk.Binders;
 
@@ -44,6 +45,18 @@ public sealed class BinderSpace
     /// nothing here can disturb is not checked here at all.
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, Edge>> Invariants { get; }
+
+    /// <summary>A scenario is a binder's when it performs every step of it and observes every machine it speaks of.</summary>
+    public bool Takes(Scenario s) =>
+        ScenarioParser.Validate(Model, s).Count == 0 &&
+        s.Steps.Select(x => x switch
+        {
+            GivenStep g => g.Instance,
+            NavigateStep n => n.Instance,
+            DoStep d => d.Instance,
+            ExpectStateStep e => e.Instance,
+            _ => null,
+        }).All(i => i == null || Binder.CanObserve(Model.MachineOf(i).Name));
 
     public BinderSpace(BinderDef binder, Model.Model model)
     {
