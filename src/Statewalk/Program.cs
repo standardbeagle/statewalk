@@ -38,9 +38,9 @@ public static class Program
               (default: a folder of its own in the user's cache, printed at the end; never the current one).
               --variants also checks every variant the model declares: each must break the rules its
               expect names.
-          statewalk tlc <model.kdl> [--variant NAME] [--out DIR] [--image IMAGE] [--json]
+          statewalk tlc <model.kdl> [--variant NAME] [--out DIR] [--image IMAGE] [--memory SIZE] [--json]
               Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
-              tman.run=$TMAN_RUN_ID). Reports invariant violations and deadlocks with the shortest trace.
+              tman.run=$TMAN_RUN_ID) of at most SIZE memory (512m, 2g; default 1024m). Reports invariant violations and deadlocks with the shortest trace.
           statewalk gen <model.kdl> [--variant NAME] [--binders FILE --binder NAME] --out DIR [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
@@ -456,15 +456,17 @@ public static class Program
 
     private static async Task<int> TlcAsync(string[] argv, StopSignal stop)
     {
-        var a = Args.Parse(argv, ["--out", "--image", "--variant"]);
+        var a = Args.Parse(argv, ["--out", "--image", "--variant", "--memory"]);
         if (a.Positional.Count != 1) throw new UsageException("tlc takes one model file");
         var model = LoadModel(a.Positional[0], a["--variant"]);
         var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
+        var memoryMb = a["--memory"] is not { } size ? TlcRunner.DefaultMemoryMb
+            : TlcRunner.MemoryMb(size) ?? throw new UsageException($"--memory takes a size like 1536m or 2g, at least {TlcRunner.LeastMemoryMb}m, not '{size}'");
         TlcResult result;
         _status = ProgramStatus.Begin($"TLC checks {model.Name}");
         try
         {
-            result = await TlcRunner.RunAsync(model, outDir, a["--image"] ?? TlcRunner.DefaultImage, Console.Error, stop.Token);
+            result = await TlcRunner.RunAsync(model, outDir, a["--image"] ?? TlcRunner.DefaultImage, Console.Error, stop.Token, memoryMb);
             stop.Over();
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or HttpRequestException or InvalidOperationException or IOException)
@@ -500,7 +502,7 @@ public static class Program
                 }).ToArray()),
                 ["output"] = output,
             });
-        if (exit == ExitFault) _status.Failed($"{model.Name}: TLC did not complete");
+        if (exit == ExitFault) _status.Failed(result.OutOfMemory ? $"{model.Name}: TLC ran out of memory" : $"{model.Name}: TLC did not complete");
         else _status.Done(result.Findings.Count > 0 ? $"{model.Name}: violation found: {result.Findings[0].Rule}" : $"{model.Name}: TLC found no violation");
         return exit;
     }
