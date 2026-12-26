@@ -14,6 +14,7 @@ using Statewalk.Runner;
 using Statewalk.Scenarios;
 using Statewalk.Serve;
 using Statewalk.Tlc;
+using Statewalk.Traces;
 
 namespace Statewalk;
 
@@ -63,6 +64,10 @@ public static class Program
               `gen` writes, or those of --scenarios. --build names what the driver is built to, so a result
               counts only for that build; --parallel says that several drivers may run at once. --only ID
               runs that one scenario and prints what happened.
+          statewalk explain <model.kdl> <trace.jsonl|DIR>... [--variant NAME] [--unseen N] [--limit N] [--json]
+              Say whether executions somebody else drove are ones the model allows: explained, broken (what
+              was seen breaks a rule by itself), or not explained, which is neither pass nor failure. Up to
+              --unseen steps in a row (default 5) may be missing between two events.
           statewalk expand <model.kdl> [--variant NAME] [--json]
               Print the model, or that variant of it, as plain KDL that loads by itself.
           statewalk contract <model.kdl> [--variant NAME] [--json]
@@ -106,6 +111,7 @@ public static class Program
                 "expand" => Expand(args[1..]),
                 "place" => Place(args[1..]),
                 "serve" => await ServeAsync(args[1..]),
+                "explain" => Explain(args[1..]),
                 _ => throw new UsageException($"unknown command '{args[0]}'\n{Usage}"),
             };
         }
@@ -116,6 +122,10 @@ public static class Program
         catch (ScenarioException e)
         {
             return Error(ExitInput, "scenarios", "the scenarios have problems:", e.Problems);
+        }
+        catch (TraceException e)
+        {
+            return Error(ExitInput, "trace", "the traces have problems:", e.Problems);
         }
         catch (UsageException e)
         {
@@ -540,6 +550,91 @@ public static class Program
                     ["note"] = r.Note,
                 }).ToArray()),
                 ["warnings"] = Strings(warnings),
+            });
+        return exit;
+    }
+
+    private static int Explain(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--variant", "--unseen", "--limit"]);
+        if (a.Positional.Count < 2) throw new UsageException("explain takes a model and the traces (files, or folders of *.jsonl)");
+        var model = LoadModel(a.Positional[0], a["--variant"]);
+        int Number(string option, int least, int otherwise) => a[option] is not { } text ? otherwise
+            : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n >= least ? n
+            : throw new UsageException($"{option} takes a whole number, {least} or more");
+        var unseen = Number("--unseen", 0, Explainer.DefaultUnseen);
+        var limit = Number("--limit", 1, Explainer.DefaultLimit);
+        var problems = new List<string>();
+        var traces = new List<Trace>();
+        foreach (var f in Files([.. a.Positional.Skip(1)], "*.jsonl", "trace"))
+        {
+            try { traces.AddRange(TraceFile.Read(model, f)); }
+            catch (TraceException e) { problems.AddRange(e.Problems); }
+        }
+        if (problems.Count > 0) throw new TraceException(problems);
+
+        var explainer = new Explainer(model, unseen, limit);
+        var o = Out;
+        var results = new List<TraceResult>();
+        foreach (var t in traces)
+        {
+            var r = explainer.Explain(t);
+            results.Add(r);
+            var steps = r.Groups.Sum(g => g.Unseen);
+            o.WriteLine($"{r.Outcome,-13}  {t.Name}  ({t.Events.Count} events{(steps > 0 ? $", {steps} unseen steps" : "")}{(r.Groups.Count > 1 ? $", in {r.Groups.Count} groups" : "")})");
+            if (r.Unfit != null) o.WriteLine($"  {r.Unfit}");
+            foreach (var b in r.Broken) o.WriteLine($"  line {b.Line} breaks {b.Rule}: {b.Seen}");
+            foreach (var g in r.Groups.Where(g => !g.Explained))
+            {
+                if (g.Ids.Count > 0) o.WriteLine($"  ids {string.Join(", ", g.Ids)}:");
+                o.WriteLine(g.GaveUp ? $"  gave up (--limit {limit}): there may be an explanation; the longest part found:" : "  the longest part the model has:");
+                foreach (var s in g.Path) o.WriteLine($"    {(s.Line is { } line ? $"line {line}" : "unseen"),-9} {s.Text}");
+                if (g.Path.Count == 0) o.WriteLine("    (nothing)");
+                o.WriteLine("  and then none of:");
+                foreach (var n in g.Next) o.WriteLine($"    {$"line {n.Line}",-9} {n.Text}: {n.Why}");
+            }
+            if (r.NotJudged.Count > 0) o.WriteLine($"  rules not judged: {string.Join(", ", r.NotJudged)}");
+        }
+        int Count(string outcome) => results.Count(r => r.Outcome == outcome);
+        o.WriteLine();
+        o.WriteLine($"model {model.Name}: {results.Count} traces: {Count(TraceResult.IsExplained)} explained, {Count(TraceResult.IsBroken)} broken, {Count(TraceResult.IsNotExplained)} not explained, {Count(TraceResult.IsNotJudged)} not judged, " +
+                    $"{Count(TraceResult.IsEmpty)} empty (up to {unseen} unseen steps in a row)");
+        var exit = Count(TraceResult.IsBroken) > 0 ? ExitFailures : ExitPass;
+        if (_json)
+            Emit(new JsonObject
+            {
+                ["schema"] = "statewalk.explain/1",
+                ["ok"] = exit == ExitPass,
+                ["exitCode"] = exit,
+                ["model"] = model.Name,
+                ["unseen"] = unseen,
+                ["limit"] = limit,
+                ["counts"] = new JsonObject
+                {
+                    ["traces"] = results.Count,
+                    ["explained"] = Count(TraceResult.IsExplained),
+                    ["broken"] = Count(TraceResult.IsBroken),
+                    ["notExplained"] = Count(TraceResult.IsNotExplained),
+                    ["notJudged"] = Count(TraceResult.IsNotJudged),
+                    ["empty"] = Count(TraceResult.IsEmpty),
+                },
+                ["traces"] = new JsonArray(results.Select(r => (JsonNode?)new JsonObject
+                {
+                    ["name"] = r.Trace.Name,
+                    ["outcome"] = r.Outcome.Replace(' ', '_'),
+                    ["reason"] = r.Unfit,
+                    ["events"] = r.Trace.Events.Count,
+                    ["broken"] = new JsonArray(r.Broken.Select(b => (JsonNode?)new JsonObject { ["rule"] = b.Rule, ["line"] = b.Line, ["seen"] = b.Seen }).ToArray()),
+                    ["notJudged"] = Strings(r.NotJudged),
+                    ["groups"] = new JsonArray(r.Groups.Select(g => (JsonNode?)new JsonObject
+                    {
+                        ["ids"] = Strings(g.Ids),
+                        ["explained"] = g.Explained,
+                        ["gaveUp"] = g.GaveUp,
+                        ["path"] = new JsonArray(g.Path.Select(s => (JsonNode?)new JsonObject { ["line"] = s.Line, ["step"] = s.Text }).ToArray()),
+                        ["next"] = new JsonArray(g.Next.Select(n => (JsonNode?)new JsonObject { ["line"] = n.Line, ["event"] = n.Text, ["why"] = n.Why }).ToArray()),
+                    }).ToArray()),
+                }).ToArray()),
             });
         return exit;
     }

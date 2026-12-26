@@ -246,6 +246,11 @@ runs only what is placed there, and each action once through that layer. `statew
 where a variant breaks its rule, a driver that looks at the product must report a mismatch. Try it with `samples/order/binders.kdl`; the details are in
 [docs/cli.md](docs/cli.md) and [docs/design/binders.md](docs/design/binders.md).
 
+### Executions somebody else drove
+
+Existing tests, and the product in use, take paths too. `statewalk explain order.kdl trace.jsonl` reads what they did as JSON lines and says
+whether the model allows it, even when events overlap or some were not seen. See "Explaining a trace" in [docs/cli.md](docs/cli.md).
+
 ### Races: pause points
 
 A race model's actors are threads or processes, and each of its actions is one atomic step (a lock, a

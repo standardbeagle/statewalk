@@ -225,4 +225,32 @@ public class CliTests : IDisposable
         Assert.Equal(0, texit);
         Assert.Contains("roles with no route:", plain);
     }
+
+    [Fact]
+    public async Task Explain_exits_1_only_for_a_broken_rule()
+    {
+        var model = Write("invite.kdl", Models.Invitation);
+        const string sees = """{"sees": ["Invitation.*", "Invitation"]}""";
+        var traces = Directory.CreateDirectory(Path.Combine(_dir, "traces")).FullName;
+        await File.WriteAllLinesAsync(Path.Combine(traces, "a.jsonl"), [sees, """{"action": "accept", "id": "i-1", "role": "invitee"}"""]);
+        await File.WriteAllLinesAsync(Path.Combine(traces, "b.jsonl"), [sees, """{"action": "accept", "id": "i-1", "role": "stranger"}"""]);
+        var (exit, text) = await Cli("explain", model, traces, "--json");
+        Assert.Equal(0, exit);
+        var j = Json(text);
+        Assert.Equal("statewalk.explain/1", j["schema"]!.GetValue<string>());
+        Assert.Equal(["explained", "not_explained"], j["traces"]!.AsArray().Select(t => t!["outcome"]!.GetValue<string>()));
+        Assert.Equal(1, j["counts"]!["notExplained"]!.GetValue<int>());
+
+        await File.WriteAllLinesAsync(Path.Combine(traces, "c.jsonl"), [sees, """{"states": [{"machine": "Invitation", "id": "i-1", "state": "Current"}, {"machine": "Invitation", "id": "i-2", "state": "Current"}]}"""]);
+        (exit, text) = await Cli("explain", model, traces);
+        Assert.Equal(1, exit);
+        Assert.Contains("breaks one-current", text);
+
+        await File.WriteAllTextAsync(Path.Combine(traces, "d.jsonl"), "{");
+        (exit, text) = await Cli("explain", model, traces, "--json");
+        Assert.Equal(2, exit);
+        Assert.Equal("trace", Json(text)["kind"]!.GetValue<string>());
+        Assert.Equal(2, (await Cli("explain", model)).Exit);
+        Assert.Equal(2, (await Cli("explain", model, traces, "--unseen", "-1")).Exit);
+    }
 }
