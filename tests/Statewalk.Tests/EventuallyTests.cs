@@ -181,4 +181,47 @@ public sealed class EventuallyTests : IDisposable
         Assert.Equal(1, ContractView.Json(m)["eventually"]![0]!["within"]!.GetValue<long>());
         Assert.False(ContractView.Json(Models.Load(With(""))).ContainsKey("eventually"));
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("instance \"d2\"")]
+    public void A_creation_that_is_a_fault_makes_no_capacity(string more) => Assert.Equal("nothing goes on from there", Check($$"""
+        model "dup"
+        actor "a" role="r"
+        machine "Lock" { state "Free" initial=#true; state "Held"; instance "lock"; }
+        machine "Dup" {
+            state "None" initial=#true unborn=#true
+            state "Here"
+            instance "d1"
+            {{more}}
+            action "arrive" creates=#true fault=#true {
+                move from="None" to="Here"
+                effect instance="lock" from="Free" to="Held"
+            }
+        }
+        eventually "is-released" "lock is Free" within=1
+        """)!.Why);
+
+    [Fact]
+    public async Task A_binder_is_tested_by_its_own_path_to_where_it_breaks()
+    {
+        // The shortest path of the whole variant is the admin's, whom this binder does not perform.
+        var text = Leases.Replace("machine \"Worker\"", """
+            machine "Admin" {
+                state "Off" initial=#true
+                state "On"
+                instance "a1"
+                action "take" { move from="Off" to="On"; requires "lease is Free"; effect instance="lease" from="Free" to="Held"; }
+                action "drop" { move from="On" to="Off"; effect instance="lease" from="Held" to="Free"; }
+                action "admin-crash" fault=#true { move from="On" to="Off"; }
+            }
+            machine "Worker"
+            """) + NoExpiry;
+        var model = Models.Load(text);
+        var binder = BinderFile.Parse("""binder "db" driver="d" { performs "Worker.*" "Lease.*"; observes "Worker" "Lease" "Admin"; }""", "binders.kdl", model).Binders[0];
+        var test = new VariantTest(model, binder, null, name => ModelLoader.Parse(text, "test.kdl", name));
+        var c = Assert.Single(test.Cases);
+        Assert.Equal("expire on lease as app", c.At);
+        Assert.Equal(Outcome.Passed, (await test.RunAsync(c, new ModelFake(model), new RunOptions { Binder = binder })).Outcome);
+    }
 }

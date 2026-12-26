@@ -76,11 +76,12 @@ public sealed class VariantTest
             }
             else if (variant.Eventually.FirstOrDefault(e => e.Name == rule) is { } eventually)
             {
-                // Judged on the whole variant too: every way on is more than one binder's.
+                // Judged on the whole variant too: a way on that somebody else performs counts. The path is the driver's own, and
+                // goes on as far as it performs the way; best to a world whose whole way it performs.
                 var whole = StateSpace.Explore(full);
-                truncated = whole.Truncated;
-                var steps = !truncated && Eventually.Check(whole, eventually) is { } overdue ? overdue.Path.Concat(overdue.Way).ToList() : null;
-                path = steps != null && Performs(full, steps) ? Plain(steps) : null;
+                truncated |= whole.Truncated;
+                var broken = whole.Truncated ? [] : Eventually.All(whole, eventually).Where(o => space.Reachable(o.From)).Select(o => (o.From, o.Way, Own: Own(full, o))).ToList();
+                path = broken.OrderByDescending(o => o.Own.Count == o.Way.Count).Select(o => Plain(space.PathTo(o.From).Concat(o.Own))).FirstOrDefault();
                 goOn = true;
             }
             else
@@ -97,16 +98,17 @@ public sealed class VariantTest
         });
     }
 
-    /// <summary>Whether the driver under test performs every step of a path of the whole variant.</summary>
-    private bool Performs(Model.Model full, IEnumerable<Step> path)
+    /// <summary>The way on from a world that breaks the rule, as far as the driver under test performs it.</summary>
+    private List<Step> Own(Model.Model full, Overdue overdue)
     {
-        var w = full.Initial;
-        foreach (var s in path)
+        var (w, own) = (overdue.From, new List<Step>());
+        foreach (var s in overdue.Way)
         {
-            if (_binder?.CanPerform(s.Action) == false || !Can(full, w, s)) return false;
+            if (_binder?.CanPerform(s.Action) == false || !Can(full, w, s)) break;
+            own.Add(s);
             w = Semantics.Apply(full, w, s.Action, s.Instance)!;
         }
-        return true;
+        return own;
     }
 
     private static IReadOnlyList<DataStep> Plain(IEnumerable<Step> path)

@@ -16,7 +16,10 @@ public sealed record Overdue(EventuallyDef Rule, World From, IReadOnlyList<Step>
 public static class Eventually
 {
     /// <summary>The first world, in the order of exploration, that breaks the rule; null when none does. The space must be whole.</summary>
-    public static Overdue? Check(StateSpace space, EventuallyDef rule)
+    public static Overdue? Check(StateSpace space, EventuallyDef rule) => All(space, rule).FirstOrDefault();
+
+    /// <summary>Every world that breaks the rule, in the order of exploration.</summary>
+    public static IEnumerable<Overdue> All(StateSpace space, EventuallyDef rule)
     {
         var model = space.Model;
         var without = space.States.Where(w => !rule.Expr.Holds(model, w)).ToHashSet();
@@ -36,7 +39,7 @@ public static class Eventually
         {
             if (on[w].Count > 0 && open[w] == 0) ready.Enqueue(w);
             // Where the model has no more instances to create, it is the model that ends, not the product.
-            else if (on[w].Count == 0 && Semantics.AtCapacity(model, w)) ready.Enqueue(w);
+            else if (on[w].Count == 0 && Semantics.AtCapacity(model, w, faults: false)) ready.Enqueue(w);
         }
         while (ready.TryDequeue(out var w))
         {
@@ -48,9 +51,8 @@ public static class Eventually
         {
             if (steps.TryGetValue(w, out var longest) && longest <= rule.Within) continue;
             var (way, why) = Way(model, w, on, steps);
-            return new Overdue(rule, w, space.PathTo(w), way, why);
+            yield return new Overdue(rule, w, space.PathTo(w), way, why);
         }
-        return null;
     }
 
     private static (List<Step> Way, string Why) Way(Model.Model model, World from, Dictionary<World, List<Edge>> on, Dictionary<World, int> steps)
