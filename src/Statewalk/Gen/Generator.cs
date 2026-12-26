@@ -44,7 +44,7 @@ public static class Generator
         {
             var name = LocalTransition.Of(b.Model, e.From, e.Step).ToString();
             sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b, e.From).Append(WithActor(b.Model, e.Step)));
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)));
             sb.AppendLine();
             count++;
         }
@@ -53,18 +53,22 @@ public static class Generator
             var probes = Refusals.In(b.Model, w).Where(p => refusals.Remove(p.Key)).ToList();
             if (probes.Count == 0) continue;
             sb.AppendLine($"Scenario: refusals when {w.Describe(b.Model)}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b, w));
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, w));
             WriteProbes(sb, probes);
             sb.AppendLine();
             count++;
         }
         foreach (var a in b.Model.Actions.Where(a => a.Params.Count > 0))
             if (b.Transitions.Values.FirstOrDefault(e => e.Step.Action == a) is { } edge)
-                count += WriteParams(sb, b.Model, a, edge, PathTo(b, edge.From), values.Contains);
+                count += WriteParams(sb, b.Model, a, edge, PathTo(b.Space, edge.From), values.Contains);
         return new Generated($"binder-{b.Binder.Name}.feature", sb.ToString(), count);
     }
 
-    private static IReadOnlyList<Step> PathTo(BinderSpace b, World to) => [.. b.Space.PathTo(to).Select(s => WithActor(b.Model, s))];
+    /// <summary>
+    /// The path the exploration already found, the one <see cref="Planner.ToWorld"/> would search for again: a search
+    /// for every scenario makes a large model's scenarios cost the square of its worlds.
+    /// </summary>
+    internal static IReadOnlyList<Step> PathTo(StateSpace space, World to) => [.. space.PathTo(to).Select(s => WithActor(space.Model, s))];
 
     /// <summary>
     /// For each action with parameters, at the first world the model reaches where it is enabled: one
@@ -80,7 +84,7 @@ public static class Generator
         {
             var edge = space.Edges.FirstOrDefault(e => e.Step.Action == a);
             if (edge == null) continue;
-            count += WriteParams(sb, model, a, edge, Planner.ToWorld(model, model.Initial, edge.From)!, _ => true);
+            count += WriteParams(sb, model, a, edge, PathTo(space, edge.From), _ => true);
         }
         return new Generated("params.feature", sb.ToString(), count);
     }
@@ -125,7 +129,7 @@ public static class Generator
         {
             var t = LocalTransition.Of(model, e.From, e.Step);
             if (!seen.Add(t)) continue;
-            var prefix = Planner.ToWorld(model, model.Initial, e.From)!;
+            var prefix = PathTo(space, e.From);
             sb.AppendLine($"Scenario: {t}");
             WritePath(sb, model, model.Initial, prefix.Append(WithActor(model, e.Step)));
             sb.AppendLine();
@@ -148,7 +152,7 @@ public static class Generator
             {
                 var t2 = LocalTransition.Of(model, e2.From, e2.Step);
                 if (!seen.Add((t1, t2))) continue;
-                var prefix = Planner.ToWorld(model, model.Initial, e1.From)!;
+                var prefix = PathTo(space, e1.From);
                 sb.AppendLine($"Scenario: {t1}, then {t2}");
                 WritePath(sb, model, model.Initial, prefix.Append(WithActor(model, e1.Step)).Append(WithActor(model, e2.Step)));
                 sb.AppendLine();
@@ -166,7 +170,7 @@ public static class Generator
         {
             var probes = Refusals.In(model, w).ToList();
             if (probes.Count == 0) continue;
-            var prefix = Planner.ToWorld(model, model.Initial, w)!;
+            var prefix = PathTo(space, w);
             sb.AppendLine($"Scenario: refusals when {w.Describe(model)}");
             WritePath(sb, model, model.Initial, prefix);
             WriteProbes(sb, probes);

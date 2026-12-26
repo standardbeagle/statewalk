@@ -13,6 +13,8 @@
 - **`statewalk explain` checks an execution something else drove.** The product or its tests write what happened as JSON lines, and statewalk
   looks for a path of the model that fits, with overlapping events and steps nobody saw. What no path fits is "not explained", neither pass nor
   failure; only a state that breaks a rule by itself exits 1.
+- **`statewalk gen` no longer searches again for the path of every scenario.** It reads the path off the exploration it has just made, so
+  a large model's scenarios no longer cost the square of its worlds. What it writes is unchanged.
 
 ## 1.4.0 (2026-12-25)
 
