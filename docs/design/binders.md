@@ -155,6 +155,33 @@ A test's trace that the model explains and a variant does not is a test that tel
 So the variants give a first kill matrix without changing the product. It speaks only about what is modelled; faults put into the code
 come beside it. testwalk owns the matrix, the ranking and the quarantine before any deletion.
 
+**Measured in December 2026: the ranking says what to read first, not what to delete.** Two modules of one product, with faults put into the
+code by hand. The rules were fixed before the second module was run. A random half of the caught faults ranks the tests. A test the
+ranking leaves out is flagged, and the flag is wrong when that test catches a fault of the other half that no kept test catches. 500 rounds.
+
+| | desktops | leases |
+|---|---|---|
+| tests judged | 227 | 353 |
+| faults put in / caught by a test | 10 / 9 | 48 / 35 |
+| caught faults that only one test catches | 2 | 21 |
+| flag "others catch the same faults" is right | 88% | 63% |
+| flag "catches nothing" is right | 98% | 99% |
+| any test not kept, flagged blindly, would be right | 97% | 97% |
+| faults of the other half lost, keeping only the ranked tests | 22% | 44% |
+| the same, keeping as many tests at random | 95% | 93% |
+
+- The ranking is far better than chance at choosing tests that find faults nobody has thought of yet. It still loses up to 44% of them.
+- "Others catch the same faults" is a worse reason to drop a test than no reason at all: a test that catches one fault is likely to
+  catch the next. testwalk ships no such rule.
+- "Catches nothing" is hardly better than flagging blindly. It says that the faults did not reach the test.
+- The row "flagged blindly" was worked out after the results were known; the others were fixed before.
+- Of the 13 lease faults no test caught, one changes nothing the module can do. The other 12 were gaps in the tests: the list of
+  faults nobody catches was the most useful part of the matrix.
+- Walking the lease model against the same module caught 10 of the 48, each with a real mismatch, and all 10 were caught by tests too. The
+  model leaves out kinds, capacity above one and restarts. For desktops the walk caught 10 of 10, one more than the tests.
+
+Two modules of one product, faults chosen by one author: another code base can differ.
+
 ## Who does what
 
 | | |
@@ -183,7 +210,7 @@ statewalk also speaks testwalk's driver protocol, so a scenario is a unit testwa
 4. `explain`, first on one product area whose tests exist: how many of their assertions does the model already make?
 5. Probes.
 6. The lease template and its measurement: stopped, see "Templates".
-7. The kill matrix in testwalk.
+7. The kill matrix in testwalk: built. No rule that calls a test redundant, see "Ranking tests that exist".
 8. `eventually`, `waits` and `follows`.
 
 Mining rules from recorded states comes last, as proposals a person accepts or drops.
