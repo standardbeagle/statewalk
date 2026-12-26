@@ -517,8 +517,31 @@ public class FollowTests
     [Fact]
     public void Worlds_that_nothing_follows_do_not_count_as_orders()
     {
-        var m = Models.Load(Locks);
-        var worlds = StateSpace.Explore(m).States.Count;
-        Assert.False(StateSpace.Explore(m, limit: worlds + 1).Truncated);
+        // Five steps that nothing follows, then one that two bells follow: 7 worlds, and 3 more in between.
+        var m = Models.Load("""
+            model "stairs"
+            actor "a" role="r"
+            machine "Step" {
+                state "S0" initial=#true
+                state "S1"
+                state "S2"
+                state "S3"
+                state "S4"
+                state "S5"
+                state "Top" terminal=#true
+                instance "step"
+                action "climb" { move from="S0" to="S1"; move from="S1" to="S2"; move from="S2" to="S3"; move from="S3" to="S4"; move from="S4" to="S5"; move from="S5" to="Top"; }
+            }
+            machine "Bell" {
+                state "Still" initial=#true
+                state "Rang" terminal=#true
+                instance "b1"
+                instance "b2"
+                action "ring" follows=#true { move from="Still" to="Rang"; requires "step is Top"; }
+            }
+            """);
+        var space = StateSpace.Explore(m, limit: 7);
+        Assert.Equal(7, space.States.Count);
+        Assert.False(space.Truncated);
     }
 }
