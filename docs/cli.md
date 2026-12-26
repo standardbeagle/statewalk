@@ -33,6 +33,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk run <model.kdl> --variants (--driver "<cmd>" \| --binders FILE --binder NAME)` | Test the driver with the model's variants. See "Testing a driver by variants". |
 | `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
 | `statewalk serve <model.kdl\|DIR>... (--driver "<cmd>" \| --binders FILE --binder NAME) [options]` | Serve every scenario as a test of its own over testwalk's driver protocol. See "Serving scenarios to testwalk". |
+| `statewalk explain <model.kdl> <trace.jsonl\|DIR>...` | Say whether executions somebody else drove are ones the model allows. See "Explaining a trace". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
 | `statewalk --version` | Version and driver protocol version. |
@@ -160,6 +161,47 @@ tier "orders" {
 - **One driver process is up at a time.** It is kept for the scenarios of one model, and replaced for the next model or after a fault.
 - It writes no coverage: a run may be cut into several processes, or leave out what has passed. Use `run --coverage` for `place`.
 
+### Explaining a trace
+
+`statewalk explain` checks an execution that something else drove: an existing test, a person, the product in use. The product or its
+test harness writes what happened as JSON lines, and statewalk looks for a path of the model that fits.
+
+```json
+{"sees": ["Order.*", "Order"], "name": "approve an order"}
+{"action": "submit", "id": "o-17", "actor": "cara", "begin": 3, "end": 7}
+{"action": "approve", "id": "o-17", "role": "customer", "begin": 8, "end": 9, "outcome": "refused", "code": "not_yours"}
+{"state": "Submitted", "machine": "Order", "id": "o-17", "at": 10}
+{"states": [{"machine": "Order", "id": "o-17", "state": "Approved"}, {"machine": "Order", "id": "o-18", "state": "Draft"}], "at": 16}
+```
+
+- **A line with `sees` begins a trace.** It names the actions whose every use is in the trace (`Machine.action`, `Machine.*`) and the machines whose
+  states are. Any other action may have happened between two events, up to `--unseen N` in a row (default 5). A file may hold several traces.
+- **An action** has an `id`, an `actor` of the model or a `role`, `args`, and `reported` values, all optional; what is left out is not judged. A refusal
+  without a role or a value is explained by any role or value the model refuses there.
+  `outcome` is `done` (the default), `refused`, with the `code` if there was one, or `unknown` when the reply was lost: it may then have
+  happened at any time since, or never. `machine` tells two actions of one name apart.
+- **A state** is the model's name for it or its `observe-as`, with `fields` if they were read. `states` is what was seen at one moment;
+  with several of one machine, each has its id.
+- **Time** is a number: `at`, or `begin` and `end`. One event is before another only when it ended before the other began; otherwise every order
+  is tried. Without times, the lines are in order.
+- **An `id`** is the product's own. It takes a free instance of its machine, and one that is an instance's name is that instance. A text field in which the
+  model has an instance's name (`$instance`) has the product's id there. The path starts where the model starts.
+- **More ids than instances:** as many as fit are judged together, in the order they come up. Rules that count over that machine or name one of
+  its instances are listed as not judged, and what one group did to another is not considered. With two such machines the trace is not judged.
+- `note` is free text. Any other property is an error.
+
+| outcome | means |
+|---|---|
+| explained | Some order of the events, with unseen steps, is a path of the model. |
+| broken | What was seen at one moment breaks an invariant, whatever the unseen rest was. The exit code is 1. |
+| not explained | No such path was found. The longest part the model has is printed, with the events that could come next and why each does not fit. |
+| not judged | Which ids belong together cannot be told; the reason is printed. |
+| empty | The trace has no event. |
+
+*Not explained* is neither a pass nor a failure and leaves the exit code at 0: the model may be too narrow, an event may be missing, or the product may be
+wrong. The search of one trace visits at most `--limit N` places (default 200,000), and says so when it gives up.
+A rule with too many instances to try out is listed as not judged.
+
 ## Exit codes
 
 | code | meaning |
@@ -183,7 +225,7 @@ Any command that ends with exit 2 or 3 before it can report its own object print
 { "schema": "statewalk.error/1", "exitCode": 2, "kind": "model", "message": "…", "problems": ["…"] }
 ```
 
-`kind` is `model`, `scenarios`, `usage` or `fault`. A file or folder that could not be read or written, on a full
+`kind` is `model`, `scenarios`, `trace`, `usage` or `fault`. A file or folder that could not be read or written, on a full
 disk for example, is a `fault` (exit 3); an input file that does not exist is `usage` (exit 2). `problems` lists every validation problem at once.
 
 ### `statewalk.check/1`
@@ -350,6 +392,20 @@ what that binder can reach, not the whole model.
 `status` is `checked`, `not_checked` or `not_bindable`; `note` says why. `binder` is null where no binder can reach the obligation.
 `kind` is `transition`, `refusal`, `param`, `invariant` or `wiring` (an action a later binder performs, once allowed and once
 refused); `counts` leaves the wiring out.
+
+### `statewalk.explain/1`
+
+```json
+{ "schema": "statewalk.explain/1", "ok": true, "exitCode": 0, "model": "order", "unseen": 5, "limit": 200000,
+  "counts": { "traces": 12, "explained": 11, "broken": 0, "notExplained": 1, "notJudged": 0, "empty": 0 },
+  "traces": [ { "name": "approve an order", "outcome": "not_explained", "reason": null, "events": 4, "broken": [], "notJudged": [],
+    "groups": [ { "ids": [], "explained": false, "gaveUp": false, "path": [ { "line": 2, "step": "submit on o-17 by customer" } ],
+      "next": [ { "line": 3, "event": "…", "why": "…" } ] } ] } ] }
+```
+
+`outcome` is `explained`, `broken`, `not_explained`, `not_judged` (with the `reason`) or `empty`.
+A trace's `notJudged` lists rules. `broken` lists `rule`, `line` and `seen`. A step of `path` whose `line` is null was
+not in the trace. `ids` is empty when all ids were judged together.
 
 ### `statewalk.contract/1`
 

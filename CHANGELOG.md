@@ -10,6 +10,9 @@
 - **`statewalk serve` makes each scenario a test of its own in testwalk.** It speaks testwalk's driver protocol, so testwalk can select,
   order, run again and resume single scenarios. A result counts only while the model, the scenario, the driver command and, with `--build`,
   the driver's build are the same.
+- **`statewalk explain` checks an execution something else drove.** The product or its tests write what happened as JSON lines, and statewalk
+  looks for a path of the model that fits, with overlapping events and steps nobody saw. What no path fits is "not explained", neither pass nor
+  failure; only a state that breaks a rule by itself exits 1.
 - **`statewalk gen` no longer searches again for the path of every scenario.** It reads the path off the exploration it has just made, so
   a large model's scenarios no longer cost the square of its worlds. What it writes is unchanged.
 

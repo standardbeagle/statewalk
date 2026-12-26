@@ -1,6 +1,6 @@
 # One model, several binders
 
-Status: accepted. Steps 1 (`binders.kdl`, `place`, `run --binder`) and 2 (`run --variants`) are built; what follows them in "Steps" is not. It builds on
+Status: accepted. Steps 1 to 4 are built; what follows them in "Steps" is not. It builds on
 [variants](variants.md).
 
 ## The rule
@@ -85,6 +85,9 @@ its test harness, writes events:
 | explained | at least one order of the events, with unseen steps, is a path of the model |
 | broken | an observed state breaks an invariant by itself, in whatever order |
 | not explained | no such path was found: the longest explained part and the next event are shown |
+
+A state alone seldom breaks a rule that counts, so an event may also say what was seen of several instances at one moment (`states`). An action
+whose reply was lost has the outcome `unknown`. A trace with no event is `empty`, never explained.
 
 *Not explained* is neither pass nor fail. The model may be too narrow, an event may be missing, or the product may be wrong; a
 person decides. It has its own count and does not change the exit code.
