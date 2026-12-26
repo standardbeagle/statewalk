@@ -47,7 +47,7 @@ public static class Semantics
     /// <summary>
     /// What an enabled step does: its action, then each that follows, one at a time in declaration order, until none is
     /// enabled. Each reads the world the one before it left. A chain that comes back to a world it has been in ends there:
-    /// it would never end, and <see cref="Undecided"/> says so. Empty when the model does not enable the step.
+    /// it would never end, and <see cref="FollowOrders"/> says so. Empty when the model does not enable the step.
     /// </summary>
     public static IReadOnlyList<Taken> Take(Model.Model model, World world, ActionDef action, string instance)
     {
@@ -77,34 +77,30 @@ public static class Semantics
     public const string Endless = "endless-follow", Ambiguous = "ambiguous-follow";
 
     /// <summary>
-    /// Why the model does not decide what follows from the world an action left: it goes on for ever (<see cref="Endless"/>),
-    /// or another order ends elsewhere (<see cref="Ambiguous"/>). Null when it does.
+    /// Whether anything that is looked at would differ had a follower not been taken: what stands after all that follows the
+    /// action, against what would stand if a product never did this one. The world and the data are those the action alone left.
     /// </summary>
-    public static string? Undecided(Model.Model model, World after, DataValues data)
+    public static bool Shows(Model.Model model, World moved, DataValues data, Step follower, Func<int, bool> seesInstance, Func<int, bool> seesSlot)
     {
-        if (!model.HasFollows) return null;
-        var ends = new HashSet<(World, DataValues)>();
-        var seen = new HashSet<(World, DataValues)>();
-        var path = new HashSet<World>();
-        // Guards read no data, so a chain is endless as soon as a world comes back, whatever its data.
-        bool Ends(World w, DataValues d)
+        (World World, DataValues Data) End(Step? left)
         {
-            if (!path.Add(w)) return false;
-            if (seen.Add((w, d)))
+            var (w, d) = (moved, data);
+            var been = new HashSet<World> { w };
+            while (Following(model, w).FirstOrDefault(s => s != left) is { } next)
             {
-                var next = Following(model, w).ToList();
-                if (next.Count == 0) ends.Add((w, d));
-                foreach (var s in next)
-                    if (!Ends(Move(model, w, s.Action, s.Instance), DataSemantics.Move(model, w, d, s.Action, s.Instance, null, null))) return false;
+                (w, d) = (Move(model, w, next.Action, next.Instance), DataSemantics.Move(model, w, d, next.Action, next.Instance, null, null));
+                if (!been.Add(w)) break;
             }
-            path.Remove(w);
-            return true;
+            return (w, d);
         }
-        return !Ends(after, data) ? Endless : ends.Count > 1 ? Ambiguous : null;
+        var (all, less) = (End(null), End(follower));
+        string Looks(World w, int i) => model.Machine(model.Instances[i].Machine).State(w[i]).ObserveAs;
+        return Enumerable.Range(0, model.Instances.Count).Any(i => seesInstance(i) && Looks(all.World, i) != Looks(less.World, i))
+            || Enumerable.Range(0, model.DataSlots.Count).Any(i => seesSlot(i) && !Values.Agree(model.DataSlots[i].Field, all.Data[i], less.Data[i]));
     }
 
     /// <summary>The world after the action alone, which must be enabled.</summary>
-    private static World Move(Model.Model model, World world, ActionDef action, string instance)
+    internal static World Move(Model.Model model, World world, ActionDef action, string instance)
     {
         var i = model.IndexOf(instance);
         var next = world.With(i, MoveFor(action, world[i])!.To);
@@ -241,7 +237,7 @@ public sealed class StateSpace
         var queue = new Queue<World>();
         queue.Enqueue(start);
         var brokenSeen = new HashSet<string>();
-        var follows = model.HasFollows;
+        var orders = model.HasFollows ? new FollowOrders(model, limit) : null;
         while (queue.Count > 0)
         {
             var w = queue.Dequeue();
@@ -255,8 +251,8 @@ public sealed class StateSpace
                 any = true;
                 if (can?.Invoke(w, step) == false) continue;
                 // Whether the order decides over data as well is for DataSpace to find, which has the data.
-                if (follows && Semantics.Take(model, w, step.Action, step.Instance)[0].After is var moved
-                    && Semantics.Undecided(model, moved, model.InitialData) is { } kind && (kind == Semantics.Endless || !model.HasData) && brokenSeen.Add(kind))
+                if (orders != null && Semantics.Move(model, w, step.Action, step.Instance) is var moved
+                    && orders.Undecided(moved, null) is { } kind && brokenSeen.Add(kind))
                     space.Violations.Add(new Violation(kind, kind, moved, [.. space.PathTo(w), step]));
                 space.Edges.Add(new Edge(w, step, next));
                 if (space._parents.ContainsKey(next)) continue;
@@ -271,6 +267,7 @@ public sealed class StateSpace
             if (!any && !Semantics.Settled(model, w) && !Semantics.AtCapacity(model, w))
                 space.Violations.Add(new Violation("deadlock", "NoDeadlock", w, space.PathTo(w)));
         }
+        space.Truncated |= orders?.Truncated == true;
         return space;
     }
 

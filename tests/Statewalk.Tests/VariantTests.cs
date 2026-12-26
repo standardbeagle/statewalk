@@ -140,7 +140,7 @@ public class VariantTests : IDisposable
     public void Expect_is_needed_and_names_a_rule_of_the_variant()
     {
         Assert.Equal("no two, ever", Assert.Single(ModelLoader.Parse(With("""add { invariant "no two, ever" "d is Open"; }""", "no two, ever")).Variants[0].Expect));
-        Assert.Contains("rename the invariant", Problem("""add { invariant "deadlock" "d is Open"; }""", "deadlock"));
+        Assert.Contains("rename the rule", Problem("""add { invariant "deadlock" "d is Open"; }""", "deadlock"));
         Assert.Contains("it needs expect=", Problem("""remove "Guest.leave" """, ""));
         Assert.Contains("expect names 'no-such-rule'", Problem("""remove "Guest.leave" """, "no-such-rule"));
         Assert.Contains("has no variant 'w' (it has v)", Assert.Throws<ModelException>(() => ModelLoader.Parse(With("""remove "Guest.leave" """), "door.kdl", "w")).Message);

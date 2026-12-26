@@ -277,12 +277,14 @@ public sealed record Model(
     {
         get
         {
-            foreach (var m in Machines)
-            foreach (var a in m.Actions)
-                if (a.Follows) return true;
-            return false;
+            // Asked at every step. A copy of the model with other machines brings the old answer along, so it says for which it holds.
+            var known = _follows;
+            if (known == null || !ReferenceEquals(known.Item1, Machines)) _follows = known = Tuple.Create(Machines, Actions.Any(a => a.Follows));
+            return known.Item2;
         }
     }
+
+    private Tuple<IReadOnlyList<MachineDef>, bool>? _follows;
 
     public MachineDef Machine(string name) => Machines.First(m => m.Name == name);
 

@@ -143,7 +143,9 @@ public static class TlaExport
                     string cases;
                     if (a.Moves.All(mv => !mv.Effects.Any(Hits)))
                     {
-                        var effects = a.Effects.Where(Hits).ToList();
+                        // Where two would change it from the same state the later wins, as in Semantics.Move, and CASE may take either.
+                        var hits = a.Effects.Where(Hits).ToList();
+                        var effects = hits.Where((e, i) => !hits.Skip(i + 1).Any(later => later.From == e.From)).ToList();
                         if (effects.Count == 0) continue;
                         cases = string.Join(" [] ", effects.Select(e => $"{ov} = {Q(e.From)} -> {Q(e.To)}"));
                     }

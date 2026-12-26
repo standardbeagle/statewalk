@@ -67,21 +67,32 @@ public sealed class BinderSpace
         Space = StateSpace.Explore(Model, can: (w, s) => Semantics.MoveFor(s.Action, w[Model.IndexOf(s.Instance)])!.HasSurface(binder.Adapter));
         var taken = new Dictionary<string, Edge>(StringComparer.Ordinal);
         var touches = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        // What follows a step is shown by that step, and seen only by who observes all that the step changes.
-        var edges = Space.Edges.SelectMany(e =>
+        var edges = new List<(Edge Edge, string Key)>();
+        var follows = Model.HasFollows;
+        var shown = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var e in Space.Edges)
         {
+            if (!follows)
+            {
+                var own = LocalTransition.Of(Model, e.From, e.Step);
+                edges.Add((e, own.ToString()));
+                if (taken.TryAdd(edges[^1].Key, e)) touches[edges[^1].Key] = Semantics.Touches(Model, e.Step.Action, own.From);
+                continue;
+            }
+            // What follows a step is shown by that step, and seen only by who observes all that the step changes. The first
+            // such step is kept, or a later one that shows more of the transition.
             var all = Semantics.Take(Model, e.From, e.Step.Action, e.Step.Instance);
             var changed = Semantics.Touches(Model, all);
-            return all.Select(t => (Edge: e, Touches: changed, Key: LocalTransition.Of(Model, t.Before, t.Step).ToString()));
-        }).ToList();
-        foreach (var (e, changed, key) in edges)
-        {
-            if (!taken.TryAdd(key, e))
+            var sees = changed.All(binder.CanObserve);
+            foreach (var t in all)
             {
-                if (touches[key].All(binder.CanObserve) || !changed.All(binder.CanObserve)) continue;
-                taken[key] = e;
+                var key = LocalTransition.Of(Model, t.Before, t.Step).ToString();
+                edges.Add((e, key));
+                if (shown.Contains(key)) continue;
+                var shows = sees && (!t.Step.Action.Follows || Semantics.Shows(Model, all[0].After, Model.InitialData, t.Step, i => binder.CanObserve(Model.Instances[i].Machine), i => binder.CanObserve(Model.DataSlots[i].Instance.Machine)));
+                if (shows) shown.Add(key);
+                if (taken.TryAdd(key, e) || shows || sees && !touches[key].All(binder.CanObserve)) (taken[key], touches[key]) = (e, changed);
             }
-            touches[key] = changed;
         }
         Transitions = taken.Where(t => touches[t.Key].All(binder.CanObserve)).ToDictionary(StringComparer.Ordinal);
         Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
@@ -95,7 +106,7 @@ public sealed class BinderSpace
             if (!reads.All(binder.CanObserve)) continue;
             var disturb = taken.Keys.Where(t => touches[t].Overlaps(reads)).ToHashSet(StringComparer.Ordinal);
             var after = new Dictionary<string, Edge>(StringComparer.Ordinal);
-            foreach (var (e, _, key) in edges)
+            foreach (var (e, key) in edges)
                 if (disturb.Contains(key) && !after.ContainsKey(key) && Semantics.HasSubject(Model, inv, e.To)) after[key] = e;
             if (after.Count > 0) invariants[inv.Name] = after;
         }
@@ -166,7 +177,8 @@ public sealed class Placement
                     var t = transitions[o.Key];
                     var a = Def(t.Machine, t.Action);
                     if (a.Follows) return $"{a.Machine}.{a.Name} follows by itself, and no binder that gets to what it follows observes all that changes";
-                    return Action(a, Semantics.Touches(model, a, t.From));
+                    return Action(a, !model.HasFollows ? Semantics.Touches(model, a, t.From) : space.Edges.Where(e => e.Step.Action == a && LocalTransition.Of(model, e.From, e.Step) == t)
+                        .SelectMany(e => Semantics.Touches(model, Semantics.Take(model, e.From, e.Step.Action, e.Step.Instance))).ToHashSet(StringComparer.Ordinal));
                 case ObligationKind.Refusal:
                     var p = refusals[o.Key];
                     return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(model, p.Step.Action));
