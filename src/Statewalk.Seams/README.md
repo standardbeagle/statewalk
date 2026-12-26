@@ -11,7 +11,7 @@ Seams.At("lease.proven");
 
 ```xml
 <!-- The product's project. Build with -p:StatewalkSeams=true to keep the points (the driver's build). -->
-<PackageReference Include="Statewalk.Seams" Version="1.4.0" PrivateAssets="all" />
+<PackageReference Include="Statewalk.Seams" Version="1.5.0" PrivateAssets="all" />
 ```
 
 ```csharp
