@@ -15,13 +15,14 @@ internal sealed class Resolver(Model model, List<string> problems)
 {
     /// <param name="Self">The instance <c>self</c> stands for, where that is not whichever acts: in a let read from another record.</param>
     /// <param name="It">The record looked at, inside an <see cref="Over"/> or a change.</param>
-    private sealed record Scope(MachineDef? Machine, ActionDef? Action, string Where, string? Self = null, InstanceDef? It = null, int Depth = 0);
+    /// <param name="Reading">The lets being written out here, outermost first.</param>
+    private sealed record Scope(MachineDef? Machine, ActionDef? Action, string Where, string? Self = null, InstanceDef? It = null, IReadOnlyList<LetDef>? Reading = null);
 
     public Model Run()
     {
         var file = model.SourceFile;
         foreach (var m in model.Machines)
-        foreach (var l in m.Lets) Names(l.Expr, new Scope(m, null, $"{file}:{l.Line}: let '{m.Name}.{l.Name}'"));
+        foreach (var l in m.Lets) Names(l.Expr, new Scope(m, null, $"{file}:{l.Line}: let '{m.Name}.{l.Name}'", Reading: [l]));
         var machines = model.Machines.Select(m => m with
         {
             States = [.. m.States.Select(s => s.When == null ? s : s with { When = Condition(s.When, new Scope(m, null, $"{file}: state '{m.Name}.{s.Name}'")) })],
@@ -108,8 +109,10 @@ internal sealed class Resolver(Model model, List<string> problems)
 
     private Expr Let(LetDef l, MachineDef of, string? self, Scope scope)
     {
-        if (scope.Depth < 20) return Names(l.Expr, new Scope(of, null, scope.Where, self, null, scope.Depth + 1));
-        problems.Add($"{scope.Where}: let '{l.Name}' reads itself");
+        var reading = scope.Reading ?? [];
+        if (!reading.Contains(l)) return Names(l.Expr, new Scope(of, null, scope.Where, self, null, [.. reading, l]));
+        var problem = $"{scope.Where}: let '{l.Name}' reads itself";
+        if (!problems.Contains(problem)) problems.Add(problem);
         return new BoolLit(false);
     }
 

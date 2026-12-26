@@ -205,7 +205,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
                 }
             if (reason == Probe.Wait && !RefuseInsteadOfWaiting.Contains(action.Name)) return new Reply { Result = "waiting" };
             var role = model.Actor(r.Actor!)!.Role;
-            return Refuse(new Probe(step, reason!, _world[model.IndexOf(r.Instance!)], role).ExpectedCode(r.Args), "the fake refuses");
+            return Refuse(new Probe(step, reason!, _world[model.IndexOf(r.Instance!)], role).In(model, _world).ExpectedCode(r.Args), "the fake refuses");
         }
         if (RefuseAllowed.Contains(action.Name)) return new Reply { Result = "refused", Code = "bug", Message = "the fake refuses an allowed action" };
         if (DropEffects.Contains(action.Name))
