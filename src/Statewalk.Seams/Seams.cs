@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json.Nodes;
 
 namespace Statewalk.Seams;
 
@@ -12,6 +14,10 @@ namespace Statewalk.Seams;
 /// with <c>-p:StatewalkSeams=true</c> (the package's targets define the symbol) keeps them, and there a point does
 /// nothing until a driver arms it: in-process through a <see cref="SeamControl"/>, or across processes through a
 /// <see cref="SeamDirectory"/> the process was started with (<see cref="DirectoryVariable"/>).
+/// </para>
+/// <para>
+/// <see cref="Probe"/> is the second seam: it says what the product holds inside, which a driver hands on as the second
+/// reading of an observe. It is compiled out the same way.
 /// </para>
 /// </summary>
 public static class Seams
@@ -29,12 +35,47 @@ public static class Seams
     public static readonly TimeSpan MaxPause = TimeSpan.FromMinutes(2);
 
     private static Action<string>? s_hook;
+    private static Action<string, JsonNode?>? s_probeHook;
 
     internal static Action<string>? Hook
     {
         get => Volatile.Read(ref s_hook);
         set => Volatile.Write(ref s_hook, value);
     }
+
+    internal static Action<string, JsonNode?>? ProbeHook
+    {
+        get => Volatile.Read(ref s_probeHook);
+        set => Volatile.Write(ref s_probeHook, value);
+    }
+
+    /// <summary>
+    /// Says what the product holds inside, under a name such as <c>$"order.{id}.state"</c>. The driver reads the last value of a name
+    /// (<see cref="SeamControl.TryProbed"/>, <see cref="SeamDirectory.TryProbed"/>). It never stops the thread. The value is
+    /// taken at the call: text, a truth value, a number or an enum's name; anything else as its invariant text. Removed by the
+    /// compiler, with its arguments, unless <see cref="Symbol"/> is defined in the calling project.
+    /// </summary>
+    [Conditional(Symbol)]
+    public static void Probe(string name, object? value)
+    {
+        if (ProbeHook is { } hook) hook(name, Node(value));
+        else if (Environment.GetEnvironmentVariable(DirectoryVariable) is { Length: > 0 } directory) ProbeFiles.Write(directory, name, Node(value));
+    }
+
+    internal static JsonNode? Node(object? value) => value switch
+    {
+        null => null,
+        string s => JsonValue.Create(s),
+        bool b => JsonValue.Create(b),
+        Enum e => JsonValue.Create(e.ToString()),
+        sbyte or byte or short or ushort or int or uint or long => JsonValue.Create(Convert.ToInt64(value, CultureInfo.InvariantCulture)),
+        ulong u and <= long.MaxValue => JsonValue.Create((long)u),
+        // 12.00 is 12: a whole amount from a database is the int a model has. JSON has no word for NaN and infinity, which are given as text.
+        decimal d when decimal.Truncate(d) == d && d is >= long.MinValue and <= long.MaxValue => JsonValue.Create((long)d),
+        decimal d => JsonValue.Create(d),
+        float or double when double.IsFinite(Convert.ToDouble(value, CultureInfo.InvariantCulture)) => JsonValue.Create(Convert.ToDouble(value, CultureInfo.InvariantCulture)),
+        _ => JsonValue.Create(Convert.ToString(value, CultureInfo.InvariantCulture)),
+    };
 
     /// <summary>
     /// A pause point. The thread that reaches it stops here when a driver armed <paramref name="point"/> for its actor,

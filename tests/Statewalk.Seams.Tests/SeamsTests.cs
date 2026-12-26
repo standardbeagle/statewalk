@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Statewalk.Seams.Sample;
 using Statewalk.Seams.Sample.Plain;
 
@@ -66,6 +67,58 @@ public sealed class SeamControlTests
     }
 
     [Fact]
+    public async Task The_last_probed_value_is_read_and_a_new_controller_knows_none_of_it()
+    {
+        var counter = new RacyCounter();
+        using (var seams = new SeamControl())
+        {
+            Assert.False(seams.TryProbed("counter.value", out _));
+            await counter.IncrementAsync();
+            await seams.Run("A", counter.IncrementAsync);
+            Assert.True(seams.TryProbed("counter.value", out var value));
+            Assert.Equal(2, value!.GetValue<long>());
+        }
+        await counter.IncrementAsync();
+        using var next = new SeamControl();
+        Assert.False(next.TryProbed("counter.value", out _));
+    }
+
+    // An actor the last scenario let go goes on while the next one runs: what it says is not the next one's.
+    [Fact]
+    public async Task An_actor_of_a_disposed_controller_probes_nothing_into_the_next_one()
+    {
+        var old = new SeamControl();
+        var next = new TaskCompletionSource();
+        var late = old.Run("A", async () =>
+        {
+            await next.Task;
+            Seams.ProbeHook!("counter.value", 7);
+        });
+        old.Dispose();
+        using var seams = new SeamControl();
+        next.SetResult();
+        await late;
+        Assert.False(seams.TryProbed("counter.value", out _));
+    }
+
+    [Fact]
+    public void A_probed_value_is_taken_as_the_kind_a_model_field_has()
+    {
+        Assert.Null(Seams.Node(null));
+        Assert.Equal("\"Parked\"", Seams.Node(SettleKind.Parked)!.ToJsonString());
+        Assert.Equal("true", Seams.Node(true)!.ToJsonString());
+        Assert.Equal(3, Seams.Node((byte)3)!.GetValue<long>());
+        Assert.Equal(3, Seams.Node(3UL)!.GetValue<long>());
+        Assert.Equal("18446744073709551615", Seams.Node(ulong.MaxValue)!.GetValue<string>());
+        Assert.Equal("1.5", Seams.Node(1.5m)!.ToJsonString());
+        Assert.Equal("12", Seams.Node(12.00m)!.ToJsonString());
+        Assert.Equal("0.5", Seams.Node(0.5f)!.ToJsonString());
+        Assert.Equal("NaN", Seams.Node(double.NaN)!.GetValue<string>());
+        Assert.Equal("Infinity", Seams.Node(float.PositiveInfinity)!.GetValue<string>());
+        Assert.Equal("\"02:00:00\"", Seams.Node(TimeSpan.FromHours(2))!.ToJsonString());
+    }
+
+    [Fact]
     public async Task Disposing_the_controller_lets_every_parked_actor_go()
     {
         var counter = new RacyCounter();
@@ -103,6 +156,58 @@ public sealed class SeamDirectoryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_process_s_probes_are_read_whole_by_name_until_they_are_cleared()
+    {
+        using var seams = new SeamDirectory(_dir.FullName);
+        const string name = "order.a/b: 1.state";
+        Assert.False(seams.TryProbed(name, out _));
+
+        // Read while it is written: always a whole value, and never an older one than the last seen.
+        var writing = Task.Run(() => { for (var k = 1; k <= 300; k++) ProbeFiles.Write(seams.Path, name, k); });
+        long last = 0;
+        while (!writing.IsCompleted)
+        {
+            if (!seams.TryProbed(name, out var now)) continue;
+            Assert.True(now!.GetValue<long>() >= last);
+            last = now.GetValue<long>();
+        }
+        await writing;
+        Assert.True(seams.TryProbed(name, out var value));
+        Assert.Equal(300, value!.GetValue<long>());
+
+        // Names that differ in case alone, and one longer than a file name may be, are names of their own.
+        ProbeFiles.Write(seams.Path, name.ToUpperInvariant(), 1);
+        ProbeFiles.Write(seams.Path, new string('x', 400), 2);
+        Assert.True(seams.TryProbed(name, out value));
+        Assert.Equal(300, value!.GetValue<long>());
+
+        ProbeFiles.Write(seams.Path, name, null);
+        Assert.True(seams.TryProbed(name, out value));
+        Assert.Null(value);
+        seams.ClearProbes();
+        Assert.False(seams.TryProbed(name, out _));
+        Assert.Empty(Directory.EnumerateFiles(seams.Path, "*", SearchOption.AllDirectories));
+    }
+
+    // The product's own call in a process the driver started: no controller there, only the directory in its environment.
+    [Fact]
+    public async Task A_product_started_with_the_directory_writes_its_probes_there()
+    {
+        using var seams = new SeamDirectory(_dir.FullName);
+        Environment.SetEnvironmentVariable(Seams.DirectoryVariable, seams.Path);
+        try { await new RacyCounter().IncrementAsync(); }
+        finally { Environment.SetEnvironmentVariable(Seams.DirectoryVariable, null); }
+        Assert.True(seams.TryProbed("counter.value", out var value));
+        Assert.Equal(1, value!.GetValue<long>());
+        // Beside the pause points' files and not among them: their watchers must not hear of it.
+        Assert.Empty(Directory.EnumerateFiles(seams.Path));
+    }
+
+    [Fact]
+    public void A_probe_after_the_driver_s_directory_is_gone_does_not_break_the_product() =>
+        ProbeFiles.Write(Path.Combine(_dir.FullName, "gone"), "order.state", JsonValue.Create("Paid"));
+
+    [Fact]
     public async Task Another_actor_and_an_unarmed_point_do_not_park()
     {
         using var seams = new SeamDirectory(_dir.FullName);
@@ -121,15 +226,24 @@ public sealed class SeamsAbsenceTests
 {
     // The proof a product ships with no pause point: here a normal build of a project that calls Seams.At.
     [Fact]
-    public void A_normal_build_carries_no_pause_point_not_even_the_reference() =>
-        SeamsAbsence.Assert(typeof(PlainCounter).Assembly.Location, ["plain.counter.read"]);
+    public void A_normal_build_carries_no_pause_point_and_no_probe_not_even_the_reference() =>
+        SeamsAbsence.Assert(typeof(PlainCounter).Assembly.Location, ["plain.counter.read", "plain.counter.value"]);
+
+    [Fact]
+    public void A_normal_build_does_not_even_work_out_what_a_probe_would_say()
+    {
+        var counter = new PlainCounter();
+        counter.Increment();
+        Assert.Equal((1, 0), (counter.Value, counter.Looks));
+    }
 
     [Fact]
     public void A_seams_build_is_caught_carrying_them()
     {
-        var findings = SeamsAbsence.Findings(typeof(RacyCounter).Assembly.Location, ["counter.read"]);
+        var findings = SeamsAbsence.Findings(typeof(RacyCounter).Assembly.Location, ["counter.read", "counter.value"]);
         Assert.Contains(findings, f => f.Contains("references the Statewalk.Seams assembly"));
         Assert.Contains(findings, f => f.Contains("'counter.read'"));
+        Assert.Contains(findings, f => f.Contains("'counter.value'"));
         Assert.Throws<SeamsPresentException>(() => SeamsAbsence.Assert(typeof(RacyCounter).Assembly.Location));
     }
 }

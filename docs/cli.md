@@ -326,6 +326,10 @@ With `--variants`, `variants` holds one object per variant: `name`, `model` (the
 
 Only a driver fault and an invalid scenario are `error`.
 
+Each scenario also has `findings`, one per difference between the driver's two readings of an instance:
+`{ "kind": "probe-disagrees", "what": "o1.total", "shown": "12", "inside": "11", "after": "after pay o1 by cara" }`. `summary.findings` counts them.
+They change no `outcome` and no exit code. `serve` writes them to stderr.
+
 `failure.kind` is one of `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
 `refusal-changed-data`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
 `unsupported`, `fixture-unsupported`, `no-surface`, `driver-fault`, `invalid-scenario`.
@@ -374,6 +378,8 @@ on the values used), and it reads `the run took this path`.
 - A refusal's `code` is the code the model expects (null when it names none). `codeChecked` is true when a
   run checked it, false when the adapter could not see it (`uncoded`), and null when no run reached it.
 - `unsupportedSteps` lists allowed steps the driver could not perform, as `Machine.action@State`.
+- `probes` counts, per `Machine.state` and `Machine.field` a driver read inside the product, how often that was `compared` with the public
+  reading and how often it was `notCompared` because the public reading, or the model, has no such field.
 - `params.total` counts each parameter's generation values. `data` counts, per `Machine.field`, the
   observations that compared it and those of an existing instance that left it out.
 
@@ -449,7 +455,7 @@ JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it
 `reset {fixture}`, `perform {machine, action, instance, actor, role, args, expect}`,
 `advance {machine, action, instance, actor, role, args, expect, clockBy, clockTo}`,
 `observe {machine, instance}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
-`refused` (`code`, `uncoded`), `unsupported`, `fault`; an observe reply carries `state` and `fields`. The
+`refused` (`code`, `uncoded`), `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
 
 - **reset** may answer `unsupported` when the build cannot set up the fixture: the scenario is
@@ -461,6 +467,11 @@ README's "A driver" section has the semantics.
   hello reply lists `clock` in `capabilities`; otherwise, or when the driver answers `unsupported` (the
   build exposes no test clock), the scenario is `not_checked` (`unsupported`). `refused` to time passing is
   a driver fault. A DriverKit handler that does not override `AdvanceAsync` answers `unsupported`.
+- **probe**: `"probe": {"state": "Paid", "fields": {"total": 12}}` on an observe reply is the same instance read inside the product, at the same
+  moment. It is compared with the reply's own `state` and `fields`, within a field's tolerance, never with the model. A difference is a finding,
+  `probe-disagrees`: it is printed, and the scenario's verdict and the exit code stay as they are. A state the public reading cannot tell from others (the
+  same `observe-as`) agrees. What only one of the two readings has is counted as not compared, and a
+  `probe` that is not of this shape is a finding too.
 - **no surface**: a move marked `surface="api"` is never sent on another adapter (see the README's
   model reference).
 

@@ -5,7 +5,7 @@ using System.Text;
 namespace Statewalk.Seams;
 
 /// <summary>
-/// The proof that a build carries no pause point: its assembly references nothing of Statewalk.Seams (no assembly
+/// The proof that a build carries no pause point and no probe: its assembly references nothing of Statewalk.Seams (no assembly
 /// reference, no type reference) and holds none of the points' names, in its string literals or anywhere in its
 /// bytes. Call it from a test over the assembly a normal build makes, the one that ships:
 /// <code>[Fact] public void A_normal_build_carries_no_pause_point() =&gt;
@@ -15,7 +15,7 @@ public static class SeamsAbsence
 {
     private const string Package = "Statewalk.Seams";
 
-    /// <summary>What in <paramref name="assemblyPath"/> says pause points were compiled in; empty when none.</summary>
+    /// <summary>What in <paramref name="assemblyPath"/> says pause points or probes were compiled in; empty when none. <paramref name="points"/> takes their names, of one whose name is put together the fixed part.</summary>
     public static IReadOnlyList<string> Findings(string assemblyPath, IEnumerable<string>? points = null)
     {
         var findings = new List<string>();
@@ -44,7 +44,7 @@ public static class SeamsAbsence
         {
             // Metadata names are UTF-8, string literals UTF-16: neither may hold a point's name.
             if (bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(point)) >= 0 || bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(point)) >= 0)
-                findings.Add($"it holds the pause point name '{point}'");
+                findings.Add($"it holds the pause point or probe name '{point}'");
         }
         return findings;
     }
@@ -53,7 +53,7 @@ public static class SeamsAbsence
     public static void Assert(string assemblyPath, IEnumerable<string>? points = null)
     {
         if (Findings(assemblyPath, points) is { Count: > 0 } found)
-            throw new SeamsPresentException($"{Path.GetFileName(assemblyPath)} carries pause points, which only a build with "
+            throw new SeamsPresentException($"{Path.GetFileName(assemblyPath)} carries pause points or probes, which only a build with "
                 + $"-p:StatewalkSeams=true ({Seams.Symbol}) may: {string.Join("; ", found)}");
     }
 }

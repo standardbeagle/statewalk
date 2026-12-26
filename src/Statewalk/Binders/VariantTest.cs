@@ -248,19 +248,22 @@ public sealed class VariantTest
     public async Task<ScenarioResult> RunAsync(VariantCase c, IDriver driver, RunOptions options, CancellationToken ct = default)
     {
         var clock = Stopwatch.StartNew();
-        ScenarioResult Result(Outcome outcome, Failure? failure, IEnumerable<string> performed) => new(c.Name, "variants", outcome, failure, [.. performed], clock.Elapsed);
+        var disagreements = new List<Disagreement>();
+        ScenarioResult Result(Outcome outcome, Failure? failure, IEnumerable<string> performed) => new(c.Name, "variants", outcome, failure, [.. performed], clock.Elapsed) { Disagreements = disagreements };
         Failure Because(string kind, string message) => new(kind, message, c.At, [], [], [], null, []);
         ScenarioResult NotChecked(string why, IEnumerable<string> performed) => Result(Outcome.NotChecked, Because("not-testable", why), performed);
 
         if (c.Untestable != null) return NotChecked(c.Untestable, []);
         options = options with { Binder = _binder, Adapter = _adapter, ConfirmRepro = false, Refusals = false };
         var control = await new ScenarioRunner(_model, driver, options, new Coverage()).RunAsync(c.Control!, ct);
+        disagreements.AddRange(control.Disagreements);
         var performed = control.Performed.Select(p => $"as the model: {p}").ToList();
         if (control.Outcome != Outcome.Passed)
             return Result(control.Outcome, control.Failure! with { Message = $"the path does not even run as the model has it, so it says nothing of the variant: {control.Failure!.Message}" }, performed);
         if (control.NotChecked is { Count: > 0 } left) return NotChecked(left[0], performed);
 
-        var wrong = await new ScenarioRunner(c.WrongModel!, driver, options, new Coverage()).RunAsync(c.Wrong!, ct);
+        var wrong = await new ScenarioRunner(c.WrongModel!, driver, options with { Product = _model }, new Coverage()).RunAsync(c.Wrong!, ct);
+        disagreements.AddRange(wrong.Disagreements.Except(control.Disagreements));
         performed.AddRange(wrong.Performed.Select(p => $"as the variant: {p}"));
         switch (wrong.Outcome)
         {

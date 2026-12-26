@@ -6,6 +6,9 @@ using Statewalk.Driver;
 //
 // It serves two binders (samples/order/binders.kdl): `domain`, the default, calls the service itself; `api` goes through the
 // routes in front of it. ORDER_BUG=no-revise-route leaves a route out: nothing the domain can show, and the api's wiring does.
+//
+// The api binder also reads the service itself, as the probe of an observe. ORDER_BUG=stale-view makes the api show a submitted
+// order as a draft: the run fails, and the finding beside it says that the order inside is right.
 return await DriverHost.RunAsync(new OrderDriver(args is ["api"], Environment.GetEnvironmentVariable("ORDER_BUG")));
 
 /// <summary>The "product": a store of orders with its own rules, written separately from the model.</summary>
@@ -54,6 +57,8 @@ sealed class OrderApi(OrderService service, string? bug)
         var refusal = service.Change(n, verb, role);
         return refusal == null ? (200, null) : (409, refusal);
     }
+
+    public string? Get(int id) => service.Status(id) is "submitted" && bug == "stale-view" ? "draft" : service.Status(id);
 }
 
 sealed class OrderDriver(bool api, string? bug) : IDriverHandler
@@ -85,19 +90,23 @@ sealed class OrderDriver(bool api, string? bug) : IDriverHandler
 
     public Task<Reply> ObserveAsync(Request r, CancellationToken ct)
     {
-        var status = _ids.TryGetValue(r.Instance!, out var id) ? _service.Status(id) : null;
-        var state = status switch
-        {
-            null => "None",
-            "draft" => "Draft",
-            "submitted" => "Submitted",
-            "approved" => "Approved",
-            "rejected" => "Rejected",
-            "cancelled" => "Cancelled",
-            _ => status,
-        };
-        return Task.FromResult(DriverHost.Ok(state));
+        var known = _ids.TryGetValue(r.Instance!, out var id);
+        var inside = State(known ? _service.Status(id) : null);
+        return Task.FromResult(api
+            ? DriverHost.Ok(State(known ? new OrderApi(_service, bug).Get(id) : null)) with { Probe = new InsideReading(inside) }
+            : DriverHost.Ok(inside));
     }
+
+    private static string State(string? status) => status switch
+    {
+        null => "None",
+        "draft" => "Draft",
+        "submitted" => "Submitted",
+        "approved" => "Approved",
+        "rejected" => "Rejected",
+        "cancelled" => "Cancelled",
+        _ => status,
+    };
 
     public Task ShutdownAsync() => Task.CompletedTask;
 }

@@ -1,6 +1,6 @@
 # One model, several binders
 
-Status: accepted. Steps 1 to 4 are built; what follows them in "Steps" is not. It builds on
+Status: accepted. Steps 1 to 5 are built; what follows them in "Steps" is not. It builds on
 [variants](variants.md).
 
 ## The rule
@@ -97,6 +97,9 @@ person decides. It has its own count and does not change the exit code.
 An `observe` reply may carry a second reading, `probe`, taken inside the product. The public reading alone gives the verdict. Where the two
 differ, that is a finding of its own, `probe-disagrees`, and the scenario's verdict stays. `Statewalk.Seams` gets
 `Seams.Probe(name, value)`, compiled out of normal builds like its pause points, and `SeamsAbsence` proves that too.
+
+The probe is compared with the public reading, not with the model: a rule only the inside can see belongs to a binder that observes it. What
+one reading has and the other lacks is counted as not compared, so a probe that compares nothing shows.
 
 ## Templates
 

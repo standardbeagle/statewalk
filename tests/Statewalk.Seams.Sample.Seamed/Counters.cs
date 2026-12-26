@@ -14,6 +14,7 @@ public sealed class RacyCounter
         var seen = Volatile.Read(ref _value);
         Seams.At("counter.read");
         Volatile.Write(ref _value, seen + 1);
+        Seams.Probe("counter.value", seen + 1);
     });
 }
 

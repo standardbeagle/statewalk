@@ -722,6 +722,8 @@ public static class Program
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
         o.WriteLine($"{results.Count} scenarios: {Count(Outcome.Passed)} passed, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked" +
                     (notCheckedRefusals > 0 ? $"; {notCheckedRefusals} distinct expected refusals not checked" : ""));
+        if (results.Sum(r => r.Disagreements.Count) is > 0 and var differ)
+            o.WriteLine($"{differ} finding{(differ == 1 ? "" : "s")} ({Disagreement.Kind}) in {results.Count(r => r.Disagreements.Count > 0)} scenarios: what the product shows is not what it holds inside. No verdict changes by it.");
         o.WriteLine(coverage.Summary(space));
         var evidence = binder == null ? null : Evidence.Of(binder, digest, coverage);
         if (evidence != null)
@@ -783,6 +785,7 @@ public static class Program
                 var r = await test.RunAsync(c, driver, options);
                 results.Add(r);
                 o.WriteLine(r.Outcome == Outcome.Passed ? $"{r.Name}: {r.Performed[^1]}" : $"{r.Label} {r.Name}: {r.Failure!.Message}");
+                foreach (var d in r.Disagreements) o.WriteLine($"  {d}");
             }
             int Count(Outcome x) => results.Count(r => r.Outcome == x);
             o.WriteLine();
@@ -915,6 +918,7 @@ public static class Program
                 ["failed"] = Count(Outcome.Failed),
                 ["errors"] = Count(Outcome.Error),
                 ["notChecked"] = Count(Outcome.NotChecked),
+                ["findings"] = results.Sum(r => r.Disagreements.Count),
             },
             ["scenarios"] = new JsonArray(results.Select(r => (JsonNode?)ScenarioJson(r)).ToArray()),
         };
@@ -927,6 +931,7 @@ public static class Program
         ["outcome"] = r.JsonOutcome,
         ["seconds"] = Math.Round(r.Duration.TotalSeconds, 3),
         ["notChecked"] = Strings(r.NotChecked ?? []),
+        ["findings"] = new JsonArray(r.Disagreements.Select(d => (JsonNode?)new JsonObject { ["kind"] = Disagreement.Kind, ["what"] = d.What, ["shown"] = d.Shown, ["inside"] = d.Inside, ["after"] = d.After }).ToArray()),
         ["failure"] = r.Failure is not { } f ? null : new JsonObject
         {
             ["kind"] = f.Kind,
