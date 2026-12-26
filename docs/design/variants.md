@@ -1,6 +1,6 @@
 # Variants, and the expansion they share with templates
 
-Status: variants are being built; templates are designed here and not built.
+Status: variants are built. Templates are designed here and will not be built: [measured](binders.md#templates), they do not earn their place.
 
 ## The problem
 
@@ -79,7 +79,7 @@ each must break. `check --variants` fails when a variant breaks nothing, or not 
 Without `--variant` a model means what it meant before; its variants are still expanded and validated, so one that no
 longer fits is an error at once. Loading them costs parsing only, no exploration.
 
-## Templates (later)
+## Templates (not built)
 
 A template is the same kind of expansion, one step earlier:
 
