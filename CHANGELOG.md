@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`check`, `run` and `tlc` tell the terminal how far they are** (OSC 7501), once they have run for a second: states explored or scenarios
+  finished, then the result. Nothing is written when standard output is not a terminal.
+- **A stopped `run`, `serve` or `tlc` ends what it started.** SIGTERM left TLC's container running, and a driver that did not watch its input.
+  statewalk now ends them (end of input, SIGTERM, then SIGKILL) and exits 143, or 130 after Ctrl-C.
+- **A driver that does not exit after `bye` gets SIGTERM and 5 seconds before it is killed** (on Linux; elsewhere it is killed at once, as before).
+- `OSC7577_TOKEN`, a secret of the terminal, is no longer passed on to drivers and docker.
+
 ## 1.5.0 (2026-12-25)
 
 - **One model, several ways into the product: `binders.kdl`, `statewalk place` and `statewalk run --binder NAME`.** A binder is a driver

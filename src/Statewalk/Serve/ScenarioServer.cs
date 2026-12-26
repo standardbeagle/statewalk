@@ -68,7 +68,8 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
             await output.WriteLineAsync(reply.ToJsonString(Json).AsMemory(), ct);
             await output.FlushAsync(ct);
         }
-        while (await input.ReadLineAsync(ct) is { } line)
+        // A read of standard input that has begun does not end by the token.
+        while (await input.ReadLineAsync(ct).AsTask().WaitAsync(ct) is { } line)
         {
             if (line.Trim().Length == 0) continue;
             int id;

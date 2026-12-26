@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using Statewalk.Driver;
 using Statewalk.Export;
 
 namespace Statewalk.Tlc;
@@ -22,11 +23,11 @@ public static class TlcRunner
     public const string TlaToolsVersion = "1.8.0";
     public static string TlaToolsUrl => $"https://github.com/tlaplus/tlaplus/releases/download/v{TlaToolsVersion}/tla2tools.jar";
 
-    public static Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null) =>
+    public static Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null, CancellationToken ct = default) =>
         EnsureJarAsync(cacheDir, log, async () =>
         {
             using var http = new HttpClient();
-            return await http.GetByteArrayAsync(TlaToolsUrl);
+            return await http.GetByteArrayAsync(TlaToolsUrl, ct);
         });
 
     internal static async Task<string> EnsureJarAsync(string? cacheDir, TextWriter? log, Func<Task<byte[]>> fetch)
@@ -59,7 +60,7 @@ public static class TlcRunner
         var module = TlaExport.ModuleName(model);
         await File.WriteAllTextAsync(Path.Combine(outDir, module + ".tla"), TlaExport.Module(model), ct);
         await File.WriteAllTextAsync(Path.Combine(outDir, module + ".cfg"), TlaExport.Config(model), ct);
-        var jar = await EnsureJarAsync(log: log);
+        var jar = await EnsureJarAsync(log: log, ct: ct);
         var psi = new ProcessStartInfo("docker")
         {
             RedirectStandardOutput = true,
@@ -69,9 +70,19 @@ public static class TlcRunner
         foreach (var a in DockerArgs(outDir, jar, image, module, CallerUser(), Environment.GetEnvironmentVariable("TMAN_RUN_ID") ?? ""))
             psi.ArgumentList.Add(a);
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("docker did not start");
-        var stdout = p.StandardOutput.ReadToEndAsync(ct);
-        var stderr = p.StandardError.ReadToEndAsync(ct);
-        await p.WaitForExitAsync(ct);
+        // Read to the end, a stop included: a client that cannot write its output does not end.
+        var stdout = p.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderr = p.StandardError.ReadToEndAsync(CancellationToken.None);
+        try
+        {
+            await p.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // The client passes SIGTERM on to the container, which --rm then removes. Without it TLC would run on by itself.
+            await ProcessTree.EndAsync(p, TimeSpan.FromSeconds(8));
+            throw;
+        }
         var output = await stdout + await stderr;
         await File.WriteAllTextAsync(Path.Combine(outDir, "tlc.out"), output, ct);
         return Parse(output, p.ExitCode);

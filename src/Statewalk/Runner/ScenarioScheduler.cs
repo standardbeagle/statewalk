@@ -34,7 +34,8 @@ public sealed record ScheduledRun(IReadOnlyList<ScenarioResult> Results, Coverag
 /// after it exits, so each remaining scenario reports the fault itself, as a serial run does.
 /// </para>
 /// </summary>
-public sealed class ScenarioScheduler(Model.Model model, RunOptions options, TextWriter log, TextWriter? diagnostics = null)
+/// <param name="finished">Told how many scenarios are over, after each; by several drivers at once.</param>
+public sealed class ScenarioScheduler(Model.Model model, RunOptions options, TextWriter log, TextWriter? diagnostics = null, Action<int>? finished = null)
 {
     /// <summary>The most drivers one run starts (<c>--jobs</c>).</summary>
     public const int MaxJobs = 64;
@@ -51,6 +52,7 @@ public sealed class ScenarioScheduler(Model.Model model, RunOptions options, Tex
         var written = 0;
         var writeLock = new Lock();
         var abandoned = 0;
+        var ran = 0;
 
         static bool Exited(IDriver d) => d is IDriverLifetime { HasExited: true };
 
@@ -90,6 +92,7 @@ public sealed class ScenarioScheduler(Model.Model model, RunOptions options, Tex
                 o.WriteLine($"scenario: {s.Name}");
                 var r = await new ScenarioRunner(model, driver, options, coverages[w], o, probes).RunAsync(s, ct);
                 results[i] = r;
+                finished?.Invoke(Interlocked.Increment(ref ran));
                 o.WriteLine(Reports.Text(r));
                 if (!direct) WriteInOrder(i, o.ToString()!);
             }

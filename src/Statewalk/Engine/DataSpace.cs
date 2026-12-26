@@ -69,7 +69,8 @@ public sealed class DataSpace
     }
 
     /// <summary>Explores the model with its data; with <paramref name="can"/>, only by the steps it lets through.</summary>
-    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit, Func<World, Step, bool>? can = null)
+    /// <param name="seen">Told now and then how many states were explored.</param>
+    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null)
     {
         var space = new DataSpace(model);
         var start = new DataNode(model.Initial, model.InitialData);
@@ -83,6 +84,7 @@ public sealed class DataSpace
         {
             var n = queue.Dequeue();
             space.States.Add(n);
+            if (space.States.Count % 256 == 0) seen?.Invoke(space.States.Count);
             foreach (var inv in model.Invariants)
             {
                 var at = Semantics.BrokenFor(model, inv, n.World, n.Data);

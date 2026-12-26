@@ -232,7 +232,8 @@ public sealed class StateSpace
     private StateSpace(Model.Model model) => Model = model;
 
     /// <summary>Explores the model; with <paramref name="can"/>, only by the steps it lets through (what one binder is able to do).</summary>
-    public static StateSpace Explore(Model.Model model, int limit = DefaultLimit, Func<World, Step, bool>? can = null)
+    /// <param name="seen">Told now and then how many states were explored.</param>
+    public static StateSpace Explore(Model.Model model, int limit = DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null)
     {
         var space = new StateSpace(model);
         var start = model.Initial;
@@ -245,6 +246,7 @@ public sealed class StateSpace
         {
             var w = queue.Dequeue();
             space.States.Add(w);
+            if (space.States.Count % 256 == 0) seen?.Invoke(space.States.Count);
             foreach (var inv in Semantics.Broken(model, w))
                 if (brokenSeen.Add(inv.Name)) space.Violations.Add(new Violation("invariant", inv.Name, w, space.PathTo(w)));
             var any = false;
