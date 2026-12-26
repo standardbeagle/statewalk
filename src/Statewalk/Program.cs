@@ -108,13 +108,13 @@ public static class Program
             return args[0] switch
             {
                 "check" => Check(args[1..]),
-                "tlc" => await StoppableAsync(ct => TlcAsync(args[1..], ct)),
+                "tlc" => await StoppableAsync(stop => TlcAsync(args[1..], stop)),
                 "gen" => Gen(args[1..]),
-                "run" => await StoppableAsync(ct => RunAsync(args[1..], ct)),
+                "run" => await StoppableAsync(stop => RunAsync(args[1..], stop)),
                 "contract" => ContractCmd(args[1..]),
                 "expand" => Expand(args[1..]),
                 "place" => Place(args[1..]),
-                "serve" => await StoppableAsync(ct => ServeAsync(args[1..], ct)),
+                "serve" => await StoppableAsync(stop => ServeAsync(args[1..], stop)),
                 "explain" => Explain(args[1..]),
                 _ => throw new UsageException($"unknown command '{args[0]}'\n{Usage}"),
             };
@@ -151,12 +151,13 @@ public static class Program
     }
 
     /// <summary>Runs a command that starts processes: told to stop, it ends them and then exits as the signal would have ended it.</summary>
-    private static async Task<int> StoppableAsync(Func<CancellationToken, Task<int>> command)
+    private static async Task<int> StoppableAsync(Func<StopSignal, Task<int>> command)
     {
         using var stop = new StopSignal();
         try
         {
-            return await command(stop.Token);
+            var code = await command(stop);
+            return stop.Exit ?? code;
         }
         // Whatever it is: a driver that got the same Ctrl-C and died is no fault of the driver.
         catch (Exception) when (stop.Exit is { } exit)
@@ -453,7 +454,7 @@ public static class Program
         return exit;
     }
 
-    private static async Task<int> TlcAsync(string[] argv, CancellationToken ct)
+    private static async Task<int> TlcAsync(string[] argv, StopSignal stop)
     {
         var a = Args.Parse(argv, ["--out", "--image", "--variant"]);
         if (a.Positional.Count != 1) throw new UsageException("tlc takes one model file");
@@ -463,7 +464,8 @@ public static class Program
         _status = ProgramStatus.Begin($"TLC checks {model.Name}");
         try
         {
-            result = await TlcRunner.RunAsync(model, outDir, a["--image"] ?? TlcRunner.DefaultImage, Console.Error, ct);
+            result = await TlcRunner.RunAsync(model, outDir, a["--image"] ?? TlcRunner.DefaultImage, Console.Error, stop.Token);
+            stop.Over();
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or HttpRequestException or InvalidOperationException or IOException)
         {
@@ -712,10 +714,10 @@ public static class Program
         return ExitPass;
     }
 
-    private static async Task<int> RunAsync(string[] argv, CancellationToken ct)
+    private static async Task<int> RunAsync(string[] argv, StopSignal stop)
     {
         var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder"], "--refusals", "--no-confirm", "--variants");
-        if (a.Has("--variants")) return await RunVariantsAsync(a, ct);
+        if (a.Has("--variants")) return await RunVariantsAsync(a, stop);
         var asBinder = a.Has("--binders") || a.Has("--binder");
         if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
         if (a.Positional.Count < (asBinder ? 1 : 2) || !asBinder && a["--driver"] == null)
@@ -768,13 +770,13 @@ public static class Program
         try
         {
             for (var k = 0; k < workers; k++)
-                drivers.Add(ProcessDriver.Start(command, deadline, Console.Error, name: workers == 1 ? "driver" : $"driver {k + 1}", stop: ct));
-            var hello = await GreetAsync(drivers, model.Name, adapter, ct: ct);
+                drivers.Add(ProcessDriver.Start(command, deadline, Console.Error, name: workers == 1 ? "driver" : $"driver {k + 1}", stop: stop.Token));
+            var hello = await GreetAsync(drivers, model.Name, adapter, ct: stop.Token);
             Progress(0);
             driverName = hello.Driver;
             if (workers > 1) o.WriteLine($"{workers} drivers, one scenario each at a time; reported in scenario order");
             options = options with { Adapter = adapter, Clock = hello.Capabilities?.Contains("clock") == true };
-            var run = await new ScenarioScheduler(model, options, o, Console.Error, Progress).RunAsync(scenarios, drivers, adapter, ct);
+            var run = await new ScenarioScheduler(model, options, o, Console.Error, Progress).RunAsync(scenarios, drivers, adapter, stop.Token);
             results = run.Results;
             coverage = run.Coverage;
         }
@@ -783,7 +785,7 @@ public static class Program
             await Task.WhenAll(drivers.Select(d => d.DisposeAsync().AsTask()));
         }
         // A stop that came with the last answer, too: what the drivers said then is no result.
-        ct.ThrowIfCancellationRequested();
+        stop.Over();
         var space = placed?.Binder.Space ?? StateSpace.Explore(model);
         o.WriteLine();
         var notCheckedRefusals = results.SelectMany(r => r.NotChecked ?? []).Select(n => n.Split(':')[0]).Distinct().Count();
@@ -831,7 +833,7 @@ public static class Program
     }
 
     /// <summary>Tests the driver itself: on the path where each variant breaks its rule, it must tell the variant from the product.</summary>
-    private static async Task<int> RunVariantsAsync(Args a, CancellationToken ct)
+    private static async Task<int> RunVariantsAsync(Args a, StopSignal stop)
     {
         if (a.Positional.Count != 1) throw new UsageException("run --variants takes a model and no scenarios: the variants give the paths");
         foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm" })
@@ -855,13 +857,13 @@ public static class Program
         else
         {
             _status = ProgramStatus.Begin($"{model.Name}: testing the driver with {test.Cases.Count} broken rules");
-            await using var driver = ProcessDriver.Start(command, deadline, Console.Error, stop: ct);
-            var hello = await GreetAsync([driver], model.Name, adapter, ct: ct);
+            await using var driver = ProcessDriver.Start(command, deadline, Console.Error, stop: stop.Token);
+            var hello = await GreetAsync([driver], model.Name, adapter, ct: stop.Token);
             driverName = hello.Driver;
             var options = new RunOptions { Clock = hello.Capabilities?.Contains("clock") == true };
             foreach (var c in test.Cases)
             {
-                var r = await test.RunAsync(c, driver, options, ct);
+                var r = await test.RunAsync(c, driver, options, stop.Token);
                 results.Add(r);
                 _status.Working($"{model.Name}: {results.Count} of {test.Cases.Count} broken rules", results.Count * 100 / test.Cases.Count);
                 o.WriteLine(r.Outcome == Outcome.Passed ? $"{r.Name}: {r.Performed[^1]}" : $"{r.Label} {r.Name}: {r.Failure!.Message}");
@@ -871,7 +873,7 @@ public static class Program
             o.WriteLine();
             o.WriteLine($"{results.Count} rules broken by variants: {Count(Outcome.Passed)} seen, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked");
         }
-        ct.ThrowIfCancellationRequested();
+        stop.Over();
         WriteJUnit(a, model, binder, results);
         var exit = ExitOf(results);
         if (_json) Emit(RunJson(model.Name, driverName, adapter, 1, results));
@@ -880,7 +882,7 @@ public static class Program
     }
 
     /// <summary>Serves the scenarios of one or more models to a test runner (testwalk's driver protocol), or runs one of them by its id.</summary>
-    private static async Task<int> ServeAsync(string[] argv, CancellationToken ct)
+    private static async Task<int> ServeAsync(string[] argv, StopSignal stop)
     {
         var a = Args.Parse(argv, ["--driver", "--adapter", "--binders", "--binder", "--scenarios", "--build", "--deadline", "--only"], "--refusals", "--no-confirm", "--parallel");
         if (a.Has("--json")) throw new UsageException("serve speaks the driver protocol, which is JSON lines: it takes no --json");
@@ -910,10 +912,10 @@ public static class Program
         }
         async Task<StartedDriver> Start(ServedModel m)
         {
-            var driver = ProcessDriver.Start(m.Command, deadline, Console.Error, stop: ct);
+            var driver = ProcessDriver.Start(m.Command, deadline, Console.Error, stop: stop.Token);
             try
             {
-                var hello = await GreetAsync([driver], m.Model.Name, m.Adapter, Console.Error, ct);
+                var hello = await GreetAsync([driver], m.Model.Name, m.Adapter, Console.Error, stop.Token);
                 return new StartedDriver(driver, hello.Capabilities?.Contains("clock") == true);
             }
             catch
@@ -930,11 +932,11 @@ public static class Program
             var utf8 = new System.Text.UTF8Encoding(false);
             using var input = new StreamReader(Console.OpenStandardInput(), utf8);
             await using var output = new StreamWriter(Console.OpenStandardOutput(), utf8);
-            return await server.ServeAsync(input, output, ct);
+            return await server.ServeAsync(input, output, stop.Token);
         }
         if (server.Find(only) is not { } one) throw new UsageException($"no scenario '{only}' (an id is <model>/<file>/<scenario>)");
-        var (result, text) = await server.RunOneAsync(one.Model, one.Scenario, ct);
-        ct.ThrowIfCancellationRequested();
+        var (result, text) = await server.RunOneAsync(one.Model, one.Scenario, stop.Token);
+        stop.Over();
         Console.Write(text);
         return ExitOf([result]);
     }

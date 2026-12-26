@@ -69,6 +69,7 @@ public static class TlcRunner
         };
         foreach (var a in DockerArgs(outDir, jar, image, module, CallerUser(), Environment.GetEnvironmentVariable("TMAN_RUN_ID") ?? ""))
             psi.ArgumentList.Add(a);
+        ct.ThrowIfCancellationRequested();
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("docker did not start");
         // Read to the end, a stop included: a client that cannot write its output does not end.
         var stdout = p.StandardOutput.ReadToEndAsync(CancellationToken.None);
@@ -80,10 +81,10 @@ public static class TlcRunner
         catch (OperationCanceledException)
         {
             // The client passes SIGTERM on to the container, which --rm then removes. Without it TLC would run on by itself.
-            await ProcessTree.EndAsync(p, TimeSpan.FromSeconds(8));
+            await ProcessTree.EndAsync(ProcessTree.Of(p), p, TimeSpan.FromSeconds(8));
             throw;
         }
-        var output = await stdout + await stderr;
+        var output = await stdout.WaitAsync(ct) + await stderr.WaitAsync(ct);
         await File.WriteAllTextAsync(Path.Combine(outDir, "tlc.out"), output, ct);
         return Parse(output, p.ExitCode);
     }

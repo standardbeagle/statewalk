@@ -10,21 +10,35 @@ internal static class ProcessTree
     private const int SigKill = 9, SigTerm = 15;
 
     /// <summary>A process, told from a later one with the same number by when it started.</summary>
-    private readonly record struct Member(int Pid, ulong Started);
+    public readonly record struct Member(int Pid, ulong Started);
 
-    public static async Task EndAsync(Process root, TimeSpan grace)
+    /// <summary>
+    /// The process and what is below it now; empty when it has exited, and where there is no /proc to find children in.
+    /// </summary>
+    public static List<Member> Of(Process root)
     {
-        // The children are found through /proc. Without it a SIGTERM to the root alone would leave them behind, so there it is the tree at once.
-        if (OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsLinux() || root.HasExited) return [];
+        try { return Members(root.Id); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>
+    /// Ends <paramref name="members"/>, then whatever is left below <paramref name="root"/>. Where there are no members to be
+    /// found, the tree is killed at once: a SIGTERM to the root alone would leave its children behind.
+    /// </summary>
+    public static async Task EndAsync(IReadOnlyList<Member> members, Process root, TimeSpan grace)
+    {
+        foreach (var m in members) Signal(m, SigTerm);
+        var since = Stopwatch.GetTimestamp();
+        while (members.Any(Lives) && Stopwatch.GetElapsedTime(since) < grace) await Task.Delay(50);
+        try
         {
-            var members = Members(root.Id);
-            foreach (var m in members) Signal(m, SigTerm);
-            var since = Stopwatch.GetTimestamp();
-            while (members.Any(Lives) && Stopwatch.GetElapsedTime(since) < grace) await Task.Delay(50);
             // What was started since is still below its parent.
             foreach (var m in members.Where(Lives).SelectMany(m => Members(m.Pid)).ToHashSet()) Signal(m, SigKill);
         }
-        try { root.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        try { root.Kill(entireProcessTree: true); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
     }
 
     private static void Signal(Member m, int signal)

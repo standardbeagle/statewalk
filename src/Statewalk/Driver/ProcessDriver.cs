@@ -42,6 +42,7 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
     /// <param name="stop">Cancelled when statewalk itself is told to stop: the driver then has seconds to end, not half a minute.</param>
     public static ProcessDriver Start(string command, TimeSpan deadline, TextWriter? log = null, string? workingDirectory = null, string name = "driver", CancellationToken stop = default)
     {
+        stop.ThrowIfCancellationRequested();
         var psi = new ProcessStartInfo("/bin/sh")
         {
             RedirectStandardInput = true,
@@ -114,10 +115,14 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
 
     public async ValueTask DisposeAsync()
     {
-        if (!_process.HasExited && !await LeavesAsync())
+        if (!_process.HasExited)
         {
-            _log?.WriteLine("statewalk: the driver did not exit after bye; ending it");
-            await ProcessTree.EndAsync(_process, TimeSpan.FromSeconds(_stop.IsCancellationRequested ? 2 : 5));
+            // On a stop the driver may leave at once and forget what it started, which nobody would find afterwards.
+            var started = _stop.IsCancellationRequested ? ProcessTree.Of(_process) : [];
+            var left = await LeavesAsync();
+            if (!left) _log?.WriteLine("statewalk: the driver did not exit after bye; ending it");
+            if (!left || started.Count > 0)
+                await ProcessTree.EndAsync([.. started.Union(ProcessTree.Of(_process))], _process, TimeSpan.FromSeconds(_stop.IsCancellationRequested ? 2 : 5));
         }
         await _stderrPump.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { });
         _process.Dispose();
@@ -133,7 +138,7 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
         {
             if (!_stop.IsCancellationRequested) await SendAsync(new Request { Op = "bye" }, _stop).WaitAsync(TimeSpan.FromSeconds(10));
         }
-        catch (TimeoutException) { return false; }
+        catch (Exception e) when (e is TimeoutException or IOException) { return false; }
         catch (OperationCanceledException) { }
         try { _process.StandardInput.Close(); }
         catch (Exception e) when (e is IOException or InvalidOperationException) { }

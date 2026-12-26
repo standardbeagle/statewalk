@@ -43,6 +43,34 @@ public sealed class ProgramStatusTests : IDisposable
             Reports(Encoding.ASCII.GetString(terminal.ToArray())));
     }
 
+    /// <summary>A terminal that takes its time with a report.</summary>
+    private sealed class Slow : MemoryStream
+    {
+        public readonly ManualResetEventSlim Writing = new(), GoOn = new();
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Writing.Set();
+            GoOn.Wait(TimeSpan.FromSeconds(30));
+            base.Write(buffer);
+        }
+    }
+
+    [Fact]
+    public async Task The_end_waits_for_a_report_that_is_being_written()
+    {
+        var terminal = new Slow();
+        var status = new ProgramStatus(terminal, "m: starting", timed: false);
+        var tick = Task.Run(status.Tick);
+        Assert.True(terminal.Writing.Wait(TimeSpan.FromSeconds(30)));
+        var end = Task.Run(() => status.Done("over"));
+        await Task.Delay(200);
+        Assert.False(end.IsCompleted);
+        terminal.GoOn.Set();
+        await Task.WhenAll(tick, end);
+        Assert.Equal(["working", "done"], Reports(Encoding.ASCII.GetString(terminal.ToArray())).Select(r => r.State));
+    }
+
     [Fact]
     public void A_text_with_control_characters_or_without_end_makes_a_report_the_terminal_takes()
     {
@@ -190,28 +218,33 @@ public sealed class ProgramStatusTests : IDisposable
         return true;
     }
 
-    private async Task<(int Exit, string Out)> Stopped(string command, params (string, string)[] variables)
+    private async Task<(int Exit, string Out)> Stopped(string signal, string command, params (string, string)[] variables)
     {
         using var p = Sh("exec " + command, variables);
         var ended = EndOf(p);
         Assert.True(await Until(() => File.Exists(Path.Combine(_dir, "up")) || p.HasExited), "nothing was started");
         Assert.False(p.HasExited, "it ended before it was stopped");
-        using var kill = Process.Start("kill", ["-TERM", $"{p.Id}"]);
+        using var kill = Process.Start("kill", [signal, $"{p.Id}"]);
         await kill.WaitForExitAsync();
         return await ended;
     }
 
     [Theory]
     // Ends on the end of its input, as a driver built on the kit does, and shuts its product down first.
-    [InlineData("cat > /dev/null; sleep 1; echo closed > closed", "closed")]
+    [InlineData("cat > /dev/null; sleep 1; echo closed > closed", "closed", "-INT", 130)]
     // Looks at nothing, and would stay behind with what it started.
-    [InlineData("sleep 300 & wait", null)]
-    public async Task A_stopped_run_ends_its_driver_and_what_that_started(string driver, string? left)
+    [InlineData("sleep 300 & wait", null, "-TERM", 143)]
+    // Will not hear of SIGTERM.
+    [InlineData("trap '' TERM; sleep 300 & while :; do sleep 1; done", null, "-TERM", 143)]
+    // Leaves at once and forgets what it started.
+    [InlineData("sleep 300 > /dev/null 2>&1 & exec cat > /dev/null", null, "-TERM", 143)]
+    public async Task A_stopped_run_ends_its_driver_and_what_that_started(string driver, string? left, string signal, int code)
     {
         if (!OperatingSystem.IsLinux()) return;
         var script = Script("driver.sh", $"cd '{_dir}'; echo $$ > pid; echo > up\n{driver}\n");
-        var (exit, output) = await Stopped($"{Cli} run '{Models.Sample("samples/order/order.kdl")}' '{Models.Sample("samples/order/order.feature")}' --driver '{script}'");
-        Assert.True(exit == 143, $"exit {exit}: {output}");
+        var (exit, output) = await Stopped(signal, $"{Cli} run --json '{Models.Sample("samples/order/order.kdl")}' '{Models.Sample("samples/order/order.feature")}' --driver '{script}'");
+        Assert.True(exit == code, $"exit {exit}: {output}");
+        Assert.DoesNotContain("statewalk.run/1", output);
         Assert.Contains("stopped before it finished", output);
         if (left != null) Assert.True(File.Exists(Path.Combine(_dir, left)), output);
         // Everything the driver started still has the driver's directory as its own.
@@ -232,7 +265,7 @@ public sealed class ProgramStatusTests : IDisposable
         Script("docker", $"trap 'echo > \"{_dir}/stopped\"; exit 143' TERM\necho > '{_dir}/up'\nwhile :; do sleep 0.1; done\n");
         Directory.CreateDirectory(Path.Combine(_dir, ".cache/statewalk"));
         File.WriteAllText(Path.Combine(_dir, $".cache/statewalk/tla2tools-{Tlc.TlcRunner.TlaToolsVersion}.jar"), "");
-        var (exit, output) = await Stopped($"{Cli} tlc '{Models.Sample("samples/order/order.kdl")}' --out '{_dir}/out'",
+        var (exit, output) = await Stopped("-TERM", $"{Cli} tlc '{Models.Sample("samples/order/order.kdl")}' --out '{_dir}/out'",
             ("HOME", _dir), ("PATH", $"{_dir}:{Environment.GetEnvironmentVariable("PATH")}"));
         Assert.True(exit == 143, $"exit {exit}: {output}");
         Assert.True(File.Exists(Path.Combine(_dir, "stopped")), output);

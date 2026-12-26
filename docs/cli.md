@@ -217,13 +217,14 @@ A rule with too many instances to try out is listed as not judged.
 | 130, 143 | Stopped by SIGINT or SIGTERM before it finished. With `--json` no object is printed. |
 
 `run`, `serve` and `tlc` first end what they started. A driver gets the end of its input (it shuts down as on `bye`) and 5 seconds, then it and
-its child processes get SIGTERM and 2 seconds, then SIGKILL. `tlc` passes SIGTERM on to its container. A second signal ends statewalk at once.
+its child processes get SIGTERM and 2 seconds, then SIGKILL (without Linux's `/proc` they are killed at once). `tlc` passes SIGTERM on to its container. A second signal ends statewalk at once, and
+after 15 seconds it exits in any case.
 
 ## Status in the terminal
 
 `check`, `run` and `tlc` tell the terminal what they are doing ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)) once they have
-run for a second: `working` with the states explored or the scenarios finished, then `done` with the result, `error` when the command itself
-or the driver failed, or `idle` when it was stopped. A violation or a failed scenario is a result, so it is `done`. The reports go to `/dev/tty`,
+run for a second: `working` (`check` with the states explored, `run` with the scenarios finished), then `done` with the result, `error` when the command itself
+or the driver failed, or `idle` when a `run` or `tlc` was stopped. A violation or a failed scenario is a result, so it is `done`. The reports go to `/dev/tty`,
 and only when standard output is a terminal: a pipe, a file or a CI log never holds one.
 
 statewalk takes `OSC7577_TOKEN`, a secret the terminal gives to the program it starts, out of the environment of drivers and of docker.
