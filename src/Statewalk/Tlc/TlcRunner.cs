@@ -37,9 +37,19 @@ public static class TlcRunner
         if (File.Exists(jar)) return jar;
         log?.WriteLine($"statewalk: fetching {TlaToolsUrl}");
         var bytes = await fetch();
-        var tmp = jar + ".part";
-        await File.WriteAllBytesAsync(tmp, bytes);
-        File.Move(tmp, jar, overwrite: true);
+        // Each run writes a file of its own: with a shared one, a run moves away or cuts short what another still writes.
+        var tmp = $"{jar}.{Guid.NewGuid():N}.part";
+        try
+        {
+            await File.WriteAllBytesAsync(tmp, bytes);
+            // The first one there wins. Its jar may be in use already, so nobody replaces it.
+            try { File.Move(tmp, jar, overwrite: false); }
+            catch (IOException) when (File.Exists(jar)) { }
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
         return jar;
     }
 
