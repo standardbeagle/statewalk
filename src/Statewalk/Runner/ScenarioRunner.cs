@@ -470,8 +470,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         if (performed)
         {
             // The driver's `done` speaks for the action performed. For what follows it there is only what was seen afterwards.
-            foreach (var x in taken.Skip(1).Where(x => !Semantics.Shows(model, taken[0].After, ctx.Moved, x.Step, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown)))
-                silent.Add(Obligation.IdOf(ObligationKind.Transition, LocalTransition.Of(model, x.Before, x.Step).ToString()));
+            for (var at = 1; at < taken.Count; at++)
+                if (!Semantics.Shows(model, taken, at, ctx.Moved, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown))
+                    silent.Add(ctx.Attempting[at]);
             Hold(ctx, taken.Select(x =>
             {
                 var from = x.Before[model.IndexOf(x.Step.Instance)];

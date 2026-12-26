@@ -454,4 +454,71 @@ public class FollowTests
         var send = json["items"]!["transitions"]!.AsArray().Where(t => t!["action"]!.GetValue<string>() == "send").Select(t => t!["status"]!.GetValue<string>()).ToList();
         Assert.Equal((noSurface, missing), (send.Count(s => s == "no_surface"), send.Count(s => s == "missing")));
     }
+
+    [Fact]
+    public async Task Of_a_follower_taken_twice_each_move_has_to_show()
+    {
+        var m = Button("""
+            machine "Bell" {
+                state "Still" initial=#true
+                state "Ready" observe-as="Ringing"
+                state "Rang" terminal=#true observe-as="Ringing"
+                instance "bell"
+                action "ring" follows=#true { move from="Still" to="Ready"; move from="Ready" to="Rang"; requires "button is Down"; }
+            }
+            """);
+        var coverage = new Coverage();
+        await new ScenarioRunner(m, new ModelFake(m), new RunOptions(), coverage).RunAsync(ScenarioParser.Parse("Scenario: s\n Do press on button as a").Scenarios[0]);
+        Assert.Contains("transition ring bell: Still -> Ready", coverage.Held);
+        Assert.DoesNotContain("transition ring bell: Ready -> Rang", coverage.Held);
+        Assert.Contains("transition ring bell: Ready -> Rang", coverage.HalfSeen.Keys);
+    }
+
+    [Fact]
+    public void A_binder_shows_a_follower_where_its_data_changes_something()
+    {
+        // The first way to ring has set the flag before; only the longer one leaves it for the bell to set.
+        var m = Models.Load("""
+            model "flags"
+            actor "a" role="r"
+            machine "Button" {
+                state "Up" initial=#true
+                state "Set"
+                state "Clear"
+                state "Later"
+                state "Down" terminal=#true
+                instance "button"
+                field "flag" type="int" bound=1
+                action "raise" { move from="Up" to="Set"; set "flag" "1"; }
+                action "wait" { move from="Up" to="Clear"; }
+                action "go-on" { move from="Clear" to="Later"; }
+                action "press" { move from="Set" to="Down"; move from="Later" to="Down"; }
+            }
+            machine "Bell" {
+                state "Still" initial=#true observe-as="Bell"
+                state "Rang" terminal=#true observe-as="Bell"
+                instance "bell"
+                action "ring" follows=#true { move from="Still" to="Rang"; requires "button is Down"; set "button.flag" "1"; }
+            }
+            """);
+        var b = new Placement(m, BinderFile.Parse("""binder "db" driver="d" { performs "Button.*"; observes "Button" "Bell"; }""", "binders.kdl", m)).Binder("db");
+        Assert.Equal("Later", b.Transitions["ring bell: Still -> Rang"].From[0]);
+    }
+
+    [Fact]
+    public void A_parameter_of_a_step_whose_follower_is_not_observed_has_the_same_reason()
+    {
+        var m = Models.Load(Post.Replace("to=\"Submitted\"; }", "to=\"Submitted\"; param \"copies\" type=\"int\" min=1 max=2 default=1; }"));
+        var p = new Placement(m, BinderFile.Parse("""binder "db" driver="d" { performs "Order.*"; observes "Order"; }""", "binders.kdl", m));
+        Assert.All(p.Obligations.Where(o => o.Obligation.Kind == ObligationKind.Param), o => Assert.Equal("no binder performs Order.submit and observes Mail, Order", o.Why));
+        Assert.Contains(p.Obligations, o => o.Obligation.Kind == ObligationKind.Param);
+    }
+
+    [Fact]
+    public void Worlds_that_nothing_follows_do_not_count_as_orders()
+    {
+        var m = Models.Load(Locks);
+        var worlds = StateSpace.Explore(m).States.Count;
+        Assert.False(StateSpace.Explore(m, limit: worlds + 1).Truncated);
+    }
 }

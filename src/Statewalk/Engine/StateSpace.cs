@@ -77,14 +77,16 @@ public static class Semantics
     public const string Endless = "endless-follow", Ambiguous = "ambiguous-follow";
 
     /// <summary>
-    /// Whether anything that is looked at would differ had a follower not been taken: what stands after all that follows the
-    /// action, against what would stand if a product never did this one. The world and the data are those the action alone left.
+    /// Whether anything that is looked at would differ had the follower at <paramref name="at"/> not been taken: what stands
+    /// after all that follows, against what would stand if a product went as far and then never did this one.
+    /// <paramref name="moved"/> is the data the action alone left.
     /// </summary>
-    public static bool Shows(Model.Model model, World moved, DataValues data, Step follower, Func<int, bool> seesInstance, Func<int, bool> seesSlot)
+    public static bool Shows(Model.Model model, IReadOnlyList<Taken> taken, int at, DataValues moved, Func<int, bool> seesInstance, Func<int, bool> seesSlot)
     {
+        foreach (var t in taken.Take(at).Skip(1)) moved = DataSemantics.Move(model, t.Before, moved, t.Step.Action, t.Step.Instance, null, null);
         (World World, DataValues Data) End(Step? left)
         {
-            var (w, d) = (moved, data);
+            var (w, d) = (taken[at].Before, moved);
             var been = new HashSet<World> { w };
             while (Following(model, w).FirstOrDefault(s => s != left) is { } next)
             {
@@ -93,7 +95,7 @@ public static class Semantics
             }
             return (w, d);
         }
-        var (all, less) = (End(null), End(follower));
+        var (all, less) = (End(null), End(taken[at].Step));
         string Looks(World w, int i) => model.Machine(model.Instances[i].Machine).State(w[i]).ObserveAs;
         return Enumerable.Range(0, model.Instances.Count).Any(i => seesInstance(i) && Looks(all.World, i) != Looks(less.World, i))
             || Enumerable.Range(0, model.DataSlots.Count).Any(i => seesSlot(i) && !Values.Agree(model.DataSlots[i].Field, all.Data[i], less.Data[i]));
