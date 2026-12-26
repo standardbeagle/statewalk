@@ -81,7 +81,9 @@ public static class TlcRunner
         catch (OperationCanceledException)
         {
             // The client passes SIGTERM on to the container, which --rm then removes. Without it TLC would run on by itself.
-            await ProcessTree.EndAsync(ProcessTree.Of(p), p, TimeSpan.FromSeconds(8));
+            ProcessTree.Terminate(p);
+            try { await p.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(8), CancellationToken.None); }
+            catch (TimeoutException) { await ProcessTree.EndAsync(ProcessTree.Of(p), p, TimeSpan.Zero); }
             throw;
         }
         var output = await stdout.WaitAsync(ct) + await stderr.WaitAsync(ct);

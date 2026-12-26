@@ -118,11 +118,12 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
         if (!_process.HasExited)
         {
             // On a stop the driver may leave at once and forget what it started, which nobody would find afterwards.
-            var started = _stop.IsCancellationRequested ? ProcessTree.Of(_process) : [];
+            var started = ProcessTree.Of(_process);
             var left = await LeavesAsync();
-            if (!left) _log?.WriteLine("statewalk: the driver did not exit after bye; ending it");
-            if (!left || started.Count > 0)
+            if (!left || _stop.IsCancellationRequested)
                 await ProcessTree.EndAsync([.. started.Union(ProcessTree.Of(_process))], _process, TimeSpan.FromSeconds(_stop.IsCancellationRequested ? 2 : 5));
+            // Said afterwards: a log nobody reads must not keep the driver alive.
+            if (!left) _log?.WriteLine("statewalk: the driver did not exit after bye; it was ended");
         }
         await _stderrPump.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { });
         _process.Dispose();

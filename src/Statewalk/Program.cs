@@ -936,6 +936,7 @@ public static class Program
         }
         if (server.Find(only) is not { } one) throw new UsageException($"no scenario '{only}' (an id is <model>/<file>/<scenario>)");
         var (result, text) = await server.RunOneAsync(one.Model, one.Scenario, stop.Token);
+        await server.DisposeAsync();
         stop.Over();
         Console.Write(text);
         return ExitOf([result]);

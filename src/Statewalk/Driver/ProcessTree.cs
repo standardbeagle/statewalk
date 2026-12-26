@@ -41,6 +41,12 @@ internal static class ProcessTree
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
     }
 
+    /// <summary>Asks this one process to end, and leaves what it started to it.</summary>
+    public static void Terminate(Process process)
+    {
+        if (!OperatingSystem.IsWindows() && !process.HasExited) _ = kill(process.Id, SigTerm);
+    }
+
     private static void Signal(Member m, int signal)
     {
         if (Lives(m)) _ = kill(m.Pid, signal);
