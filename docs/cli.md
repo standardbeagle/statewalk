@@ -82,6 +82,9 @@ place "refusal" reason="role" at="api"
   exploration was truncated. Files of another version of the model, of an unknown binder, or of a binder whose driver, adapter, `performs` or
   `observes` has changed since are left out with a warning. Where the product disagreed with the model at any binder, the obligation is not checked.
 
+An action that follows others (`follows=#true`) is nobody's to perform: `performs "Machine.*"` leaves it out, and naming it is an input error.
+Its transitions go to a binder that performs the step it follows and observes everything that changes.
+
 ### Testing a driver by variants
 
 `statewalk run <model.kdl> --variants` with `--driver` (and `--adapter`), or with `--binders` and `--binder`, asks whether the driver would
@@ -247,7 +250,7 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 }
 ```
 
-`data` is `null` for a model with no fields. `violations[].kind` is `invariant` or `deadlock`;
+`data` is `null` for a model with no fields. `violations[].kind` is `invariant`, `deadlock`, `endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
 `instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
 path from the initial world.
 
@@ -445,7 +448,7 @@ not in the trace. `ids` is empty when all ids were judged together.
 }
 ```
 
-An action whose guard is marked `waits=#true` also has `"waits": true`.
+An action whose guard is marked `waits=#true` also has `"waits": true`, and one marked `follows=#true` has `"follows": true`.
 
 The text form marks anything the model does not state as `(not stated in the model)`.
 

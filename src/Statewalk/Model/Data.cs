@@ -1,4 +1,5 @@
 using System.Globalization;
+using Statewalk.Engine;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -251,9 +252,20 @@ public static class DataSemantics
 {
     /// <summary>
     /// The data after a step. <paramref name="args"/> are the typed parameter values and <paramref name="reported"/>
-    /// the values the driver reported; an op whose value reads something absent sets its target unknown.
+    /// the values the driver reported; an op whose value reads something absent sets its target unknown. What follows the
+    /// step reads the world and the data as the action before it left them.
     /// </summary>
     public static DataValues Apply(Model model, World before, DataValues data, ActionDef action, string instance,
+        IReadOnlyDictionary<string, object>? args, IReadOnlyDictionary<string, object>? reported)
+    {
+        var next = Move(model, before, data, action, instance, args, reported);
+        if (!model.HasFollows) return next;
+        foreach (var t in Semantics.Take(model, before, action, instance).Skip(1)) next = Move(model, t.Before, next, t.Step.Action, t.Step.Instance, null, null);
+        return next;
+    }
+
+    /// <summary>The data after the action alone.</summary>
+    internal static DataValues Move(Model model, World before, DataValues data, ActionDef action, string instance,
         IReadOnlyDictionary<string, object>? args, IReadOnlyDictionary<string, object>? reported)
     {
         var i = model.IndexOf(instance);

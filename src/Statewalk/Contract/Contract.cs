@@ -46,6 +46,7 @@ public static class ContractView
                 var head = $"    {a.Name}";
                 if (a.Roles.Count > 0) head += $" (by {string.Join(", ", a.Roles)})";
                 if (a.Environment) head += " [environment]";
+                if (a.Follows) head += " [follows by itself]";
                 sb.AppendLine(head + (a.Description == null ? "" : $": {a.Description}"));
                 sb.AppendLine($"      moves: {string.Join("; ", a.Moves.Select(mv => $"{mv.From} -> {mv.To}"))}");
                 if (a.RequiresText != null) sb.AppendLine($"      {(a.RequiresWaits ? "waits until" : "requires")}: {a.RequiresText}");
@@ -60,9 +61,9 @@ public static class ContractView
                     if (mv.Surface != null) sb.AppendLine($"      surface of {mv.From} -> {mv.To}: {string.Join(", ", mv.Surface)} only");
                 }
                 if (a.Clock != null) sb.AppendLine($"      clock: {ClockText(a.Clock)}");
-                if (a.RefusalCodes.Count == 0 && !a.Environment) sb.AppendLine($"      refusals: {Missing}");
+                if (a.RefusalCodes.Count == 0 && !a.Environment && !a.Follows) sb.AppendLine($"      refusals: {Missing}");
                 foreach (var r in a.RefusalCodes) sb.AppendLine($"      refusal {r.Code}: {When(r)}{(r.Text == null ? "" : $" — \"{r.Text}\"")}");
-                if (a.Controls.Count == 0 && !a.Environment) sb.AppendLine($"      controls: {Missing}");
+                if (a.Controls.Count == 0 && !a.Environment && !a.Follows) sb.AppendLine($"      controls: {Missing}");
                 foreach (var c in a.Controls)
                     sb.AppendLine($"      control: {string.Join(" → ", c.Names.Select(n => $"\"{n}\""))}{Scope(c)}");
                 if (a.NoRoute.Count > 0) sb.AppendLine($"      no route for: {string.Join(", ", a.NoRoute)}");
@@ -92,10 +93,11 @@ public static class ContractView
     private static string ClockText(ClockDef c) =>
         c.By != null ? $"advance by {c.By}" : c.To != null ? $"advance to {c.To}" : "advance as far as the driver knows the action needs";
 
-    /// <summary>Says that the guard waits; an action whose guard does not keeps the shape it always had.</summary>
-    private static JsonObject Waiting(ActionDef a, JsonObject action)
+    /// <summary>Says that the guard waits, or that the action follows; any other action keeps the shape it always had.</summary>
+    private static JsonObject Marked(ActionDef a, JsonObject action)
     {
         if (a.RequiresWaits) action["waits"] = true;
+        if (a.Follows) action["follows"] = true;
         return action;
     }
 
@@ -159,7 +161,7 @@ public static class ContractView
                 }).ToArray()),
                 ["invariants"] = new JsonArray(model.Invariants.Where(i => i.Machine == m.Name)
                     .Select(i => (JsonNode?)new JsonObject { ["name"] = i.Name, ["text"] = i.Text }).ToArray()),
-                ["actions"] = new JsonArray(m.Actions.Select(a => (JsonNode?)Waiting(a, new JsonObject
+                ["actions"] = new JsonArray(m.Actions.Select(a => (JsonNode?)Marked(a, new JsonObject
                 {
                     ["name"] = a.Name,
                     ["description"] = a.Description,

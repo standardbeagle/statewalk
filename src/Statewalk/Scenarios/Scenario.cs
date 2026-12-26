@@ -165,6 +165,11 @@ public static class ScenarioParser
                         P(step, $"machine '{model.Instances[i].Machine}' has no action '{d.Action}'");
                         return problems;
                     }
+                    if (action.Follows)
+                    {
+                        P(step, $"nobody performs '{d.Action}': it follows by itself (follows=#true) once its guard holds; expect the state it leads to after the step that brings it about");
+                        return problems;
+                    }
                     if (model.Actor(d.Actor) == null)
                     {
                         P(step, $"unknown actor '{d.Actor}'");

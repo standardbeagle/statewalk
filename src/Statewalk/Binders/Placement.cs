@@ -67,9 +67,22 @@ public sealed class BinderSpace
         Space = StateSpace.Explore(Model, can: (w, s) => Semantics.MoveFor(s.Action, w[Model.IndexOf(s.Instance)])!.HasSurface(binder.Adapter));
         var taken = new Dictionary<string, Edge>(StringComparer.Ordinal);
         var touches = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var edges = Space.Edges.Select(e => (Edge: e, Transition: LocalTransition.Of(Model, e.From, e.Step))).Select(x => (x.Edge, x.Transition.From, Key: x.Transition.ToString())).ToList();
-        foreach (var (e, from, key) in edges)
-            if (taken.TryAdd(key, e)) touches[key] = Semantics.Touches(Model, e.Step.Action, from);
+        // What follows a step is shown by that step, and seen only by who observes all that the step changes.
+        var edges = Space.Edges.SelectMany(e =>
+        {
+            var all = Semantics.Take(Model, e.From, e.Step.Action, e.Step.Instance);
+            var changed = Semantics.Touches(Model, all);
+            return all.Select(t => (Edge: e, Touches: changed, Key: LocalTransition.Of(Model, t.Before, t.Step).ToString()));
+        }).ToList();
+        foreach (var (e, changed, key) in edges)
+        {
+            if (!taken.TryAdd(key, e))
+            {
+                if (touches[key].All(binder.CanObserve) || !changed.All(binder.CanObserve)) continue;
+                taken[key] = e;
+            }
+            touches[key] = changed;
+        }
         Transitions = taken.Where(t => touches[t.Key].All(binder.CanObserve)).ToDictionary(StringComparer.Ordinal);
         Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
         Waits = Coverage.WaitProbes(Space).Where(p => Semantics.MoveFor(p.Step.Action, p.InstanceState)!.HasSurface(binder.Adapter) && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
@@ -152,6 +165,7 @@ public sealed class Placement
                 case ObligationKind.Transition:
                     var t = transitions[o.Key];
                     var a = Def(t.Machine, t.Action);
+                    if (a.Follows) return $"{a.Machine}.{a.Name} follows by itself, and no binder that gets to what it follows observes all that changes";
                     return Action(a, Semantics.Touches(model, a, t.From));
                 case ObligationKind.Refusal:
                     var p = refusals[o.Key];
@@ -196,7 +210,7 @@ public sealed class Placement
     private IEnumerable<Wiring> Wire(BinderSpace b)
     {
         var here = Obligations.Where(p => p.At == b).Select(p => p.Obligation.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var a in b.Model.Actions)
+        foreach (var a in b.Model.Actions.Where(a => !a.Follows))
         {
             var name = $"{a.Machine}.{a.Name}";
             var allowed = b.Transitions.Where(t => t.Value.Step.Action == a).Select(t => new Obligation(ObligationKind.Transition, t.Key)).ToList();

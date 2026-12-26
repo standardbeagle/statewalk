@@ -142,11 +142,11 @@ with its path.
 
 ## Waiting is not refusing
 
-Two gaps in the language that race models work around today:
+Two gaps in the language that race models had to work around:
 
 - Built: a step blocked on a lock is not refused. `requires "lock is Free" waits=#true` generates no refusal probe; a driver answers
   `waiting`.
-- A commit that ends another's wait is one step. An action marked `follows=#true` is taken in the same step as whatever makes its
+- Built: a commit that ends another's wait is one step. An action marked `follows=#true` is taken in the same step as whatever makes its
   guard true.
 
 ## Ranking tests that exist

@@ -340,7 +340,7 @@ public sealed class Explainer
         public Search(Explainer x, Trace trace, IReadOnlyList<string> group, IReadOnlyList<TraceEvent> events)
         {
             (_x, _model, _group) = (x, x._model, group);
-            _hidden = [.. _model.Actions.Where(a => !trace.Seen.Contains(a))];
+            _hidden = [.. _model.Actions.Where(a => !a.Follows && !trace.Seen.Contains(a))];
             _events = [.. events.OrderBy(e => e.End).ThenBy(e => e.Begin).ThenBy(e => e.Line)];
             _ended = _events.Count(e => !e.Pending);
             _earliest = new decimal[_ended + 1];

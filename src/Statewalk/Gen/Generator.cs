@@ -130,13 +130,14 @@ public static class Generator
         var count = 0;
         foreach (var e in space.Edges)
         {
-            var t = LocalTransition.Of(model, e.From, e.Step);
-            if (!seen.Add(t)) continue;
-            var prefix = PathTo(space, e.From);
-            sb.AppendLine($"Scenario: {t}");
-            WritePath(sb, model, model.Initial, prefix.Append(WithActor(model, e.Step)));
-            sb.AppendLine();
-            count++;
+            var all = LocalTransition.All(model, e.From, e.Step);
+            foreach (var t in all.Where(seen.Add))
+            {
+                sb.AppendLine($"Scenario: {t}{(t == all[0] ? "" : $", follows {all[0]}")}");
+                WritePath(sb, model, model.Initial, PathTo(space, e.From).Append(WithActor(model, e.Step)));
+                sb.AppendLine();
+                count++;
+            }
         }
         return new Generated("transitions.feature", sb.ToString(), count);
     }
@@ -223,8 +224,9 @@ public static class Generator
         foreach (var s in steps)
         {
             sb.AppendLine($"  Do {s.Action.Name} on {s.Instance} as {s.Actor}{Args(s.Action)}");
-            w = Semantics.Apply(model, w, s.Action, s.Instance)!;
-            sb.AppendLine($"  Expect {s.Instance} is {w[model.IndexOf(s.Instance)]}");
+            var taken = Semantics.Take(model, w, s.Action, s.Instance);
+            w = taken[^1].After;
+            foreach (var instance in taken.Select(t => t.Step.Instance).Distinct()) sb.AppendLine($"  Expect {instance} is {w[model.IndexOf(instance)]}");
         }
     }
 

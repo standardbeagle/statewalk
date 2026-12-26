@@ -59,6 +59,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public readonly List<Step> Path = [];
         public readonly List<IReadOnlyDictionary<string, string>> PathArgs = [];
         public LocalTransition? LastTransition;
+        /// <summary>The last step's own transition and those that followed it.</summary>
+        public IReadOnlyList<LocalTransition> Transitions = [];
         public readonly List<Artifact> Artifacts = [];
         public readonly List<Disagreement> Disagreements = [];
         public bool Replaying;
@@ -215,7 +217,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             if (!ctx.Replaying) coverage.UnsupportedSteps.Add($"{step.Action.Machine}.{step.Action.Name}@{before[model.IndexOf(step.Instance)]}");
             throw new Stop(Outcome.NotChecked, "unsupported", $"the driver cannot move the system's clock for {step} (its hello lists no 'clock' capability)", before, step, false);
         }
-        ctx.Attempting = [Obligation.IdOf(ObligationKind.Transition, LocalTransition.Of(model, before, step).ToString()), .. ParamIds(step, args)];
+        ctx.Transitions = LocalTransition.All(model, before, step);
+        ctx.Attempting = [.. ctx.Transitions.Select(x => Obligation.IdOf(ObligationKind.Transition, x.ToString())), .. ParamIds(step, args)];
         var reply = await driver.SendAsync(PerformRequest(before, step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
@@ -246,10 +249,10 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         ctx.Path.Add(step);
         ctx.PathArgs.Add(args);
         if (!ctx.Replaying) RecordParams(step, args);
-        var t = LocalTransition.Of(model, before, step);
+        var t = ctx.Transitions[0];
         if (!ctx.Replaying)
         {
-            coverage.Transitions.Add(t);
+            coverage.Transitions.UnionWith(ctx.Transitions);
             if (ctx.LastTransition != null) coverage.Pairs.Add((ctx.LastTransition, t));
         }
         ctx.LastTransition = t;
@@ -397,7 +400,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         var dataMismatches = new List<Mismatch>();
         var observedData = new object[model.DataSlots.Count];
         var data = ctx.Data;
-        var what = step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}";
+        IReadOnlyList<Taken> taken = step == null || probeCheck || ctx.Waiting ? [] : Semantics.Take(model, before, step.Action, step.Instance);
+        var followed = taken.Count < 2 ? "" : $", which {string.Join(" and ", taken.Skip(1).Select(x => x.Step))} follow{(taken.Count == 2 ? "s" : "")}";
+        var what = step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}{followed}";
         for (var i = 0; i < model.Instances.Count; i++)
         {
             var inst = model.Instances[i];
@@ -448,15 +453,18 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 $"the observed state differs from the model {what}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
         if (dataMismatches.Count > 0)
             throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-data" : probeCheck ? "refusal-changed-data" : "data-mismatch",
-                $"the observed data differs from the model {what}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(step, probeCheck, ctx.World))}", before, step, probeCheck, dataMismatches);
+                $"the observed data differs from the model {what}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
         ctx.Data = data;
         var performed = step != null && !probeCheck && !ctx.Replaying;
         var resolved = Resolve(ctx.World, observed);
         var seen = ctx.Seen = new DataValues(observedData);
         if (performed)
         {
-            var from = before[model.IndexOf(step!.Instance)];
-            Hold(ctx, Unseen(ctx, step, Semantics.Touches(model, step.Action, from), step.Action.DataOpsFrom(from)));
+            Hold(ctx, taken.Select(x =>
+            {
+                var from = x.Before[model.IndexOf(x.Step.Instance)];
+                return Unseen(ctx, x.Step, Semantics.Touches(model, x.Step.Action, from), x.Step.Action.DataOpsFrom(from));
+            }).FirstOrDefault(unseen => unseen != null));
         }
         foreach (var inv in model.Invariants)
         {
@@ -465,7 +473,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             {
                 if (!performed || !Semantics.Judged(model, inv, resolved, model.HasData ? seen : null)) continue;
                 if (!coverage.Judged.TryGetValue(inv.Name, out var after)) coverage.Judged[inv.Name] = after = [];
-                after.Add(ctx.LastTransition!.ToString());
+                after.UnionWith(ctx.Transitions.Select(x => x.ToString()));
                 continue;
             }
             if (!ctx.Replaying) coverage.Disagreed.Add(Obligation.IdOf(ObligationKind.Invariant, inv.Name));
@@ -530,11 +538,11 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     }
 
     /// <summary>The model's data ops for the step, for a data mismatch's message.</summary>
-    private string DataWhy(Step? step, bool probeCheck, World after)
+    private static string DataWhy(IReadOnlyList<Taken> taken, Step? step, bool probeCheck)
     {
         if (step == null) return "";
         if (probeCheck) return " (a refusal changes no data)";
-        var ops = step.Action.DataOps.Concat(step.Action.Moves.SelectMany(m => m.DataOps)).Select(o => o.ToString()).Distinct().ToList();
+        var ops = taken.SelectMany(x => x.Step.Action.AllDataOps).Select(o => o.ToString()).Distinct().ToList();
         return ops.Count == 0 ? " (the action changes no data)" : $" (the model: {string.Join("; ", ops)})";
     }
 
@@ -567,7 +575,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
 
     /// <summary>The step changes no instance and no data, so passing over it leaves the model where the product is.</summary>
     private bool IsNoOp(World world, Step step, Move move) =>
-        move.From == move.To && step.Action.Reports.Count == 0 &&
+        move.From == move.To && step.Action.Reports.Count == 0 && Semantics.Take(model, world, step.Action, step.Instance).Count == 1 &&
         Equals(Semantics.Apply(model, world, step.Action, step.Instance), world) &&
         step.Action.DataOpsFrom(move.From).All(o => o.Kind == "keep");
 

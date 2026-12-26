@@ -146,6 +146,12 @@ public sealed record ActionDef(
     /// <summary>Data ops that apply whichever move is taken.</summary>
     public IReadOnlyList<DataOp> DataOps { get; init; } = [];
 
+    /// <summary>
+    /// Nobody performs the action: it is taken in the same step as whatever makes its guard true (a commit frees the
+    /// lock, and the statement that waited for it runs on).
+    /// </summary>
+    public bool Follows { get; init; }
+
     public IReadOnlyList<ReportDef> Reports { get; init; } = [];
 
     public IReadOnlyList<RefusalDef> RefusalCodes { get; init; } = [];
@@ -190,11 +196,11 @@ public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IRe
 
     /// <summary>
     /// Whether an instance in <paramref name="state"/> has nothing left to do. A machine with no actions of its own (a
-    /// lock, a file, moved by the others' effects) never acts, so each of its states is such an end, unless it marks
+    /// lock, a file, moved by the others' effects) or only such as follow another's never acts, so each of its states is such an end, unless it marks
     /// some terminal: then those are its ends, and a run that finishes in another (a lock still held) is a deadlock.
     /// </summary>
     public bool Ends(StateDef state) =>
-        state.Terminal || state.Unborn || Actions.Count == 0 && !States.Any(s => s.Terminal);
+        state.Terminal || state.Unborn || Actions.All(a => a.Follows) && !States.Any(s => s.Terminal);
 
     public FieldDef? Field(string name) => Fields.FirstOrDefault(f => f.Name == name);
 }
@@ -251,6 +257,18 @@ public sealed record Model(
     public bool HasData => DataSlots.Count > 0;
 
     public IEnumerable<ActionDef> Actions => Machines.SelectMany(m => m.Actions);
+
+    /// <summary>Whether a step can bring others with it (<see cref="ActionDef.Follows"/>).</summary>
+    public bool HasFollows
+    {
+        get
+        {
+            foreach (var m in Machines)
+            foreach (var a in m.Actions)
+                if (a.Follows) return true;
+            return false;
+        }
+    }
 
     public MachineDef Machine(string name) => Machines.First(m => m.Name == name);
 

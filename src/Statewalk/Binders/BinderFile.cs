@@ -12,14 +12,14 @@ public sealed record BinderDef(string Name, string Driver, string? Adapter, IRea
     /// <summary>Of everything that decides what a run of it shows; the order names stand in does not.</summary>
     public string Digest => Evidence.Sha(System.Text.Json.JsonSerializer.Serialize<string[][]>([[Driver], [Adapter ?? ""], [.. Performs.Order(StringComparer.Ordinal)], [.. Observes.Order(StringComparer.Ordinal)]]));
 
-    public bool CanPerform(ActionDef a) => Performs.Any(p => Names(p, a));
+    public bool CanPerform(ActionDef a) => !a.Follows && Performs.Any(p => Names(p, a));
 
     public bool CanObserve(string machine) => Observes.Contains(machine);
 
-    /// <summary>The model with only the actions this binder performs: what it can reach, plan and be asked.</summary>
+    /// <summary>The model with only the actions this binder performs, and those nobody does because they follow: what it can reach, plan and be asked.</summary>
     public Model.Model Narrow(Model.Model model) => model with
     {
-        Machines = [.. model.Machines.Select(m => m with { Actions = [.. m.Actions.Where(CanPerform)] })],
+        Machines = [.. model.Machines.Select(m => m with { Actions = [.. m.Actions.Where(a => a.Follows || CanPerform(a))] })],
     };
 
     internal static bool Names(string pattern, ActionDef a) => pattern == $"{a.Machine}.{a.Name}" || pattern == $"{a.Machine}.*";
@@ -120,7 +120,9 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
                 case "performs":
                     foreach (var p in c.StringArgs())
                     {
-                        if (model.Actions.Any(a => BinderDef.Names(p, a))) performs.Add(p);
+                        if (model.Actions.Any(a => a.Follows && p == $"{a.Machine}.{a.Name}"))
+                            problem(c, $"binder '{name}' performs '{p}', which nobody does: it follows by itself (follows=#true)");
+                        else if (model.Actions.Any(a => BinderDef.Names(p, a))) performs.Add(p);
                         else problem(c, $"binder '{name}' performs '{p}', which names no action of the model (Machine.action or Machine.*)");
                     }
                     break;

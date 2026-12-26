@@ -117,6 +117,7 @@ public sealed class VariantTest
         {
             if (_model.Machine(step.Action.Machine).Actions.FirstOrDefault(a => a.Name == step.Action.Name) is not { } action)
                 return No($"the model has no action {step.Action.Machine}.{step.Action.Name}: the variant adds it");
+            if (action.Follows) return No($"{step.Action.Machine}.{step.Action.Name} follows by itself in the model: nobody performs it there");
             var actors = Semantics.ActorsFor(variant, step.Action).Where(a => _model.Actor(a.Name)?.Role == a.Role).ToList();
             if (actors.Count == 0) return No($"the model has no actor for {step}: the variant adds one");
             var actor = actors.FirstOrDefault(a => action.AllowsRole(a.Role)) ?? actors[0];
@@ -167,6 +168,7 @@ public sealed class VariantTest
             var known = variant.Machine(s.Action.Machine).Actions.FirstOrDefault(a => a.Name == s.Action.Name);
             if (known != null)
             {
+                if (known.Follows) continue;
                 if (SameParams(s.Action, known) && Refusals.ReasonFor(variant, wrongWorld, step with { Action = known }) != null) return (step, variant);
                 continue;
             }
