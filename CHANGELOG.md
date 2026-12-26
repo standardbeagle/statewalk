@@ -33,6 +33,8 @@
   first. Only a model with two such effects on one action exports differently.
 - **`statewalk gen` no longer searches again for the path of every scenario.** It reads the path off the exploration it has just made, so
   a large model's scenarios no longer cost the square of its worlds. What it writes is unchanged.
+- **Several `statewalk tlc` runs may start at once on a machine that has not fetched tla2tools.jar yet.** They shared one temporary file, so one
+  could end with "Could not find file ... .jar.part".
 
 ## 1.4.0 (2026-12-25)
 

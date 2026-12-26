@@ -22,18 +22,34 @@ public static class TlcRunner
     public const string TlaToolsVersion = "1.8.0";
     public static string TlaToolsUrl => $"https://github.com/tlaplus/tlaplus/releases/download/v{TlaToolsVersion}/tla2tools.jar";
 
-    public static async Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null)
+    public static Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null) =>
+        EnsureJarAsync(cacheDir, log, async () =>
+        {
+            using var http = new HttpClient();
+            return await http.GetByteArrayAsync(TlaToolsUrl);
+        });
+
+    internal static async Task<string> EnsureJarAsync(string? cacheDir, TextWriter? log, Func<Task<byte[]>> fetch)
     {
         cacheDir ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "statewalk");
         Directory.CreateDirectory(cacheDir);
         var jar = Path.Combine(cacheDir, $"tla2tools-{TlaToolsVersion}.jar");
         if (File.Exists(jar)) return jar;
         log?.WriteLine($"statewalk: fetching {TlaToolsUrl}");
-        using var http = new HttpClient();
-        var bytes = await http.GetByteArrayAsync(TlaToolsUrl);
-        var tmp = jar + ".part";
-        await File.WriteAllBytesAsync(tmp, bytes);
-        File.Move(tmp, jar, overwrite: true);
+        var bytes = await fetch();
+        // Each run writes a file of its own: with a shared one, a run moves away or cuts short what another still writes.
+        var tmp = $"{jar}.{Guid.NewGuid():N}.part";
+        try
+        {
+            await File.WriteAllBytesAsync(tmp, bytes);
+            // The first one there wins. Its jar may be in use already, so nobody replaces it.
+            try { File.Move(tmp, jar, overwrite: false); }
+            catch (IOException) when (File.Exists(jar)) { }
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
         return jar;
     }
 
