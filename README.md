@@ -125,6 +125,20 @@ Here is what the model language covers:
   - `requires "<expression>" waits=#true` when the product neither performs nor refuses the action where the
     expression does not hold, but holds the call until it does (a lock another has). It is not asked for a
     refusal there. `gen` writes one scenario for each such wait (`waits.feature`);
+  - `follows=#true`, on an action nobody performs: it is taken in the same step as whatever makes its `requires` true. A commit frees the
+    lock, and the statement that waited for it runs on:
+
+    ```kdl
+    action "resume" follows=#true {
+        move from="Waiting" to="Wrote"
+        requires "row is Free"
+        effect instance="row" from="Free" to="Locked"
+    }
+    ```
+
+    It reads the world and the data as the action before it left them, and may bring the next one with it. A driver is never sent it: it
+    answers `done` to the commit once the product has woken the waiter too. Where two could follow and their order matters, the model has to say
+    which goes first, or `check` reports `ambiguous-follow`;
   - `effect instance=` or `effect machine=`, which change other instances (the machine form changes the
     machine's other instances);
   - `param "name" type= default=` with a typed domain: `int`/`minutes` take `min=`/`max=`, `string` takes

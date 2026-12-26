@@ -50,6 +50,15 @@ always generates the same scenarios and the same shortest paths.
   To the state space it is a guard like any other, so a world where everybody waits for another is a deadlock.
   Against the product it is an attempt of its own: the driver has to answer `waiting`, and nothing may have
   changed. The held call would act later, on whatever a scenario did next, so the scenario ends there.
+- An action marked `follows=#true` is nobody's step. After each step the model takes every such action whose guard holds, one at
+  a time in declaration order, each reading the world the one before it left, until none is enabled. Only the end is a world: no
+  invariant is judged in between, no scenario stops there, and the TLA+ export goes through the same chain (`Follow`), so TLC counts the same states.
+  - Declaration order is only how the model is computed, not a claim about the product. `check` tries every other order and reports
+    `ambiguous-follow` when one ends elsewhere, and `endless-follow` when a chain comes back to where it was.
+  - Looking at every order costs up to 2^n for n waiters that go on at once. It stops at the state limit, and the exploration then counts as truncated.
+  - The driver's `done` speaks for the step performed and never for what followed. Where everything the driver shows would look the same had the
+    follower not been taken, its transition is not checked, and `place` says so.
+  - Each is a transition of its own for coverage and for binders, shown by the step that brings it about. Pairs are of performed steps only.
 - **Settled** means every instance is terminal or unborn. A world with no enabled step that is not settled
   is a **deadlock**. The exception is a world where a creating action is held back only because every
   declared instance already exists. That world is at the model's capacity, not stuck, and both the BFS and

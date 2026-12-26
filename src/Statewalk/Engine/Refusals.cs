@@ -46,7 +46,7 @@ public static class Refusals
 
     /// <summary>
     /// The forbidden attempts worth making in a world, in declaration order. Skipped, because the
-    /// product cannot be asked them: environment actions (time passing cannot be refused); any action
+    /// product cannot be asked them: environment actions (time passing cannot be refused) and those that only follow another; any action
     /// on an instance that is not created yet (its identity is the model's, not the product's), except a
     /// creating action, which is tried on the first such instance when its guard or the role forbids it;
     /// and a guard marked <c>bound=#true</c>, which is the model's limit, not the product's.
@@ -61,7 +61,7 @@ public static class Refusals
         foreach (var m in model.Machines)
         foreach (var a in m.Actions)
         {
-            if (a.Environment) continue;
+            if (a.Environment || a.Follows) continue;
             var allowedActors = Semantics.ActorsFor(model, a).ToList();
             var forbiddenRoles = model.Actors.Where(x => !a.AllowsRole(x.Role)).GroupBy(x => x.Role).Select(g => g.First()).ToList();
             if (a.Creates)

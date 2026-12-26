@@ -1,4 +1,5 @@
 using System.Globalization;
+using Statewalk.Engine;
 using Statewalk.Kdl;
 
 namespace Statewalk.Model;
@@ -469,6 +470,7 @@ public static class ModelLoader
             Controls = controls,
             NoRoute = noRoute,
             Clock = clock,
+            Follows = n.Flag("follows"),
         };
     }
 
@@ -510,7 +512,8 @@ public static class ModelLoader
                     problems.Add($"{where}: two moves leave '{dup.Key}', so the action is not deterministic");
                 foreach (var r in a.Roles.Where(r => !roles.Contains(r)))
                     problems.Add($"{where}: role '{r}' is held by no actor");
-                if (a.Roles.Count == 0 && model.Actors.Count == 0)
+                if (a.Follows) ValidateFollows(a, where, problems);
+                else if (a.Roles.Count == 0 && model.Actors.Count == 0)
                     problems.Add($"{where}: the model declares no actor to perform it");
                 if (a.Creates && !a.Moves.Any(mv => m.HasState(mv.From) && m.State(mv.From).Unborn))
                     problems.Add($"{where}: creates=#true but no move leaves an unborn state");
@@ -582,6 +585,31 @@ public static class ModelLoader
             if (Values.TypeOf(inv.Expr, model, inv.Machine, null) is { } t && t != "bool")
                 problems.Add($"{where}: the expression is a {t}, not a rule");
         }
+        if (problems.Count > 0) return;
+        foreach (var s in Semantics.Following(model, model.Initial))
+            problems.Add($"{file}: action '{s.Action.Machine}.{s.Action.Name}' follows=#true, but {s.Instance} could take it from the start, before any step it could follow");
+    }
+
+    /// <summary>Nobody performs what follows, so nothing about who asks, with what, or how it is answered applies to it.</summary>
+    private static void ValidateFollows(ActionDef a, string where, List<string> problems)
+    {
+        void No(bool has, string what)
+        {
+            if (has) problems.Add($"{where}: follows=#true, so nobody performs it, and {what} has no meaning");
+        }
+        No(a.Roles.Count > 0, "roles");
+        No(a.Params.Count > 0, "param");
+        No(a.Reports.Count > 0, "report");
+        No(a.RefusalCodes.Count > 0, "refusal");
+        No(a.Controls.Count > 0, "control");
+        No(a.NoRoute.Count > 0, "no-route");
+        No(a.Clock != null, "clock");
+        No(a.Environment, "environment=#true");
+        No(a.Creates, "creates=#true");
+        No(a.RequiresWaits, "waits=#true");
+        No(a.RequiresIsBound, "bound=#true");
+        No(a.Moves.Any(m => m.Surface != null), "surface");
+        if (a.Requires == null) problems.Add($"{where}: follows=#true needs a requires: what has to become true for it");
     }
 
     private static void ValidateParam(ParamDef p, string where, List<string> problems)

@@ -22,6 +22,12 @@
   expected to refuse. `gen` writes `waits.feature`, with `Expect waiting` at the end of each scenario, and a driver answers
   `waiting`. A product that performs or refuses the step instead fails (`did-not-wait`), and so does one that holds a step the
   model allows (`waited`). With binders, each wait is an obligation of its own.
+- **An action can follow another in the same step: `action "resume" follows=#true`.** Nobody performs it: it is taken as soon as its guard
+  becomes true, as a commit frees the lock and the statement that waited for it runs on. Until now such a model needed a step of its own for
+  the resume, and a driver that kept reporting the wait after the product had ended it. `check` reports a model that does not say how the step
+  ends: `endless-follow` when it goes on for ever, `ambiguous-follow` when another order ends elsewhere.
+- **The TLA+ export takes the later of two effects that would change an instance from the same state,** as the exploration always did. TLC took the
+  first. Only a model with two such effects on one action exports differently.
 - **`statewalk gen` no longer searches again for the path of every scenario.** It reads the path off the exploration it has just made, so
   a large model's scenarios no longer cost the square of its worlds. What it writes is unchanged.
 

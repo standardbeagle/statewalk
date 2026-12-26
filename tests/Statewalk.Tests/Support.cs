@@ -117,6 +117,9 @@ public sealed class ModelFake(Model.Model model) : IDriver
     /// <summary>Applies these actions' moves but not their effects.</summary>
     public HashSet<string> DropEffects { get; } = [];
 
+    /// <summary>Performs steps, and nothing that follows them (a waiter nobody wakes).</summary>
+    public bool LoseFollows { get; set; }
+
     /// <summary>Changes these instances on a refusal (a refusal that is not clean).</summary>
     public HashSet<string> DirtyRefusalOn { get; } = [];
 
@@ -209,7 +212,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
         else
         {
             var before = _world;
-            _world = Semantics.Apply(model, _world, action, r.Instance!)!;
+            _world = LoseFollows ? Semantics.Take(model, _world, action, r.Instance!)[0].After : Semantics.Apply(model, _world, action, r.Instance!)!;
             var args = Params.Typed(action, r.Args);
             var reported = Report.ToDictionary(kv => kv.Key, kv => (object)kv.Value);
             _data = DataSemantics.Apply(model, before, _data, action, r.Instance!, args, reported);

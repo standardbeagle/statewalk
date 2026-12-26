@@ -15,7 +15,10 @@ public sealed record DataStep(Step Step, IReadOnlyDictionary<string, object> Arg
 
 public sealed record DataNode(World World, DataValues Data);
 
-public sealed record DataViolation(string Rule, string? Instance, DataNode State, IReadOnlyList<DataStep> Path);
+public sealed record DataViolation(string Rule, string? Instance, DataNode State, IReadOnlyList<DataStep> Path)
+{
+    public string Kind { get; init; } = "invariant";
+}
 
 /// <summary>
 /// The reachable worlds of a model together with its data, breadth-first, so every path kept is a
@@ -74,6 +77,7 @@ public sealed class DataSpace
         var queue = new Queue<DataNode>();
         queue.Enqueue(start);
         var brokenSeen = new HashSet<string>();
+        var orders = model.HasFollows ? new FollowOrders(model, limit) : null;
         var combos = model.Actions.ToDictionary(a => a, a => Combinations(a).ToList());
         while (queue.Count > 0)
         {
@@ -95,6 +99,12 @@ public sealed class DataSpace
                 var nextWorld = Semantics.Apply(model, n.World, step.Action, step.Instance)!;
                 foreach (var (args, reported) in combos[step.Action])
                 {
+                    if (orders != null)
+                    {
+                        var moved = new DataNode(Semantics.Move(model, n.World, step.Action, step.Instance), DataSemantics.Move(model, n.World, n.Data, step.Action, step.Instance, args, reported));
+                        if (orders.Undecided(moved.World, moved.Data) is { } kind && brokenSeen.Add(kind))
+                            space.Violations.Add(new DataViolation(kind, null, moved, [.. space.PathTo(n), new DataStep(step, args, reported)]) { Kind = kind });
+                    }
                     var next = new DataNode(nextWorld, DataSemantics.Apply(model, n.World, n.Data, step.Action, step.Instance, args, reported));
                     space.Steps++;
                     if (space._parents.ContainsKey(next)) continue;
@@ -108,6 +118,7 @@ public sealed class DataSpace
                 }
             }
         }
+        space.Truncated |= orders?.Truncated == true;
         return space;
     }
 

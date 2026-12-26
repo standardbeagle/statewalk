@@ -262,7 +262,7 @@ public static class Program
         // A rule that reads data is judged by data exploration, not by the control-only space.
         if (data != null)
             violations.AddRange(data.Violations.Where(v => violations.All(x => x.Rule != v.Rule))
-                .Select(v => ("invariant", v.Rule, (string?)v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
+                .Select(v => (v.Kind, v.Rule, (string?)v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
         return violations;
     }
 

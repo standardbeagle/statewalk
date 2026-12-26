@@ -134,7 +134,8 @@ public static class TraceFile
         {
             var name = n?.GetValue<string>() ?? "";
             var named = model.Actions.Where(a => BinderDef.Names(name, a)).ToList();
-            actions.UnionWith(named);
+            if (named.Count > 0 && named.All(a => a.Follows) && !name.EndsWith(".*", StringComparison.Ordinal)) throw new LineException(Following(named[0]));
+            actions.UnionWith(named.Where(a => !a.Follows));
             if (model.Machines.Any(m => m.Name == name)) machines.Add(name);
             else if (named.Count == 0) throw new LineException($"the trace sees '{name}', which names no action (Machine.action, Machine.*) and no machine of the model");
         }
@@ -149,6 +150,7 @@ public static class TraceFile
         {
             Known(o, "action", "machine", "id", "actor", "role", "args", "reported", "outcome", "code", "at", "begin", "end");
             var action = ActionOf(model, Text(o, "action")!, Text(o, "machine"));
+            if (action.Follows) throw new LineException(Following(action));
             if (!header.Actions.Contains(action)) throw new LineException($"the trace has {action.Machine}.{action.Name}, which its 'sees' leaves out");
             var outcome = Text(o, "outcome") ?? "done";
             if (outcome is not ("done" or "refused" or "unknown")) throw new LineException($"outcome '{outcome}' is not done, refused or unknown");
@@ -211,6 +213,9 @@ public static class TraceFile
         if (end < begin) throw new LineException("the event ends before it begins");
         return (begin!.Value, end.Value);
     }
+
+    private static string Following(ActionDef a) =>
+        $"{a.Machine}.{a.Name} follows by itself in the model (follows=#true), so it is no event: record the state it leads to";
 
     private static ActionDef ActionOf(Model.Model model, string name, string? machine)
     {

@@ -44,7 +44,7 @@ public static class MermaidExport
 
     private static string Label(ActionDef a)
     {
-        var label = a.Name;
+        var label = a.Follows ? $"{a.Name}, follows by itself" : a.Name;
         if (a.Roles.Count > 0) label += $" by {string.Join("/", a.Roles)}";
         if (a.RequiresText != null) label += $" [{a.RequiresText}]";
         foreach (var e in a.Effects) label += EffectLabel(a, e);
@@ -66,6 +66,8 @@ public static class MermaidExport
 /// and a <c>Done</c> step for settled worlds so that TLC's deadlock check flags only a world with no step
 /// out that is not settled. A field's <c>bound</c> is the same bound exploration uses: every action
 /// requires <c>InBound</c>, and a world out of bound may only stutter, so TLC checks it but goes no further.
+/// Where an action follows others (<see cref="ActionDef.Follows"/>), each step's next world goes through <c>Follow</c>,
+/// so that TLC sees no world in between, as <see cref="Semantics.Take"/> shows none.
 /// </summary>
 public static class TlaExport
 {
@@ -100,11 +102,13 @@ public static class TlaExport
             sb.AppendLine($"InBound == {(bounded.Count == 0 ? "TRUE" : string.Join(" /\\ ", bounded.Select(d => $"{F(d.Instance.Name, d.Field.Name)} =< {d.Field.Bound}")))}");
             sb.AppendLine();
         }
+        var follows = model.HasFollows;
+        if (follows) Follow(sb, model);
         var actionNames = new List<string>();
         foreach (var m in model.Machines)
         foreach (var a in m.Actions)
         {
-            if (!Semantics.ActorsFor(model, a).Any()) continue;
+            if (a.Follows || !Semantics.ActorsFor(model, a).Any()) continue;
             foreach (var inst in m.Instances)
             {
                 var name = Ident($"{a.Name}_{inst.Name}");
@@ -114,19 +118,24 @@ public static class TlaExport
                 var head = string.Concat(domains.Select(d => $"\\E {(d.Reported ? "r_" : "p_")}{Ident(d.Name)} \\in {{{string.Join(", ", d.Values.Select(Lit))}}} : "));
                 sb.AppendLine($"{name} == {head}");
                 var iv = V(inst.Name);
+                var next = new Dictionary<string, string>(StringComparer.Ordinal);
+                void Becomes(string variable, string value)
+                {
+                    next[variable] = value;
+                    if (!follows) sb.AppendLine($"    /\\ {variable}' = {value}");
+                }
                 if (a.Moves.Count == 1)
                 {
                     sb.AppendLine($"    /\\ {iv} = {Q(a.Moves[0].From)}");
-                    sb.AppendLine($"    /\\ {iv}' = {Q(a.Moves[0].To)}");
+                    Becomes(iv, Q(a.Moves[0].To));
                 }
                 else
                 {
                     sb.AppendLine($"    /\\ {iv} \\in {{{string.Join(", ", a.Moves.Select(mv => Q(mv.From)))}}}");
-                    sb.AppendLine($"    /\\ {iv}' = CASE {string.Join(" [] ", a.Moves.Select(mv => $"{iv} = {Q(mv.From)} -> {Q(mv.To)}"))}");
+                    Becomes(iv, $"CASE {string.Join(" [] ", a.Moves.Select(mv => $"{iv} = {Q(mv.From)} -> {Q(mv.To)}"))}");
                 }
                 if (a.Requires != null) sb.AppendLine($"    /\\ {Expr(a.Requires, model, inst.Name)}");
                 if (model.HasData) sb.AppendLine("    /\\ InBound");
-                var changed = new HashSet<string> { iv };
                 foreach (var other in model.Instances.Where(o => o.Name != inst.Name))
                 {
                     bool Hits(Effect e) => e.Instance == other.Name || e.Machine == other.Machine && e.Instance == null;
@@ -134,7 +143,9 @@ public static class TlaExport
                     string cases;
                     if (a.Moves.All(mv => !mv.Effects.Any(Hits)))
                     {
-                        var effects = a.Effects.Where(Hits).ToList();
+                        // Where two would change it from the same state the later wins, as in Semantics.Move, and CASE may take either.
+                        var hits = a.Effects.Where(Hits).ToList();
+                        var effects = hits.Where((e, i) => !hits.Skip(i + 1).Any(later => later.From == e.From)).ToList();
                         if (effects.Count == 0) continue;
                         cases = string.Join(" [] ", effects.Select(e => $"{ov} = {Q(e.From)} -> {Q(e.To)}"));
                     }
@@ -145,15 +156,17 @@ public static class TlaExport
                         cases = string.Join(" [] ", a.Moves.SelectMany(mv => mv.Effects.Where(Hits).Reverse().Concat(a.Effects.Where(Hits).Reverse())
                             .Select(e => $"{iv} = {Q(mv.From)} /\\ {ov} = {Q(e.From)} -> {Q(e.To)}")));
                     }
-                    changed.Add(ov);
-                    sb.AppendLine($"    /\\ {ov}' = CASE {cases} [] OTHER -> {ov}");
+                    Becomes(ov, $"CASE {cases} [] OTHER -> {ov}");
                 }
-                foreach (var (target, value) in DataUpdates(model, a, inst.Name))
+                foreach (var (target, value) in DataUpdates(model, a, inst.Name)) Becomes(target, value);
+                if (follows)
                 {
-                    changed.Add(target);
-                    sb.AppendLine($"    /\\ {target}' = {value}");
+                    sb.AppendLine($"    /\\ LET n == Follow([{string.Join(", ", vars.Select(v => $"{v} |-> {(next.TryGetValue(v, out var x) ? $"({x})" : v)}"))}]) IN");
+                    foreach (var v in vars) sb.AppendLine($"         /\\ {v}' = n.{v}");
+                    sb.AppendLine();
+                    continue;
                 }
-                var unchanged = vars.Where(v => !changed.Contains(v)).ToList();
+                var unchanged = vars.Where(v => !next.ContainsKey(v)).ToList();
                 if (unchanged.Count > 0) sb.AppendLine($"    /\\ UNCHANGED <<{string.Join(", ", unchanged)}>>");
                 sb.AppendLine();
             }
@@ -194,6 +207,40 @@ public static class TlaExport
         return sb.ToString();
     }
 
+    /// <summary>
+    /// What follows from a world, given as a record of the variables: one arm per action, instance and move, in the order of
+    /// <see cref="Semantics.Following"/>, each reading the world the one before it left.
+    /// </summary>
+    private static void Follow(StringBuilder sb, Model.Model model)
+    {
+        const string S = "s.";
+        sb.AppendLine("\\* What is taken in the same step as whatever makes its guard true, until nothing is.");
+        sb.AppendLine("RECURSIVE Follow(_)");
+        sb.AppendLine("Follow(s) ==");
+        foreach (var m in model.Machines)
+        foreach (var a in m.Actions.Where(a => a.Follows))
+        foreach (var inst in m.Instances)
+        foreach (var mv in a.Moves)
+        {
+            var next = new List<string> { $"!.{V(inst.Name)} = {Q(mv.To)}" };
+            foreach (var other in model.Instances.Where(o => o.Name != inst.Name))
+            {
+                // Later effects win, as in Semantics.Apply.
+                var hits = a.Effects.Concat(mv.Effects).Where(e => e.Instance == other.Name || e.Machine == other.Machine && e.Instance == null).Reverse().ToList();
+                var ov = V(other.Name);
+                if (hits.Count > 0) next.Add($"!.{ov} = (CASE {string.Join(" [] ", hits.Select(e => $"{S}{ov} = {Q(e.From)} -> {Q(e.To)}"))} [] OTHER -> {S}{ov})");
+            }
+            var ops = a.DataOps.Concat(mv.DataOps).ToList();
+            foreach (var (on, field) in ops.Where(o => o.Kind != "keep").Select(o => (o.Instance ?? inst.Name, o.Field)).Distinct())
+                next.Add($"!.{F(on, field)} = {Compose(model, a, inst.Name, ops, on, field, S)}");
+            sb.AppendLine($"    \\* {a.Name} on {inst.Name}");
+            sb.AppendLine($"    IF {S}{V(inst.Name)} = {Q(mv.From)} /\\ {Expr(a.Requires!, model, inst.Name, world: S)}");
+            sb.AppendLine($"    THEN Follow([s EXCEPT {string.Join(", ", next)}]) ELSE");
+        }
+        sb.AppendLine("    s");
+        sb.AppendLine();
+    }
+
     private static string InvariantExpr(InvariantDef inv, Model.Model model)
     {
         if (inv.Machine == null) return Expr(inv.Expr, model);
@@ -222,12 +269,12 @@ public static class TlaExport
         }
     }
 
-    private static string Compose(Model.Model model, ActionDef a, string self, IEnumerable<DataOp> ops, string inst, string field)
+    private static string Compose(Model.Model model, ActionDef a, string self, IEnumerable<DataOp> ops, string inst, string field, string world = "")
     {
-        var value = F(inst, field);
+        var value = world + F(inst, field);
         foreach (var op in ops.Where(o => o.Kind != "keep" && (o.Instance ?? self) == inst && o.Field == field))
         {
-            var v = Expr(op.Value!, model, self, a);
+            var v = Expr(op.Value!, model, self, a, world);
             if (op.Kind == "set") value = v;
             else
             {
@@ -251,9 +298,10 @@ public static class TlaExport
 
     public static string InvariantName(InvariantDef inv) => "Inv_" + Ident(inv.Name);
 
-    public static string Expr(Model.Expr e, Model.Model model, string? self = null, ActionDef? action = null)
+    /// <param name="world">What stands before each variable: nothing for the current world, <c>s.</c> to read it from a record.</param>
+    public static string Expr(Model.Expr e, Model.Model model, string? self = null, ActionDef? action = null, string world = "")
     {
-        string X(Model.Expr x) => Expr(x, model, self, action);
+        string X(Model.Expr x) => Expr(x, model, self, action, world);
         string Inst(string i) => i == "self" ? self ?? throw new InvalidOperationException("self outside a machine") : i;
         return e switch
         {
@@ -263,13 +311,13 @@ public static class TlaExport
             SelfName => Q(self ?? ""),
             // Each instance's action gets its own copy of the guard, so which instance acts is known here.
             SelfIs w => (self is not null && w.Instances.Contains(self)) != w.Negated ? "TRUE" : "FALSE",
-            FieldRef f => F(f.Instance is null or "self" ? Inst("self") : f.Instance, f.Field),
+            FieldRef f => world + F(f.Instance is null or "self" ? Inst("self") : f.Instance, f.Field),
             ParamRef p => "p_" + Ident(p.Name),
             ReportedRef r => "r_" + Ident(r.Name),
             Plus p => Values.TypeOf(p, model, self == null ? null : model.MachineOf(self).Name, action) == "int" ? $"({X(p.Left)} + {X(p.Right)})" : $"({X(p.Left)} \\o {X(p.Right)})",
-            InState s => s.States.Count == 1 ? $"{V(Inst(s.Instance))} = {Q(s.States[0])}" : $"{V(Inst(s.Instance))} \\in {{{string.Join(", ", s.States.Select(Q))}}}",
+            InState s => s.States.Count == 1 ? $"{world}{V(Inst(s.Instance))} = {Q(s.States[0])}" : $"{world}{V(Inst(s.Instance))} \\in {{{string.Join(", ", s.States.Select(Q))}}}",
             Count c => "(" + string.Join(" + ", model.Instances.Where(i => i.Machine == c.Machine)
-                .Select(i => $"(IF {V(i.Name)} \\in {{{string.Join(", ", c.States.Select(Q))}}} THEN 1 ELSE 0)")) + ")",
+                .Select(i => $"(IF {world}{V(i.Name)} \\in {{{string.Join(", ", c.States.Select(Q))}}} THEN 1 ELSE 0)")) + ")",
             Compare c => $"({X(c.Left)} {c.Op switch { "==" => "=", "!=" => "#", "<=" => "=<", var o => o }} {X(c.Right)})",
             Logic { Op: "not" } l => $"~({X(l.Left)})",
             Logic l => $"({X(l.Left)} {l.Op switch { "and" => "/\\", "or" => "\\/", _ => "=>" }} {X(l.Right!)})",
