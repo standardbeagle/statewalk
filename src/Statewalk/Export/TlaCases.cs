@@ -57,7 +57,8 @@ internal static class TlaCases
             var name = Ident($"{a.Name}_{i.Name}");
             names.Add(name);
             sb.AppendLine($"\\* {a.Name} on {i.Name}{(a.Roles.Count > 0 ? $", by {string.Join(" or ", a.Roles)}" : "")}");
-            sb.AppendLine($"{name} == {string.Concat(model.DecidingParams(a).Select(p => $"\\E p_{Ident(p.Name)} \\in {{{string.Join(", ", Deciding.ValuesOf(p).Select(Lit))}}} : "))}");
+            var by = model.ReadsActor(a) ? $"\\E p_{ActionDef.Actor} \\in {Set(Semantics.ActorsFor(model, a).Select(x => x.Name))} : " : "";
+            sb.AppendLine($"{name} == {by}{string.Concat(model.DecidingParams(a).Select(p => $"\\E p_{Ident(p.Name)} \\in {{{string.Join(", ", Deciding.ValuesOf(p).Select(Lit))}}} : "))}");
             sb.AppendLine("    /\\ InBound");
             if (Before(model, a, i.Name, "") is { Length: > 0 } before) sb.AppendLine($"    /\\ {before}");
             sb.Append("    /\\ ");

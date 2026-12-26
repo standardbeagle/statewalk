@@ -10,6 +10,7 @@ internal sealed class Deciding
     private readonly HashSet<(string Machine, string Field)> _fields = [];
     private readonly Dictionary<(string Machine, string Action), IReadOnlyList<ParamDef>> _params = [];
     private readonly Dictionary<(string Machine, string Action), IReadOnlyList<ActionDef>> _bindings = [];
+    private readonly HashSet<(string Machine, string Action)> _byActor = [];
 
     public bool Any { get; }
 
@@ -24,7 +25,10 @@ internal sealed class Deciding
         IEnumerable<Expr> Conditions(ActionDef a) => a.Cases.Select(c => c.When).Append(a.Requires).Concat(a.RefusalCodes.Select(r => r.When)).Concat(a.AllEffects.Select(e => e.When)).OfType<Expr>();
         static IEnumerable<Expr> Reads(DataOp o) => new[] { o.When, o.Value }.OfType<Expr>();
         bool ReadsData(Expr e) => e.Names().Any(n => n.Kind is "field" or "param");
-        Any = model.Machines.Any(m => m.IsView || m.Fields.Any(f => f.Type is "bool" or "choice" || f.Min != null || f.Max != null)
+        // Who acts is known to the search only when the action is bound to it, so one that reads it anywhere is.
+        foreach (var a in model.Actions.Where(a => a.Params.All(p => p.Name != ActionDef.Actor)))
+            if (Conditions(a).Concat(a.AllDataOps.SelectMany(Reads)).SelectMany(e => e.Names()).Any(n => n is { Kind: "param", Name: ActionDef.Actor })) _byActor.Add((a.Machine, a.Name));
+        Any = _byActor.Count > 0 || model.Machines.Any(m => m.IsView || m.Fields.Any(f => f.Type is "bool" or "choice" || f.Min != null || f.Max != null)
                                       || m.Instances.Any(i => i.Initials.Count > 0)
                                       || m.Actions.Any(a => a.Cases.Count > 0 || a.AllDataOps.Any(o => o.When != null) || a.AllEffects.Any(e => e.When != null) || a.RefusalCodes.Any(r => r.When != null) || Conditions(a).Any(ReadsData)))
               || model.Eventually.Any(e => ReadsData(e.Expr));
@@ -69,8 +73,9 @@ internal sealed class Deciding
     {
         if (_bindings.TryGetValue((a.Machine, a.Name), out var known)) return known;
         var ps = ParamsOf(a);
-        if (ps.Count == 0) return [a];
-        IEnumerable<List<(string, object)>> all = [[]];
+        if (ps.Count == 0 && !ReadsActor(a)) return [a];
+        // Those who may come first: a refusal that has nothing to do with who asks is tried with the first.
+        IEnumerable<List<(string, object)>> all = ReadsActor(a) ? _model.Actors.OrderBy(x => a.AllowsRole(x.Role) ? 0 : 1).Select(x => new List<(string, object)> { (ActionDef.Actor, x.Name) }) : [[]];
         foreach (var p in ps) all = all.SelectMany(sofar => ValuesOf(p).Select(v => sofar.Append((p.Name, v)).ToList()));
         return _bindings[(a.Machine, a.Name)] = [.. all.Select(v => a with { Bound = new ArgValues(v) })];
     }
@@ -86,11 +91,18 @@ internal sealed class Deciding
         for (var n = p.Min!.Value; n <= p.Max!.Value; n++) yield return n;
     }
 
-    public ActionDef? Bind(ActionDef a, IReadOnlyDictionary<string, string>? args)
+    public bool ReadsActor(ActionDef a) => _byActor.Contains((a.Machine, a.Name));
+
+    public ActionDef? Bind(ActionDef a, IReadOnlyDictionary<string, string>? args, string? actor)
     {
         var ps = ParamsOf(a);
-        if (ps.Count == 0) return a;
+        if (ps.Count == 0 && !ReadsActor(a)) return a;
         var values = new List<(string, object)>();
+        if (ReadsActor(a))
+        {
+            if ((actor ?? a.BoundActor) is not { } who) return null;
+            values.Add((ActionDef.Actor, who));
+        }
         foreach (var p in ps)
         {
             var text = Params.TextOf(a, p, args);

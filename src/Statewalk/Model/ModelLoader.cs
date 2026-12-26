@@ -80,7 +80,7 @@ public static class ModelLoader
     {
         try
         {
-            return KdlParser.Parse(text, file);
+            return [.. KdlParser.Parse(text, file).SelectMany(n => n.Name == "include" ? Included(n, file) : [n])];
         }
         catch (KdlException e)
         {
@@ -88,10 +88,22 @@ public static class ModelLoader
         }
     }
 
+    /// <summary>The records of a file that models share (<c>include "notice.kdl"</c>), beside the model's own file. A life is never shared: it is each model's to tell.</summary>
+    private static IReadOnlyList<KdlNode> Included(KdlNode n, string file)
+    {
+        ModelException No(string message) => new([$"{file}:{n.Line}: {message}"]);
+        if (n.Arg(0) is not { Length: > 0 } name || n.Args.Count > 1 || n.Props.Count > 0 || n.Children.Count > 0) throw No("an include takes one file: include \"notice.kdl\"");
+        var path = Path.Combine(Path.GetDirectoryName(file) ?? "", name);
+        if (!File.Exists(path)) throw No($"include: there is no file '{path}'");
+        var nodes = KdlParser.Parse(File.ReadAllText(path), path);
+        if (nodes.FirstOrDefault(x => x.Name != "record") is { } other) throw new ModelException([$"{path}:{other.Line}: models share records, so an included file holds only record, not '{other.Name}'"]);
+        return [.. nodes.Select(x => x.From(path))];
+    }
+
     private static Model FromNodes(IReadOnlyList<KdlNode> nodes, string file)
     {
         var problems = new List<string>();
-        void Problem(KdlNode n, string message) => problems.Add($"{file}:{n.Line}: {message}");
+        void Problem(KdlNode n, string message) => problems.Add($"{n.File ?? file}:{n.Line}: {message}");
 
         string? name = null;
         string? fixture = null;
@@ -120,11 +132,11 @@ public static class ModelLoader
                 case "eventually":
                     if (ReadEventually(n, Problem) is { } rule) eventually.Add(rule);
                     break;
-                case "machine":
+                case "machine" or "record":
                     machines.Add(ReadMachine(n, Problem, invariantNodes));
                     break;
                 default:
-                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, machine, actor, invariant, eventually or variant)");
+                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, include, machine, record, actor, invariant, eventually or variant)");
                     break;
             }
         }
@@ -157,7 +169,7 @@ public static class ModelLoader
         Duplicates(invariants.Select(i => i.Name), "invariant", problems, file);
         Duplicates(eventually.Select(e => e.Name).Concat(invariants.Select(i => i.Name).Distinct()), "rule", problems, file);
 
-        machines = [.. machines.Select(m => Referring(m, machines, file, problems))];
+        machines = [.. machines.Select(m => Referring(m, machines, actors, file, problems))];
         var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Eventually = eventually };
         if (problems.Count == 0) model = new Resolver(model, problems).Run();
         if (problems.Count == 0) Validate(model, problems);
@@ -167,11 +179,13 @@ public static class ModelLoader
     }
 
     /// <summary>The machine with the records its references may name, now that every machine is read.</summary>
-    private static MachineDef Referring(MachineDef m, IReadOnlyList<MachineDef> machines, string file, List<string> problems)
+    private static MachineDef Referring(MachineDef m, IReadOnlyList<MachineDef> machines, IReadOnlyList<ActorDef> actors, string file, List<string> problems)
     {
         var known = m.Fields.Select(f =>
         {
             if (f.Ref == null) return f;
+            // Who acts is no record: the field holds a name to compare, and has nothing to read through.
+            if (f.Ref == ActionDef.Actor) return f with { Ref = null, OneOf = [None, .. actors.Select(a => a.Name)] };
             if (machines.FirstOrDefault(x => x.Name == f.Ref) is not { } of)
             {
                 problems.Add($"{file}: field '{m.Name}.{f.Name}' refers to machine '{f.Ref}', which the model does not declare");
@@ -190,6 +204,7 @@ public static class ModelLoader
         ParamDef Param(ActionDef a, ParamDef p)
         {
             if (p.Ref == null) return p;
+            if (p.Ref == ActionDef.Actor) return p with { Ref = null, Choices = [.. actors.Select(a => a.Name)], Default = p.Default ?? actors.FirstOrDefault()?.Name };
             if (machines.FirstOrDefault(x => x.Name == p.Ref) is { } of) return p with { Choices = [.. of.Instances.Select(i => i.Name)], Default = p.Default ?? of.Instances.FirstOrDefault()?.Name };
             problems.Add($"{file}: action '{m.Name}.{a.Name}': param '{p.Name}' refers to machine '{p.Ref}', which the model does not declare");
             return p;
@@ -246,10 +261,20 @@ public static class ModelLoader
         var fields = new List<FieldDef>();
         var lets = new List<LetDef>();
         string? initial = null;
+        // What only holds data has no life to tell: it is there, and actions of others change it.
+        var record = n.Name == "record";
+        if (record)
+        {
+            if (n.Children.FirstOrDefault(c => c.Name is "state" or "action") is { } living) problem(living, $"record '{machineName}' only holds data, so it has no {living.Name}; one with a life is a machine");
+            if (machineName.Length > 0 && n.Children.All(c => c.Name != "instance")) instanceNodes.Add(new KdlNode("instance", [char.ToLowerInvariant(machineName[0]) + machineName[1..]], new Dictionary<string, object?>(), [], n.Line) { File = n.File });
+            states.Add(new StateDef("There", Terminal: true, Unborn: false, "There", null) { When = new BoolLit(true), WhenText = "true" });
+        }
         foreach (var c in n.Children)
         {
             switch (c.Name)
             {
+                case "state" or "action" when record:
+                    break;
                 case "state":
                     var sn = c.Arg(0);
                     if (sn == null)
@@ -985,6 +1010,8 @@ public static class ModelLoader
                 case "field":
                     if (model.IndexOf(scope!) < 0) problems.Add($"{where}: unknown instance '{scope}'");
                     else if (model.MachineOf(scope!).Field(name) == null) problems.Add($"{where}: '{scope}' has no field '{name}'");
+                    break;
+                case "param" when action is { Follows: false } && name == ActionDef.Actor:
                     break;
                 case "param" when action != null && action.Params.All(p => p.Name != name):
                     problems.Add($"{where}: action '{action.Name}' has no param '{name}'");

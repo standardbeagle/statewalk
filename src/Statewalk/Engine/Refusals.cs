@@ -46,7 +46,7 @@ public static class Refusals
     public static string? ReasonFor(Model.Model model, World world, Step step, IReadOnlyDictionary<string, string>? args = null)
     {
         // A value outside its domain of a parameter that decides: there is no telling which case it would be.
-        if (model.Bind(step.Action, args) is not { } action) return "param";
+        if (model.Bind(step.Action, args, step.Actor) is not { } action) return "param";
         step = step with { Action = action };
         if (Semantics.MoveIn(model, world, action, step.Instance) == null) return "state";
         if (!step.Action.RequiresWaits && !GuardHolds()) return "guard";
@@ -78,9 +78,9 @@ public static class Refusals
             if (a.Environment || a.Follows) continue;
             var first = ReferenceEquals(a, model.Bindings(declared)[0]);
             // Who may is no matter of what is asked: a role is tried with the first values the model allows there.
-            bool First(string instance) => model.Bindings(declared).First(b => Semantics.Enabled(model, world, b, instance)) is var b && ReferenceEquals(a, b);
+            bool First(string instance) => model.Bindings(declared).First(b => b.BoundActor == a.BoundActor && Semantics.Enabled(model, world, b, instance)) is var b && ReferenceEquals(a, b);
             var allowedActors = Semantics.ActorsFor(model, a).ToList();
-            var forbiddenRoles = model.Actors.Where(x => !a.AllowsRole(x.Role)).GroupBy(x => x.Role).Select(g => g.First()).ToList();
+            var forbiddenRoles = model.Actors.Where(x => !a.AllowsRole(x.Role) && (a.BoundActor ?? x.Name) == x.Name).GroupBy(x => x.Role).Select(g => g.First()).ToList();
             if (a.Creates)
             {
                 var fresh = m.Instances.FirstOrDefault(inst => m.State(world[model.IndexOf(inst.Name)]).Unborn && Semantics.MoveIn(model, world, a, inst.Name) != null);

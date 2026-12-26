@@ -130,7 +130,7 @@ public static class Values
         BoolLit or InState or InSet or SelfIs or Compare or Logic => "bool",
         If i => TypeOf(i.Then, model, selfMachine, action) ?? TypeOf(i.Else, model, selfMachine, action),
         FieldRef f => FieldOf(model, f, selfMachine)?.ValueType,
-        ParamRef p => action?.Params.FirstOrDefault(x => x.Name == p.Name) is { } pd ? pd.IsInt ? "int" : "string" : null,
+        ParamRef p => action?.Params.FirstOrDefault(x => x.Name == p.Name) is { } pd ? pd.IsInt ? "int" : "string" : p.Name == ActionDef.Actor ? "string" : null,
         ReportedRef r => action?.Reports.FirstOrDefault(x => x.Name == r.Name) is { } rd ? rd.Type is "int" or "minutes" ? "int" : "string" : null,
         Plus p => TypeOf(p.Left, model, selfMachine, action) == "int" && TypeOf(p.Right, model, selfMachine, action) == "int" ? "int" : "string",
         _ => null,
@@ -195,6 +195,7 @@ public static class Params
         var d = new Dictionary<string, object>(StringComparer.Ordinal);
         foreach (var (k, text) in Full(a, args))
             if (a.Params.First(p => p.Name == k) is var p && Value(p, text) is { } v) d[k] = v;
+        if (a.BoundActor is { } actor) d[ActionDef.Actor] = actor;
         return d;
     }
 

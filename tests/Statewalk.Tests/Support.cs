@@ -181,7 +181,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
     {
         if (Unsupported.Contains($"{r.Action}:{r.Actor}")) return new Reply { Result = "unsupported", Message = "no surface" };
         var action = model.MachineOf(r.Instance!).Actions.First(a => a.Name == r.Action);
-        action = model.Bind(action, r.Args) ?? action;
+        action = model.Bind(action, r.Args, r.Actor) ?? action;
         if (action.Name == OverrideAfter) _overriding = true;
         var step = new Step(action, r.Instance!, r.Actor);
         var reason = Refusals.ReasonFor(model, _world, step, r.Args);

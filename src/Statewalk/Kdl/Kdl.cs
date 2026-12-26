@@ -6,6 +6,11 @@ namespace Statewalk.Kdl;
 /// <summary>One KDL node: a name, positional arguments, named properties and children.</summary>
 public sealed record KdlNode(string Name, IReadOnlyList<object?> Args, IReadOnlyDictionary<string, object?> Props, IReadOnlyList<KdlNode> Children, int Line)
 {
+    /// <summary>The file it was included from; null for a node of the file that was read.</summary>
+    public string? File { get; init; }
+
+    public KdlNode From(string file) => this with { File = file, Children = [.. Children.Select(c => c.From(file))] };
+
     public string? Arg(int i) => i < Args.Count ? Args[i] as string : null;
 
     public string? Prop(string key) => Props.TryGetValue(key, out var v) ? v?.ToString() : null;

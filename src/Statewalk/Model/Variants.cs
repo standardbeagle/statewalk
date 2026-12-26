@@ -24,6 +24,7 @@ public static class Variants
     private static readonly Dictionary<string, string[]> Properties = new()
     {
         ["machine"] = [],
+        ["record"] = [],
         ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe", "when"],
         ["instance"] = ["initial"],
         ["field"] = ["type", "initial", "tolerance", "bound", "observe", "one-of", "min", "max"],
@@ -126,7 +127,7 @@ public static class Variants
         var inner = new List<(int Machine, int Child)>();
         var dot = name.IndexOf('.');
         if (dot > 0)
-            foreach (var m in Matching(nodes, n => n.Name == "machine" && n.Arg(0) == name[..dot]))
+            foreach (var m in Matching(nodes, n => n.Name is "machine" or "record" && n.Arg(0) == name[..dot]))
                 inner.AddRange(Matching(nodes[m].Children, c => Is(c, name[(dot + 1)..])).Select(c => (m, c)));
         var found = top.Select(i => nodes[i]).Concat(inner.Select(x => nodes[x.Machine].Children[x.Child])).ToList();
         var what = kind == null ? $"'{name}'" : $"{kind} '{name}'";
@@ -200,7 +201,7 @@ public static class Variants
             case "add":
                 if (edit.Children.Count == 0) throw new EditException("add takes a block with what it adds");
                 if (direct && edit.Props.Keys.Any(k => k != "kind")) throw new EditException("add takes no from= or to=");
-                if (node.Name is not ("machine" or "action" or "move" or "param" or "case" or "else" or "instance")) throw new EditException($"add: a {node.Name} holds no nodes");
+                if (node.Name is not ("machine" or "record" or "action" or "move" or "param" or "case" or "else" or "instance")) throw new EditException($"add: a {node.Name} holds no nodes");
                 if (node.Name == "param" && edit.Children.FirstOrDefault(c => c.Name != "choice") is { } other) throw new EditException($"add: a param holds only choice, not '{other.Name}'");
                 return node with { Children = Added(node.Children, edit.Children, $"{node.Name} '{edit.Arg(0)}'") };
             default:

@@ -230,6 +230,12 @@ public sealed record ActionDef(
     /// </summary>
     public ArgValues? Bound { get; init; }
 
+    /// <summary>What a guard, a case or a value calls whoever performs the action: <c>requires "actor != submitter"</c>.</summary>
+    public const string Actor = "actor";
+
+    /// <summary>Who performs the action, where it reads that; null when it does not, or on the action as it is declared.</summary>
+    public string? BoundActor => Params.Any(p => p.Name == Actor) ? null : Bound?[Actor] as string;
+
     /// <summary>The same declared action, whatever either is bound to.</summary>
     public bool SameAs(ActionDef other) => Name == other.Name && Machine == other.Machine;
 
@@ -417,8 +423,11 @@ public sealed record Model(
     /// <summary>The action once for each combination of the parameters that decide something: itself when none does.</summary>
     public IReadOnlyList<ActionDef> Bindings(ActionDef action) => action.Bound == null && Deciding.Any ? Deciding.Bindings(action) : [action];
 
-    /// <summary>The action with its deciding parameters bound to what a step gives; null when one of them is outside its domain.</summary>
-    public ActionDef? Bind(ActionDef action, IReadOnlyDictionary<string, string>? args = null) => Deciding.Any ? Deciding.Bind(action, args) : action;
+    /// <summary>The action with its deciding parameters, and who performs it where it reads that, bound to what a step gives; null when one of them is outside its domain.</summary>
+    public ActionDef? Bind(ActionDef action, IReadOnlyDictionary<string, string>? args, string? actor) => Deciding.Any ? Deciding.Bind(action, args, actor) : action;
+
+    /// <summary>Whether the action reads who performs it.</summary>
+    public bool ReadsActor(ActionDef action) => Deciding.Any && Deciding.ReadsActor(action);
 
     /// <summary>The parameters of an action that decide something.</summary>
     public IReadOnlyList<ParamDef> DecidingParams(ActionDef action) => Deciding.Any ? Deciding.ParamsOf(action) : [];

@@ -114,7 +114,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                         break;
                     case DoStep d:
                         var action = model.MachineOf(d.Instance).Actions.First(a => a.Name == d.Action);
-                        var st = new Step(model.Bind(action, d.Args) ?? action, d.Instance, d.Actor);
+                        var st = new Step(model.Bind(action, d.Args, d.Actor) ?? action, d.Instance, d.Actor);
                         if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep r)
                         {
                             var reason = Refusals.ReasonFor(model, ctx.World, st, d.Args) ?? "scenario";

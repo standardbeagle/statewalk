@@ -192,7 +192,7 @@ internal sealed class Resolver(Model model, List<string> problems)
                 var looked = model.Machine(scope.It.Machine);
                 if (looked.Field(f.Field) != null) return new FieldRef(scope.It.Name, f.Field);
                 if (looked.Lets.FirstOrDefault(l => l.Name == f.Field) is { } itsLet) return Let(itsLet, looked, scope.It.Name, scope);
-                return scope.Action?.Params.Any(p => p.Name == f.Field) == true ? new ParamRef(f.Field) : e;
+                return Asked(f.Field, scope) ? new ParamRef(f.Field) : e;
             case FieldRef { Instance: { } through } f when through is not ("self" or "it") && Reference(through, scope) is { } reference:
                 return Through(reference, through, o => Names(new FieldRef("it", f.Field), scope with { It = o }));
             case FieldRef { Instance: { } named } f when model.IndexOf(named) >= 0 && model.MachineOf(named) is var its && its.Field(f.Field) == null && its.Lets.FirstOrDefault(l => l.Name == f.Field) is { } namedLet:
@@ -201,7 +201,7 @@ internal sealed class Resolver(Model model, List<string> problems)
                 return f with { Instance = scope.Self };
             case FieldRef { Instance: null } f when scope.Machine != null && scope.Machine.Field(f.Field) == null && scope.Machine.Lets.FirstOrDefault(l => l.Name == f.Field) is { } let:
                 return Let(let, scope.Machine, scope.Self, scope);
-            case FieldRef { Instance: null } f when scope.Machine != null && scope.Machine.Field(f.Field) == null && scope.Action?.Params.Any(p => p.Name == f.Field) == true:
+            case FieldRef { Instance: null } f when scope.Machine != null && scope.Machine.Field(f.Field) == null && Asked(f.Field, scope):
                 return new ParamRef(f.Field);
             case InState s when s.Instance != "self" && model.IndexOf(s.Instance) < 0 && Names(new FieldRef(scope.It == null ? null : "it", s.Instance), scope) is var target && ChoicesOf(target, scope) is var words && (words != null || Known(target, scope)):
                 return Set(target, [.. s.States.Select(ExprParser.Literal)], scope);
@@ -276,7 +276,11 @@ internal sealed class Resolver(Model model, List<string> problems)
         _ => null,
     };
 
-    private static ParamDef? Param(ParamRef p, Scope scope) => scope.Action?.Params.FirstOrDefault(x => x.Name == p.Name);
+    /// <summary>A parameter of the action, or whoever performs it, as if that were one.</summary>
+    private ParamDef? Param(ParamRef p, Scope scope) => scope.Action?.Params.FirstOrDefault(x => x.Name == p.Name)
+        ?? (p.Name == ActionDef.Actor && scope.Action is { Follows: false } ? new ParamDef(ActionDef.Actor, "choice", null, [.. model.Actors.Select(a => a.Name)]) : null);
+
+    private bool Asked(string name, Scope scope) => Param(new ParamRef(name), scope) != null;
 
     private FieldDef? Field(FieldRef f, Scope scope) =>
         f.Instance is null or "self" ? scope.Machine?.Field(f.Field) : model.IndexOf(f.Instance) < 0 ? null : model.MachineOf(f.Instance).Field(f.Field);

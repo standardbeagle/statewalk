@@ -5,7 +5,7 @@ namespace Statewalk.Engine;
 /// <summary>One step of a path: an action performed on an instance, by an actor when one is chosen.</summary>
 public sealed record Step(ActionDef Action, string Instance, string? Actor = null)
 {
-    public override string ToString() => $"{Action.Name} on {Instance}{(Actor == null ? "" : $" as {Actor}")}{(Action.Bound == null ? "" : $" with {Action.Bound}")}";
+    public override string ToString() => $"{Action.Name} on {Instance}{(Actor == null ? "" : $" as {Actor}")}{(Action.Bound == null || Actor != null && Action.BoundActor != null && Action.Bound.Count == 1 ? "" : $" with {Action.Bound}")}";
 
     /// <summary>The local transition this step makes: the acting instance's machine-level move.</summary>
     public string Label(Model.Model model, World before) =>
@@ -126,10 +126,11 @@ public static class Semantics
         action.Requires == null || action.Requires.Holds(Env(model, world, action, instance));
 
     public static bool ActorAllowed(Model.Model model, ActionDef action, string actor) =>
-        model.Actor(actor) is { } a && action.AllowsRole(a.Role);
+        model.Actor(actor) is { } a && action.AllowsRole(a.Role) && (action.BoundActor ?? actor) == actor;
 
-    /// <summary>The actors that may perform an action, in declaration order.</summary>
-    public static IEnumerable<ActorDef> ActorsFor(Model.Model model, ActionDef action) => model.Actors.Where(a => action.AllowsRole(a.Role));
+    /// <summary>The actors that may perform an action, in declaration order: only the one it is bound to, where it reads who acts.</summary>
+    public static IEnumerable<ActorDef> ActorsFor(Model.Model model, ActionDef action) =>
+        model.Actors.Where(a => action.AllowsRole(a.Role) && (action.BoundActor ?? a.Name) == a.Name);
 
     /// <summary>The world after the step and all that follows it, or null when the model does not enable it.</summary>
     public static World? Apply(Model.Model model, World world, ActionDef action, string instance)

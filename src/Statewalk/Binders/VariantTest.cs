@@ -148,7 +148,7 @@ public sealed class VariantTest
             if (!SameParams(action, step.Action)) return No($"the variant gives {step.Action.Machine}.{step.Action.Name} other parameters than the model, which the product does not take");
             // Written out, so that both runs send the same: a default may differ.
             var texts = Params.Full(step.Action, args.ToDictionary(kv => kv.Key, kv => Text(kv.Value), StringComparer.Ordinal));
-            var asked = new Step(_model.Bind(action, texts) ?? action, step.Instance, actor.Name);
+            var asked = new Step(_model.Bind(action, texts, actor.Name) ?? action, step.Instance, actor.Name);
             reported |= reports.Count > 0;
             control.Add(Do(control, asked, texts));
             wrong.Add(Do(wrong, step with { Actor = actor.Name }, texts));
@@ -158,7 +158,7 @@ public sealed class VariantTest
                 control.Add(Expected(control, reason));
                 return Yes(asked.ToString());
             }
-            values = DataSemantics.Apply(_model, world, values, asked.Action, step.Instance, Params.Typed(action, texts), reports);
+            values = DataSemantics.Apply(_model, world, values, asked.Action, step.Instance, Params.Typed(asked.Action, texts), reports);
             world = Semantics.Apply(_model, world, asked.Action, step.Instance)!;
             wrongValues = DataSemantics.Apply(variant, wrongWorld, wrongValues, step.Action, step.Instance, Params.Typed(step.Action, texts), reports);
             wrongWorld = Semantics.Apply(variant, wrongWorld, step.Action, step.Instance)!;
@@ -193,7 +193,7 @@ public sealed class VariantTest
             if (known != null)
             {
                 if (known.Follows) continue;
-                if (SameParams(s.Action, known) && Refusals.ReasonFor(variant, wrongWorld, step with { Action = variant.Bind(known, Params.Full(s.Action, null)) ?? known }) != null) return (step, variant);
+                if (SameParams(s.Action, known) && Refusals.ReasonFor(variant, wrongWorld, step with { Action = variant.Bind(known, Params.Full(s.Action, null), step.Actor) ?? known }) != null) return (step, variant);
                 continue;
             }
             // The variant took the whole action away: to it, the action has no move from anywhere.
