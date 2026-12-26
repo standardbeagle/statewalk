@@ -5,6 +5,8 @@
 - **Guards read data, and an action can have ordered cases.** `requires` and the new `case`/`else` read fields and parameters. Fields can be
   `one-of="a b c"`, `bool` or an int from `min=` to `max=`, and a state can be a view of them (`when="..."`). `check` and `tlc` put the fields
   something reads into each state and leave the others out. Models that use none of this are read, checked and exported as before.
+- **Records can refer to each other.** `ref="Runner"` on a field or a param, reads through it (`on.used`), `any`, `all`, `count` and `sum` over
+  records with `where`, `let` for an expression with a name, `change` for other records, starting values per instance, and `when=` on a refusal.
 
 ## 1.7.0 (2026-12-26)
 

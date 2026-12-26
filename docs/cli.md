@@ -264,7 +264,7 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 }
 ```
 
-`data` is `null` for a model with no fields, and for one whose guards or cases read them: its `states` hold them. `violations[].kind` is `invariant`, `deadlock`, `eventually`, `view` (an instance is in none or in several of the states that are views), `range` (a field left its `min` to `max`),
+`data` is `null` for a model with no fields, and for one whose guards or cases read them: its `states` hold them. `violations[].kind` is `invariant`, `deadlock`, `eventually`, `view` (an instance is in none or in several of the states that are views), `range` (a field left its `min` to `max`), `none` (something is read of the record a reference names, and it names none),
 `endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
 `instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
 path from the initial world. For `eventually`, `state` is a world from which the rule may not come true in time, `path` the way there, `way` the

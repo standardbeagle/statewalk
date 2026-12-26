@@ -164,8 +164,8 @@ Here is what the model language covers:
     each parameter's boundaries and one value of each class (`params.feature`);
   - `report "name" type= min= max= default=`: a value the driver reports in its `done` reply's `fields`
     (for example the minutes a timer really ran), read as `reported.name`;
-  - `refusal "code" from="S1,S2" reason="state|guard|role|param" role="r" text="..."`: the code the spec
-    names for a refusal and when. A probe the model expects refused is then expected to carry it;
+  - `refusal "code" from="S1,S2" reason="state|guard|role|param" role="r" when="<expression>" text="..."`: the code the spec
+    names for a refusal and when; the first that fits is meant. A probe the model expects refused is then expected to carry it;
   - `control "Name" "Then name" adapter="ui" from="S"`: the accessible names of the controls a person
     uses for the action, in order;
   - `no-route "role"...`: roles that have no route to even attempt the action (no control, no page). Their
@@ -181,6 +181,16 @@ Here is what the model language covers:
   reads are then part of each state `check` explores, with everything their values are made from. A field nothing reads adds no state; a run
   still compares it, and `check` names it. Each value of a parameter that decides is tried, so such an int needs `min=` and `max=` and a
   string needs `one-of=`. What the driver reports, and a field with a `tolerance`, cannot decide. `explain` does not read such a model yet.
+- **Records that refer to each other.** An instance is a record of its machine, and it can start with values of its own:
+  `instance "big" { set "cores" 3; }`.
+  - `field "runner" ref="Runner"` holds the name of one record of that machine, or `none`, which it starts as. `param "on" ref="Runner"` asks
+    for one. `runner is Up` and `runner.cores` read the record it names. `check` reports a world where such a read finds `none`, unless what
+    stands before it settles the matter: `runner != none and runner is Up`.
+  - `any(Job where runner == self)`, `all(...)`, `count(...)` and `sum(Job.cores where state is Running)` look at every record that exists.
+    After `where` a bare name is a field of the record looked at, `state` is its state and `it` is the record itself; `self.cores` is the acting one's.
+  - `let "used" "sum(Job.cores where runner == self)"` in a machine names an expression, which is then read like a field: `used`, `on.used`.
+  - `change "on" { to "Down"; }` changes the record a reference names, and `change "Job" where="runner == self" { to "Waiting"; set "runner" "none"; }`
+    every other record that fits. It stands in an action or a case. A value reads the acting record, or with `it.` the one changed.
 - **`eventually "name" "expression" within=N`**, at the top level, says what comes true again in the end: from every reachable world, once
   nothing marked `fault=#true` happens any more, every way on gets there in at most N steps.
 
@@ -201,7 +211,7 @@ Here is what the model language covers:
   - field reads, literals, `+` and the value forms above. An expression that reads a value nobody knows
     (a field the driver did not report) neither holds nor breaks.
 
-`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`. `statewalk contract <model>` prints the parts a product builder
+`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, and records that refer to each other, in `samples/runners/runners.kdl`. `statewalk contract <model>` prints the parts a product builder
 or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
 controls, and the roles with no route.
 
