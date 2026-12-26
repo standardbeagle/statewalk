@@ -7,14 +7,21 @@ namespace Statewalk.Model;
 /// else a parameter of the action, else a word of the choice it is compared with or set to: <c>saw == spins</c>,
 /// <c>set "notice" "closed"</c>. A field or parameter that is true or false is a condition by itself. An expression that
 /// was complete without this comes out as it went in.
+/// It also writes out what speaks of other records: a read through a reference (<c>item.holder</c>, <c>item is Held</c>), a
+/// <see cref="Over"/>, a <see cref="LetDef"/> and a <see cref="ChangeDef"/> become plain expressions, effects and data ops over
+/// the model's instances. The search, the export and the runner meet nothing else.
 /// </summary>
 internal sealed class Resolver(Model model, List<string> problems)
 {
-    private sealed record Scope(MachineDef? Machine, ActionDef? Action, string Where);
+    /// <param name="Self">The instance <c>self</c> stands for, where that is not whichever acts: in a let read from another record.</param>
+    /// <param name="It">The record looked at, inside an <see cref="Over"/> or a change.</param>
+    private sealed record Scope(MachineDef? Machine, ActionDef? Action, string Where, string? Self = null, InstanceDef? It = null, int Depth = 0);
 
     public Model Run()
     {
         var file = model.SourceFile;
+        foreach (var m in model.Machines)
+        foreach (var l in m.Lets) Names(l.Expr, new Scope(m, null, $"{file}:{l.Line}: let '{m.Name}.{l.Name}'"));
         var machines = model.Machines.Select(m => m with
         {
             States = [.. m.States.Select(s => s.When == null ? s : s with { When = Condition(s.When, new Scope(m, null, $"{file}: state '{m.Name}.{s.Name}'")) })],
@@ -28,13 +35,103 @@ internal sealed class Resolver(Model model, List<string> problems)
     private ActionDef Resolved(MachineDef m, ActionDef a, Scope scope)
     {
         IReadOnlyList<DataOp> Ops(IReadOnlyList<DataOp> ops) => [.. ops.Select(o => o.Value == null ? o : o with { Value = Value(m, o, scope with { Where = $"{scope.Where} line {o.Line}: {o.Kind} {o.Target}" }) })];
+        var changed = Written(a.Changes, scope);
         return a with
         {
             Requires = a.Requires == null ? null : Condition(a.Requires, scope),
-            DataOps = Ops(a.DataOps),
+            DataOps = [.. Ops(a.DataOps), .. changed.Ops],
+            Effects = [.. a.Effects, .. changed.Effects],
+            RefusalCodes = [.. a.RefusalCodes.Select(r => r.When == null ? r : r with { When = Condition(r.When, scope) })],
             Moves = [.. a.Moves.Select(mv => mv.Data == null ? mv : mv with { Data = Ops(mv.Data) })],
-            Cases = [.. a.Cases.Select(c => c with { When = c.When == null ? null : Condition(c.When, scope with { Where = $"{scope.Where}: {c}" }), DataOps = Ops(c.DataOps) })],
+            Cases = [.. a.Cases.Select(c =>
+            {
+                var at = scope with { Where = $"{scope.Where}: {c}" };
+                var more = Written(c.Changes, at);
+                return c with { When = c.When == null ? null : Condition(c.When, at), DataOps = [.. Ops(c.DataOps), .. more.Ops], Effects = [.. c.Effects, .. more.Effects] };
+            })],
         };
+    }
+
+    /// <summary>Each change once for every record it could be about, with what makes it be about that one.</summary>
+    private (List<DataOp> Ops, List<Effect> Effects) Written(IReadOnlyList<ChangeDef> changes, Scope scope)
+    {
+        var (ops, effects) = (new List<DataOp>(), new List<Effect>());
+        foreach (var c in changes)
+        {
+            var at = scope with { Where = $"{scope.Where} line {c.Line}: change \"{c.Target}\"" };
+            var reference = Reference(c.Target, scope);
+            var of = reference?.Of ?? model.Machines.FirstOrDefault(m => m.Name == c.Target);
+            if (of == null) problems.Add($"{at.Where}: it is no reference of '{scope.Machine!.Name}', no param that names a record, and no machine");
+            else if (reference != null && c.Where != null) problems.Add($"{at.Where}: a reference names one record, so where= has no meaning");
+            else if (c.To != null && !of.HasState(c.To)) problems.Add($"{at.Where}: to '{c.To}', which machine '{of.Name}' does not declare");
+            else
+                foreach (var o in of.Instances)
+                {
+                    var here = at with { It = o };
+                    var when = reference != null
+                        ? new If(Is(reference.Value.Expr, o.Name), new BoolLit(true), new If(Is(reference.Value.Expr, "none"), new NoneRead(c.Target), new BoolLit(false)))
+                        : Exists(of, o, c.Where == null ? new BoolLit(true) : Condition(c.Where, here), "and");
+                    // The acting record changes itself with to and set.
+                    if (of.Name == scope.Machine!.Name) when = new Logic("and", new SelfIs([o.Name], Negated: true), when);
+                    if (c.To != null) effects.Add(new Effect(o.Name, null, "", c.To) { When = when });
+                    foreach (var op in c.DataOps)
+                    {
+                        var on = op with { Instance = o.Name, When = when };
+                        ops.Add(on with { Value = Value(of, on, here with { Where = $"{at.Where}: {op.Kind} {op.Field}" }) });
+                    }
+                }
+        }
+        return (ops, effects);
+    }
+
+    private static Compare Is(Expr reference, string instance) => new("==", reference, new StrLit(instance));
+
+    /// <summary>What is said of a record holds only for one that exists.</summary>
+    private static Expr Exists(MachineDef of, InstanceDef o, Expr said, string op) =>
+        of.States.Where(s => s.Unborn).Select(s => s.Name).ToList() is { Count: > 0 } unborn ? new Logic(op, new Logic("not", new InState(o.Name, unborn), null), said) : said;
+
+    /// <summary>The reference a name means here: the looked-at record's field, else the acting one's, else what is asked for.</summary>
+    private (Expr Expr, MachineDef Of)? Reference(string name, Scope scope)
+    {
+        if (model.IndexOf(name) >= 0) return null;
+        MachineDef Of(string machine) => model.Machines.First(m => m.Name == machine);
+        if (scope.It != null && model.Machine(scope.It.Machine).Field(name) is { Ref: { } looked }) return (new FieldRef(scope.It.Name, name), Of(looked));
+        if (scope.Machine?.Field(name) is { } field) return field.Ref == null ? null : (new FieldRef(scope.Self, name), Of(field.Ref));
+        return scope.Action?.Params.FirstOrDefault(p => p.Name == name) is { Ref: { } asked } ? (new ParamRef(name), Of(asked)) : null;
+    }
+
+    /// <summary>What is read of the record a reference names: of each it could be, and of none a fault.</summary>
+    private static Expr Through((Expr Expr, MachineDef Of) reference, string name, Func<InstanceDef, Expr> read) =>
+        reference.Expr is ParamRef // What is asked for is never none.
+            ? reference.Of.Instances.Reverse().Skip(1).Aggregate(read(reference.Of.Instances[^1]), (rest, o) => new If(Is(reference.Expr, o.Name), read(o), rest))
+            : reference.Of.Instances.Reverse().Aggregate((Expr)new NoneRead(name), (rest, o) => new If(Is(reference.Expr, o.Name), read(o), rest));
+
+    private Expr Let(LetDef l, MachineDef of, string? self, Scope scope)
+    {
+        if (scope.Depth < 20) return Names(l.Expr, new Scope(of, null, scope.Where, self, null, scope.Depth + 1));
+        problems.Add($"{scope.Where}: let '{l.Name}' reads itself");
+        return new BoolLit(false);
+    }
+
+    private Expr Written(Over e, Scope scope)
+    {
+        if (model.Machines.FirstOrDefault(m => m.Name == e.Machine) is not { } of)
+        {
+            problems.Add($"{scope.Where}: unknown machine '{e.Machine}'");
+            return new BoolLit(false);
+        }
+        var each = of.Instances.Select(o =>
+        {
+            var here = scope with { It = o };
+            var holds = Exists(of, o, Condition(e.Where, here), e.Op == "all" ? "=>" : "and");
+            return e.Op switch
+            {
+                "count" => new If(holds, new IntLit(1), new IntLit(0)),
+                "sum" => new If(holds, Names(new FieldRef("it", e.Field!), here), new IntLit(0)),
+                _ => holds,
+            };
+        }).ToList();
+        return each.Aggregate((l, r) => e.Op switch { "any" => new Logic("or", l, r), "all" => new Logic("and", l, r), _ => new Plus(l, r) });
     }
 
     private Expr Value(MachineDef m, DataOp op, Scope scope)
@@ -69,12 +166,44 @@ internal sealed class Resolver(Model model, List<string> problems)
     {
         switch (e)
         {
+            case Over o:
+                return Written(o, scope);
+            case ItName:
+                if (scope.It != null) return new StrLit(scope.It.Name);
+                problems.Add($"{scope.Where}: 'it' is the record looked at inside any, all, count, sum or a change");
+                return new StrLit("");
+            case SelfName or FieldRef { Instance: null, Field: "self" } when scope.Machine?.Field("self") == null:
+                return scope.Self == null ? new SelfName() : new StrLit(scope.Self);
+            case SelfIs { Instances: [var other] } s when model.IndexOf(other) < 0 && (other == "it" || Known(Names(new FieldRef(scope.It == null ? null : "it", other), scope), scope)):
+                return Names(new Compare(s.Negated ? "!=" : "==", other == "it" ? new ItName() : new FieldRef(scope.It == null ? null : "it", other), new SelfName()), scope);
+            case SelfIs s when scope.Self != null:
+                return new BoolLit(s.Instances.Contains(scope.Self) != s.Negated);
+            case InState { Instance: "self" } s when scope.Self != null:
+                return s with { Instance = scope.Self };
+            case InState { Instance: "it" } s when scope.It != null:
+                return s with { Instance = scope.It.Name };
+            case InState s when Reference(s.Instance, scope) is { } reference:
+                foreach (var st in s.States.Where(st => !reference.Of.HasState(st))) problems.Add($"{scope.Where}: '{s.Instance}' refers to a {reference.Of.Name}, which has no state '{st}'");
+                return Through(reference, s.Instance, o => new InState(o.Name, s.States));
+            case FieldRef { Instance: "it" } f when scope.It != null:
+                var looked = model.Machine(scope.It.Machine);
+                if (looked.Field(f.Field) != null) return new FieldRef(scope.It.Name, f.Field);
+                if (looked.Lets.FirstOrDefault(l => l.Name == f.Field) is { } itsLet) return Let(itsLet, looked, scope.It.Name, scope);
+                return scope.Action?.Params.Any(p => p.Name == f.Field) == true ? new ParamRef(f.Field) : e;
+            case FieldRef { Instance: { } through } f when through is not ("self" or "it") && Reference(through, scope) is { } reference:
+                return Through(reference, through, o => Names(new FieldRef("it", f.Field), scope with { It = o }));
+            case FieldRef { Instance: { } named } f when model.IndexOf(named) >= 0 && model.MachineOf(named) is var its && its.Field(f.Field) == null && its.Lets.FirstOrDefault(l => l.Name == f.Field) is { } namedLet:
+                return Let(namedLet, its, named, scope);
+            case FieldRef { Instance: null } f when scope.Self != null && scope.Machine?.Field(f.Field) != null:
+                return f with { Instance = scope.Self };
+            case FieldRef { Instance: null } f when scope.Machine != null && scope.Machine.Field(f.Field) == null && scope.Machine.Lets.FirstOrDefault(l => l.Name == f.Field) is { } let:
+                return Let(let, scope.Machine, scope.Self, scope);
             case FieldRef { Instance: null } f when scope.Machine != null && scope.Machine.Field(f.Field) == null && scope.Action?.Params.Any(p => p.Name == f.Field) == true:
                 return new ParamRef(f.Field);
-            case InState s when s.Instance != "self" && model.IndexOf(s.Instance) < 0 && Names(new FieldRef(null, s.Instance), scope) is var target && ChoicesOf(target, scope) is var words && (words != null || Known(target, scope)):
+            case InState s when s.Instance != "self" && model.IndexOf(s.Instance) < 0 && Names(new FieldRef(scope.It == null ? null : "it", s.Instance), scope) is var target && ChoicesOf(target, scope) is var words && (words != null || Known(target, scope)):
                 return Set(target, [.. s.States.Select(ExprParser.Literal)], scope);
             case InSet s:
-                return Set(s.Target, s.Values, scope);
+                return Set(Names(s.Target, scope), s.Values, scope);
             case Logic l:
                 return l with { Left = Condition(l.Left, scope), Right = l.Right == null ? null : Condition(l.Right, scope) };
             case Plus p:
@@ -107,9 +236,15 @@ internal sealed class Resolver(Model model, List<string> problems)
     {
         if (e is If i) return new If(Condition(i.Condition, scope), Word(i.Then, words, of, scope), Word(i.Else, words, of, scope));
         var x = Names(e, scope);
-        if (e is FieldRef { Instance: null } bare)
+        if (e is SelfName or ItName or FieldRef { Instance: null, Field: "self" })
         {
-            var named = Known(x, scope);
+            var who = e is ItName ? scope.It?.Machine : scope.Machine?.Name;
+            if (who != null && !model.Machine(who).Instances.Any(i => words.Contains(i.Name))) problems.Add($"{scope.Where}: '{of}' is never a {who}");
+            return x;
+        }
+        if (e is FieldRef { Instance: null or "it" } bare)
+        {
+            var named = x is not FieldRef || Known(x, scope);
             if (named && words.Contains(bare.Field))
                 problems.Add($"{scope.Where}: '{bare.Field}' is a value of '{of}' and a {(x is ParamRef ? "param" : "field")} too; write '{bare.Field}' in single quotes for the value, or {(x is ParamRef ? "param" : "self")}.{bare.Field}");
             if (!named)
@@ -128,12 +263,13 @@ internal sealed class Resolver(Model model, List<string> problems)
     private void Unknown(string word, IReadOnlyList<string> words, string of, Scope scope) =>
         problems.Add($"{scope.Where}: '{word}' is no value of '{of}' ({string.Join(", ", words)})");
 
-    private bool Known(Expr e, Scope scope) => e is ParamRef p && Param(p, scope) != null || e is FieldRef f && Field(f, scope) != null;
+    private bool Known(Expr e, Scope scope) => e is ParamRef p && Param(p, scope) != null || e is FieldRef f && Field(f, scope) != null || e is If i && Known(i.Then, scope);
 
     private IReadOnlyList<string>? ChoicesOf(Expr e, Scope scope) => e switch
     {
         ParamRef p when Param(p, scope) is { Type: "choice" } def => def.Choices,
         FieldRef f when Field(f, scope) is { Type: "choice" } def => def.OneOf,
+        If i => ChoicesOf(i.Then, scope) ?? ChoicesOf(i.Else, scope),
         _ => null,
     };
 

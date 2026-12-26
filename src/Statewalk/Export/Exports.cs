@@ -289,12 +289,14 @@ public static class TlaExport
         foreach (var op in ops.Where(o => o.Kind != "keep" && (o.Instance ?? self) == inst && o.Field == field))
         {
             var v = Expr(op.Value!, model, self, a, world);
+            var before = value;
             if (op.Kind == "set") value = v;
             else
             {
                 var sum = $"({value} + {v})";
                 value = op.Cap is { } cap ? $"(IF {sum} > {cap} THEN {cap} ELSE {sum})" : sum;
             }
+            if (op.When != null) value = $"(IF {Expr(op.When, model, self, a, world)} THEN {value} ELSE {before})";
         }
         return value;
     }
@@ -324,6 +326,8 @@ public static class TlaExport
             IntLit i => i.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
             StrLit s => Q(s.Value),
             SelfName => Q(self ?? ""),
+            // TLC stops where it is evaluated, as check does.
+            NoneRead => "(CHOOSE none \\in {} : TRUE)",
             // Each instance's action gets its own copy of the guard, so which instance acts is known here.
             SelfIs w => (self is not null && w.Instances.Contains(self)) != w.Negated ? "TRUE" : "FALSE",
             FieldRef f => world + F(f.Instance is null or "self" ? Inst("self") : f.Instance, f.Field),

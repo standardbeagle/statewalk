@@ -176,7 +176,7 @@ public static class Variants
     private static int TextAt(string node) => node switch
     {
         "requires" or "fixture" or "case" => 0,
-        "invariant" or "eventually" or "set" or "add" => 1,
+        "invariant" or "eventually" or "set" or "add" or "let" => 1,
         _ => -1,
     };
 
@@ -200,7 +200,7 @@ public static class Variants
             case "add":
                 if (edit.Children.Count == 0) throw new EditException("add takes a block with what it adds");
                 if (direct && edit.Props.Keys.Any(k => k != "kind")) throw new EditException("add takes no from= or to=");
-                if (node.Name is not ("machine" or "action" or "move" or "param" or "case" or "else")) throw new EditException($"add: a {node.Name} holds no nodes");
+                if (node.Name is not ("machine" or "action" or "move" or "param" or "case" or "else" or "instance")) throw new EditException($"add: a {node.Name} holds no nodes");
                 if (node.Name == "param" && edit.Children.FirstOrDefault(c => c.Name != "choice") is { } other) throw new EditException($"add: a param holds only choice, not '{other.Name}'");
                 return node with { Children = Added(node.Children, edit.Children, $"{node.Name} '{edit.Arg(0)}'") };
             default:

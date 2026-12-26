@@ -25,6 +25,9 @@ public sealed class Unknown
 {
     public static readonly Unknown Value = new();
 
+    /// <summary>What a read through a reference that is none gives: a fault of the model, found by the search.</summary>
+    public static readonly Unknown None = new();
+
     private Unknown()
     {
     }
@@ -186,7 +189,8 @@ public sealed record Plus(Expr Left, Expr Right) : Expr
         var r = Right.Eval(env);
         return (l, r) switch
         {
-            (Unknown, _) or (_, Unknown) => Unknown.Value,
+            (Unknown u, _) => u,
+            (_, Unknown u) => u,
             (long a, long b) => a + b,
             _ => Convert.ToString(l, CultureInfo.InvariantCulture) + Convert.ToString(r, CultureInfo.InvariantCulture),
         };
@@ -201,7 +205,8 @@ public sealed record Compare(string Op, Expr Left, Expr Right) : Expr
     {
         var lv = Left.Eval(env);
         var rv = Right.Eval(env);
-        if (lv is Unknown || rv is Unknown) return Unknown.Value;
+        if (lv is Unknown) return lv;
+        if (rv is Unknown) return rv;
         if (lv is long l && rv is long r)
             return Op switch
             {
@@ -231,8 +236,12 @@ public sealed record Logic(string Op, Expr Left, Expr? Right) : Expr
     public override object Eval(IEnv env)
     {
         var l = Left.Eval(env);
-        if (Op == "not") return l is bool b ? !b : Unknown.Value;
+        if (Op == "not") return l is bool b ? !b : l;
+        // What the left side settles leaves the right one unread: `item != none and item.holder == self`.
+        if (ReferenceEquals(l, Unknown.None)) return l;
+        if (Op == "and" ? l is false : Op == "or" ? l is true : l is false) return Op != "and";
         var r = Right!.Eval(env);
+        if (ReferenceEquals(r, Unknown.None)) return r;
         return Op switch
         {
             "and" => l is false || r is false ? false : l is true && r is true ? true : Unknown.Value,
@@ -256,9 +265,38 @@ public sealed record InSet(Expr Target, IReadOnlyList<object> Values) : Expr
 /// <summary><c>if(condition, a, b)</c>: one of two values.</summary>
 public sealed record If(Expr Condition, Expr Then, Expr Else) : Expr
 {
-    public override object Eval(IEnv env) => Condition.Eval(env) switch { true => Then.Eval(env), false => Else.Eval(env), _ => Unknown.Value };
+    public override object Eval(IEnv env) => Condition.Eval(env) switch { true => Then.Eval(env), false => Else.Eval(env), var unknown => unknown };
 
     public override IEnumerable<(string, string, string?)> Names() => Condition.Names().Concat(Then.Names()).Concat(Else.Names());
+}
+
+/// <summary>
+/// <c>count(Job where state is Admitted)</c>, <c>sum(Job.cores where class == self.class)</c>, <c>any(Move where it != self and copy == held)</c>,
+/// <c>all(...)</c>: over the records of a machine that exist. Inside, a bare name is a field of the record looked at, <c>state</c> its
+/// state and <c>it</c> the record itself; <c>self.</c> reads the acting one. <see cref="Resolver"/> writes it out over the
+/// instances, so nothing after it meets one.
+/// </summary>
+public sealed record Over(string Op, string Machine, string? Field, Expr Where) : Expr
+{
+    public override object Eval(IEnv env) => throw new InvalidOperationException($"{Op}({Machine} ...) was not written out");
+
+    public override IEnumerable<(string, string, string?)> Names() => throw new InvalidOperationException($"{Op}({Machine} ...) was not written out");
+}
+
+/// <summary><c>it</c>: the record a <see cref="Over"/> or a change looks at. Written out as its name.</summary>
+public sealed record ItName : Expr
+{
+    public override object Eval(IEnv env) => throw new InvalidOperationException("'it' was not written out");
+
+    public override IEnumerable<(string, string, string?)> Names() => throw new InvalidOperationException("'it' was not written out");
+}
+
+/// <summary>Where a read through a reference ends when the reference is none.</summary>
+public sealed record NoneRead(string What) : Expr
+{
+    public override object Eval(IEnv env) => Unknown.None;
+
+    public override IEnumerable<(string, string, string?)> Names() => [("none", What, null)];
 }
 
 public sealed class ExprException(string message) : Exception(message);
@@ -268,6 +306,9 @@ public sealed class ExprParser
 {
     private readonly List<string> _tokens;
     private int _i;
+
+    /// <summary>Inside the condition of a <see cref="Over"/>, where a bare name is the looked-at record's.</summary>
+    private bool _where;
 
     private ExprParser(List<string> tokens) => _tokens = tokens;
 
@@ -290,6 +331,28 @@ public sealed class ExprParser
             p._i = 0;
             e = p.Implication();
         }
+        if (p._i < p._tokens.Count) throw new ExprException($"unexpected '{p._tokens[p._i]}' in '{text}'");
+        return e;
+    }
+
+    /// <summary>Parses what may be either: a condition or a value (<c>let</c>).</summary>
+    public static Expr ParseAny(string text)
+    {
+        try
+        {
+            return Parse(text);
+        }
+        catch (ExprException)
+        {
+            return ParseValue(text);
+        }
+    }
+
+    /// <summary>Parses the condition on the records a change is about, read as the one inside <c>any(Machine where ...)</c>.</summary>
+    public static Expr ParseWhere(string text)
+    {
+        var p = new ExprParser(Tokenize(text)) { _where = true };
+        var e = p.Implication();
         if (p._i < p._tokens.Count) throw new ExprException($"unexpected '{p._tokens[p._i]}' in '{text}'");
         return e;
     }
@@ -413,6 +476,12 @@ public sealed class ExprParser
             return e;
         }
         if (Peek is "true" or "false") return new BoolLit(Next() == "true");
+        if (Peek is "any" or "all" && PeekAt(1) == "(") return Atom();
+        if (_where && Peek == "state" && PeekAt(1) is "is" or "in")
+        {
+            _i++;
+            return Next() == "is" ? new InState("it", [Next()]) : new InState("it", Names());
+        }
         // entry.notice in (warning, error): a field of an instance, which has no states of its own.
         if (Peek is { } dotted && dotted.Contains('.') && PeekAt(1) == "in")
         {
@@ -437,7 +506,7 @@ public sealed class ExprParser
         }
         var left = Term();
         // A field or parameter that is true or false stands for itself: `not unread`. The loader holds it to its type.
-        if (left is FieldRef or ParamRef && (Peek == null || !Comparisons.Contains(Peek))) return left;
+        if (left is FieldRef or ParamRef or If && (Peek == null || !Comparisons.Contains(Peek))) return left;
         var op = Peek == null ? throw new ExprException("the expression ends early") : Next();
         if (!Comparisons.Contains(op))
             throw new ExprException($"expected a comparison or 'is'/'in' after '{Describe(left)}', found '{op}'");
@@ -472,6 +541,17 @@ public sealed class ExprParser
         _ => e.GetType().Name,
     };
 
+    private Over Where(string op, string machine, string? field)
+    {
+        Expect("where");
+        var outer = _where;
+        _where = true;
+        var condition = Implication();
+        _where = outer;
+        Expect(")");
+        return new Over(op, machine, field, condition);
+    }
+
     private static bool IsIdent(string t) =>
         t.Length > 0 && (char.IsLetter(t[0]) || t[0] == '_') && !t.Contains('.') && t is not ("count" or "not" or "and" or "or" or "true" or "false");
 
@@ -501,6 +581,7 @@ public sealed class ExprParser
             _i++;
             Expect("(");
             var machine = Next();
+            if (Peek == "where") return Where("count", machine, null);
             var states = new List<string>();
             while (Peek == ",")
             {
@@ -510,6 +591,15 @@ public sealed class ExprParser
             Expect(")");
             if (states.Count == 0) throw new ExprException($"count({machine}) names no state");
             return new Count(machine, states);
+        }
+        if (t is "sum" or "any" or "all" && PeekAt(1) == "(")
+        {
+            _i += 2;
+            var over = Next();
+            var at = over.IndexOf('.');
+            if (t == "sum" != at > 0) throw new ExprException(t == "sum" ? $"sum adds up a field: sum({over}.field where ...)" : $"{t} takes a machine: {t}({over[..Math.Max(at, 0)]} where ...)");
+            if (Peek != "where") throw new ExprException($"{t}({over} ...) needs where and a condition");
+            return t == "sum" ? Where(t, over[..at], over[(at + 1)..]) : Where(t, over, null);
         }
         if (t == "if" && PeekAt(1) == "(")
         {
@@ -534,7 +624,7 @@ public sealed class ExprParser
         if (dot < 0)
         {
             if (!IsIdent(t)) throw new ExprException($"unexpected '{t}'");
-            return new FieldRef(null, t);
+            return t == "it" ? new ItName() : new FieldRef(_where && t != "self" ? "it" : null, t);
         }
         var head = t[..dot];
         var tail = t[(dot + 1)..];

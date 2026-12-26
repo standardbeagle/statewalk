@@ -185,6 +185,7 @@ public class VariantTests : IDisposable
     [InlineData("samples/order/order.kdl")]
     [InlineData("samples/timer/timer.kdl")]
     [InlineData("samples/sign-in/sign-in.kdl")]
+    [InlineData("samples/runners/runners.kdl")]
     public void Written_nodes_read_back_the_same(string sample)
     {
         var nodes = KdlParser.Parse(File.ReadAllText(Models.Sample(sample)));

@@ -42,7 +42,7 @@ internal static class TlaCases
         }
         sb.AppendLine("Init ==");
         foreach (var i in states) sb.AppendLine($"    /\\ {V(i.Name)} = {Q(i.Initial)}");
-        foreach (var (i, f) in facts) sb.AppendLine($"    /\\ {F(i.Name, f.Name)} = {Lit(f.Initial)}");
+        foreach (var (i, f) in facts) sb.AppendLine($"    /\\ {F(i.Name, f.Name)} = {Lit(i.InitialOf(f))}");
         sb.AppendLine();
         string Bounds(string world) => string.Join(" /\\ ", facts.Where(d => d.Field.Bound != null).Select(d => $"{world}{F(d.Instance.Name, d.Field.Name)} =< {d.Field.Bound}").DefaultIfEmpty("TRUE"));
         sb.AppendLine("\\* Model checking explores no step from a world where a bounded field is past its bound.");
@@ -129,7 +129,13 @@ internal static class TlaCases
             // Later effects win, as in Semantics.Move.
             var hits = a.Effects.Concat(effects).Where(e => e.Instance == other.Name || e.Machine == other.Machine && e.Instance == null).Reverse().ToList();
             var ov = V(other.Name);
-            if (hits.Count > 0) next.Add((ov, $"(CASE {string.Join(" [] ", hits.DistinctBy(e => e.From).Select(e => $"{world}{ov} = {Q(e.From)} -> {Q(e.To)}"))} [] OTHER -> {world}{ov})"));
+            if (hits.Any(e => e.When != null))
+            {
+                var becomes = $"{world}{ov}";
+                foreach (var e in Enumerable.Reverse(hits)) becomes = $"(IF {(e.When == null ? $"{world}{ov} = {Q(e.From)}" : Expr(e.When, model, instance, a, world))} THEN {Q(e.To)} ELSE {becomes})";
+                next.Add((ov, becomes));
+            }
+            else if (hits.Count > 0) next.Add((ov, $"(CASE {string.Join(" [] ", hits.DistinctBy(e => e.From).Select(e => $"{world}{ov} = {Q(e.From)} -> {Q(e.To)}"))} [] OTHER -> {world}{ov})"));
         }
         var all = a.DataOps.Concat(ops).Where(o => o.Kind != "keep").ToList();
         foreach (var (on, field) in all.Select(o => (On: o.Instance ?? instance, o.Field)).Distinct().Where(x => model.IsFact(model.SlotOf(x.On, x.Field))))

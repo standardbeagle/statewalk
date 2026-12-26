@@ -83,6 +83,36 @@ public static class Semantics
         return null;
     }
 
+    /// <summary>What reads through a reference that is none in this world: what it would mean, nobody has said. Null when nothing does.</summary>
+    public static string? ReadsNone(Model.Model model, World world)
+    {
+        if (!model.ReadsThrough) return null;
+        static bool None(Expr? e, WorldEnv env) => ReferenceEquals(e?.Eval(env), Unknown.None);
+        foreach (var inv in model.Invariants)
+        foreach (var subject in inv.Machine == null ? [null] : model.Machine(inv.Machine) is var m ? m.Instances.Where(i => !m.Unborn(world[model.IndexOf(i.Name)])).Select(i => (string?)i.Name) : [])
+            if (None(inv.Expr, new WorldEnv(model, world, null, subject))) return $"invariant {inv.Name} reads through a reference that is none";
+        foreach (var declared in model.Actions)
+        foreach (var a in model.Bindings(declared))
+        foreach (var inst in model.Machine(a.Machine).Instances)
+        {
+            var unborn = model.Machine(a.Machine).Unborn(world[model.IndexOf(inst.Name)]);
+            if (a.Cases.Count > 0 ? unborn != a.Creates : MoveFor(a, world[model.IndexOf(inst.Name)]) == null) continue;
+            var env = Env(model, world, a, inst.Name);
+            var met = None(a.Requires, env);
+            if (!met && a.Requires?.Holds(env) != false)
+            {
+                foreach (var c in a.Cases)
+                    if (met = None(c.When, env)) break;
+                    else if (c.When?.Holds(env) != false) break;
+                if (!met && MoveIn(model, world, a, inst.Name) is { } move)
+                    met = a.DataOps.Concat(move.DataOps).Any(o => None(o.When, env) || o.When?.Holds(env) != false && None(o.Value, env))
+                          || a.Effects.Concat(move.Effects).Any(e => None(e.When, env));
+            }
+            if (met) return $"{a.Machine}.{a.Name} reads through a reference that is none";
+        }
+        return null;
+    }
+
     /// <summary>True when the model lets this action act on the instance in this world (ignoring who acts).</summary>
     public static bool Enabled(Model.Model model, World world, ActionDef action, string instance)
     {
@@ -174,12 +204,13 @@ public static class Semantics
         var i = model.IndexOf(instance);
         var move = MoveIn(model, world, action, instance)!;
         var next = world.With(i, move.To);
+        var env = Env(model, world, action, instance);
         foreach (var e in action.Effects.Concat(move.Effects))
         {
             if (e.Instance != null)
             {
                 var j = model.IndexOf(e.Instance);
-                if (j != i && world[j] == e.From) next = next.With(j, e.To);
+                if (j != i && (e.When == null ? world[j] == e.From : e.When.Holds(env))) next = next.With(j, e.To);
             }
             else
             {
@@ -322,6 +353,11 @@ public sealed class StateSpace
             if (Semantics.Unfit(model, w) is { } unfit)
             {
                 if (brokenSeen.Add(unfit.Rule)) space.Violations.Add(new Violation(unfit.Kind, unfit.Rule, w, space.PathTo(w)));
+                continue;
+            }
+            if (Semantics.ReadsNone(model, w) is { } none)
+            {
+                if (brokenSeen.Add(none)) space.Violations.Add(new Violation("none", none, w, space.PathTo(w)));
                 continue;
             }
             foreach (var inv in Semantics.Broken(model, w))

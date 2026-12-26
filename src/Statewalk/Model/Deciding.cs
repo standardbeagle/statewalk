@@ -13,18 +13,24 @@ internal sealed class Deciding
 
     public bool Any { get; }
 
+    public bool ReadsThrough { get; }
+
     /// <summary>Per slot of <see cref="Model.DataSlots"/>: whether it is part of the worlds.</summary>
     public bool[] Facts { get; }
 
     public Deciding(Model model)
     {
         _model = model;
-        IEnumerable<Expr> Conditions(ActionDef a) => a.Cases.Select(c => c.When).Append(a.Requires).OfType<Expr>();
+        IEnumerable<Expr> Conditions(ActionDef a) => a.Cases.Select(c => c.When).Append(a.Requires).Concat(a.RefusalCodes.Select(r => r.When)).Concat(a.AllEffects.Select(e => e.When)).OfType<Expr>();
+        static IEnumerable<Expr> Reads(DataOp o) => new[] { o.When, o.Value }.OfType<Expr>();
         bool ReadsData(Expr e) => e.Names().Any(n => n.Kind is "field" or "param");
         Any = model.Machines.Any(m => m.IsView || m.Fields.Any(f => f.Type is "bool" or "choice" || f.Min != null || f.Max != null)
-                                      || m.Actions.Any(a => a.Cases.Count > 0 || Conditions(a).Any(ReadsData)))
+                                      || m.Instances.Any(i => i.Initials.Count > 0)
+                                      || m.Actions.Any(a => a.Cases.Count > 0 || a.AllDataOps.Any(o => o.When != null) || a.AllEffects.Any(e => e.When != null) || a.RefusalCodes.Any(r => r.When != null) || Conditions(a).Any(ReadsData)))
               || model.Eventually.Any(e => ReadsData(e.Expr));
         Facts = new bool[model.DataSlots.Count];
+        ReadsThrough = model.Machines.SelectMany(m => m.Actions).SelectMany(a => Conditions(a).Concat(a.AllDataOps.SelectMany(Reads)))
+            .Concat(model.Invariants.Select(i => i.Expr)).Concat(model.Eventually.Select(e => e.Expr)).Any(e => e.Names().Any(n => n.Kind == "none"));
         if (!Any) return;
 
         var open = new Queue<(Expr Read, string? Machine)>();
@@ -43,13 +49,13 @@ internal sealed class Deciding
                 if (machine == null || !_fields.Add((machine, field))) continue;
                 // What a value is made from decides as much as the value does.
                 foreach (var m in model.Machines)
-                foreach (var o in m.Actions.SelectMany(a => a.AllDataOps).Where(o => o.Value != null && Target(m.Name, o) == (machine, field)))
-                    open.Enqueue((o.Value!, m.Name));
+                foreach (var o in m.Actions.SelectMany(a => a.AllDataOps).Where(o => Target(m.Name, o) == (machine, field)))
+                foreach (var read in Reads(o)) open.Enqueue((read, m.Name));
             }
         for (var i = 0; i < Facts.Length; i++) Facts[i] = _fields.Contains((model.DataSlots[i].Field.Machine, model.DataSlots[i].Field.Name));
         foreach (var a in model.Actions)
         {
-            var read = Conditions(a).Concat(a.AllDataOps.Where(o => _fields.Contains(Target(a.Machine, o))).Select(o => o.Value).OfType<Expr>())
+            var read = Conditions(a).Concat(a.AllDataOps.Where(o => _fields.Contains(Target(a.Machine, o))).SelectMany(Reads))
                 .SelectMany(e => e.Names()).Where(n => n.Kind == "param").Select(n => n.Name).ToHashSet();
             _params[(a.Machine, a.Name)] = [.. a.Params.Where(p => read.Contains(p.Name))];
         }

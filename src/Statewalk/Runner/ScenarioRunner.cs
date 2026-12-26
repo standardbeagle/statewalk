@@ -118,7 +118,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                         if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep r)
                         {
                             var reason = Refusals.ReasonFor(model, ctx.World, st, d.Args) ?? "scenario";
-                            await ProbeAsync(ctx, new Probe(st, reason, ctx.World[model.IndexOf(d.Instance)], model.Actor(d.Actor)!.Role), d.Args, r.Code, ct, fromScenario: true);
+                            await ProbeAsync(ctx, new Probe(st, reason, ctx.World[model.IndexOf(d.Instance)], model.Actor(d.Actor)!.Role).In(model, ctx.World), d.Args, r.Code, ct, fromScenario: true);
                             k++;
                         }
                         else if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectWaitingStep)

@@ -15,6 +15,20 @@ public sealed record StateDef(string Name, bool Terminal, bool Unborn, string Ob
 }
 
 /// <summary>
+/// A change to other records, <c>change "item" { to "Held"; set "holder" "self"; }</c>: the one a reference field names, or every other
+/// record of a machine for which <see cref="Where"/> holds. <see cref="Resolver"/> writes it out as effects and data ops with a
+/// condition each; this is what the model's author wrote.
+/// </summary>
+public sealed record ChangeDef(string Target, Expr? Where, string? WhereText, string? To, IReadOnlyList<DataOp> DataOps, int Line)
+{
+    public override string ToString() =>
+        $"change {Target}{(WhereText == null ? "" : $" where {WhereText}")}: {string.Join("; ", (To == null ? [] : new[] { $"to {To}" }).Concat(DataOps.Select(o => o.ToString())))}";
+}
+
+/// <summary>A name for an expression over a machine's records (<c>let "fits" "have + units &lt;= 3"</c>), read as if it were a field.</summary>
+public sealed record LetDef(string Name, string Text, Expr Expr, int Line);
+
+/// <summary>
 /// One move of an action: the acting instance goes from <see cref="From"/> to <see cref="To"/>. Its
 /// <see cref="Data"/> ops and <see cref="Effects"/> apply only when this move is the one taken, after the
 /// action's own. <see cref="Surface"/>, when declared, names the adapters that have a way to perform the
@@ -43,6 +57,8 @@ public sealed record Move(string From, string To, IReadOnlyList<DataOp>? Data = 
 /// </summary>
 public sealed record CaseDef(Expr? When, string? WhenText, string? To, IReadOnlyList<DataOp> DataOps, IReadOnlyList<Effect> Effects)
 {
+    public IReadOnlyList<ChangeDef> Changes { get; init; } = [];
+
     public override string ToString() => WhenText == null ? "else" : $"case \"{WhenText}\"";
 }
 
@@ -75,7 +91,11 @@ public sealed record ClockDef(string? By, string? To);
 /// changes that instance; with <see cref="Machine"/> it changes every other instance of the machine that
 /// is in <see cref="From"/>. An instance not in <see cref="From"/> is left as it is.
 /// </summary>
-public sealed record Effect(string? Instance, string? Machine, string From, string To);
+public sealed record Effect(string? Instance, string? Machine, string From, string To)
+{
+    /// <summary>For one written out from a <see cref="ChangeDef"/>: when it applies, whatever state the instance is in.</summary>
+    public Expr? When { get; init; }
+}
 
 /// <summary>
 /// A parameter an action takes. Its domain is typed: <c>int</c> and <c>minutes</c> may declare
@@ -98,6 +118,9 @@ public sealed record ParamDef(
     string? Description = null)
 {
     public bool IsInt => Type is "int" or "minutes";
+
+    /// <summary>The machine one of whose records is asked for; the choices are then their names.</summary>
+    public string? Ref { get; init; }
 }
 
 /// <summary>
@@ -118,6 +141,9 @@ public sealed record FieldDef(string Name, string Machine, string Type, object I
 {
     public IReadOnlyList<string> OneOf { get; init; } = [];
 
+    /// <summary>The machine whose records the field refers to; its values are then their names, or none.</summary>
+    public string? Ref { get; init; }
+
     public long? Min { get; init; }
 
     public long? Max { get; init; }
@@ -136,6 +162,9 @@ public sealed record FieldDef(string Name, string Machine, string Type, object I
 /// </summary>
 public sealed record DataOp(string Kind, string? Instance, string Field, Expr? Value, string? ValueText, long? Cap, int Line)
 {
+    /// <summary>For one written out from a <see cref="ChangeDef"/>: when it applies.</summary>
+    public Expr? When { get; init; }
+
     public string Target => Instance == null ? Field : $"{Instance}.{Field}";
 
     public override string ToString() => Kind switch
@@ -153,6 +182,11 @@ public sealed record DataOp(string Kind, string? Instance, string Field, Expr? V
 /// </summary>
 public sealed record RefusalDef(string Code, IReadOnlyList<string> From, string? Reason, string? Role, string? Text, string? Description)
 {
+    /// <summary>What must be so for this to be the answer (<c>when="not owned"</c>); null: anything.</summary>
+    public Expr? When { get; init; }
+
+    public string? WhenText { get; init; }
+
     public bool Matches(string fromState, string reason, string role) =>
         (From.Count == 0 || From.Contains(fromState)) && (Reason == null || Reason == reason) && (Role == null || Role == role);
 }
@@ -202,6 +236,9 @@ public sealed record ActionDef(
     /// <summary>Data ops that apply whichever move is taken.</summary>
     public IReadOnlyList<DataOp> DataOps { get; init; } = [];
 
+    /// <summary>Changes to other records that apply whichever move is taken, as written.</summary>
+    public IReadOnlyList<ChangeDef> Changes { get; init; } = [];
+
     /// <summary>
     /// Nobody performs the action: it is taken in the same step as whatever makes its guard true (a commit frees the
     /// lock, and the statement that waited for it runs on).
@@ -239,15 +276,24 @@ public sealed record ActionDef(
     public IEnumerable<DataOp> AllDataOps => DataOps.Concat(Moves.SelectMany(m => m.DataOps)).Concat(Cases.SelectMany(c => c.DataOps));
 
     /// <summary>The spec's code for a refusal of this action, or null when the model names none.</summary>
-    public string? RefusalCodeFor(string fromState, string reason, string role) =>
-        RefusalCodes.FirstOrDefault(r => r.Matches(fromState, reason, role))?.Code;
+    /// <param name="holding">Which of the codes with a condition have it met there, by position.</param>
+    public string? RefusalCodeFor(string fromState, string reason, string role, string holding = "") =>
+        RefusalCodes.Where((r, i) => r.When == null || holding.Split(',').Contains(i.ToString(System.Globalization.CultureInfo.InvariantCulture))).FirstOrDefault(r => r.Matches(fromState, reason, role))?.Code;
 }
 
-public sealed record InstanceDef(string Name, string Machine, string Initial);
+public sealed record InstanceDef(string Name, string Machine, string Initial)
+{
+    /// <summary>The fields it starts with other than its machine's: <c>instance "d" { set "units" 2; }</c>.</summary>
+    public IReadOnlyDictionary<string, object> Initials { get; init; } = new Dictionary<string, object>();
+
+    public object InitialOf(FieldDef field) => Initials.GetValueOrDefault(field.Name) ?? field.Initial;
+}
 
 public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IReadOnlyList<InstanceDef> Instances, IReadOnlyList<ActionDef> Actions)
 {
     public IReadOnlyList<FieldDef> Fields { get; init; } = [];
+
+    public IReadOnlyList<LetDef> Lets { get; init; } = [];
 
     /// <summary>Its states are views of its fields: no step sets one, and each instance is in the one whose condition holds.</summary>
     public bool IsView => States.Any(s => s.When != null);
@@ -365,6 +411,9 @@ public sealed record Model(
     /// <summary>Whether the slot of <see cref="DataSlots"/> is part of the worlds: some guard, case, view or rule depends on it.</summary>
     public bool IsFact(int slot) => Deciding.Facts[slot];
 
+    /// <summary>Whether some expression reads through a reference, which can be none.</summary>
+    public bool ReadsThrough => Deciding.ReadsThrough;
+
     /// <summary>The action once for each combination of the parameters that decide something: itself when none does.</summary>
     public IReadOnlyList<ActionDef> Bindings(ActionDef action) => action.Bound == null && Deciding.Any ? Deciding.Bindings(action) : [action];
 
@@ -400,9 +449,9 @@ public sealed record Model(
         get
         {
             var world = new World(Instances.Select(i => i.Initial).ToArray());
-            return Decides ? Engine.Semantics.Viewed(this, world.With(new DataValues([.. DataSlots.Select((s, i) => IsFact(i) ? s.Field.Initial : Unknown.Value)]))) : world;
+            return Decides ? Engine.Semantics.Viewed(this, world.With(new DataValues([.. DataSlots.Select((s, i) => IsFact(i) ? s.Instance.InitialOf(s.Field) : Unknown.Value)]))) : world;
         }
     }
 
-    public DataValues InitialData => new(DataSlots.Select(s => s.Field.Initial).ToArray());
+    public DataValues InitialData => new(DataSlots.Select(s => s.Instance.InitialOf(s.Field)).ToArray());
 }

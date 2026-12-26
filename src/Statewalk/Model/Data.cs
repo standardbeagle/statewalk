@@ -125,6 +125,7 @@ public static class Values
     public static string? TypeOf(Expr e, Model model, string? selfMachine, ActionDef? action) => e switch
     {
         IntLit or Count => "int",
+        NoneRead => null,
         StrLit or SelfName => "string",
         BoolLit or InState or InSet or SelfIs or Compare or Logic => "bool",
         If i => TypeOf(i.Then, model, selfMachine, action) ?? TypeOf(i.Else, model, selfMachine, action),
@@ -284,7 +285,7 @@ public static class DataSemantics
         var next = data;
         foreach (var op in action.DataOps.Concat(Semantics.MoveIn(model, before, action, instance)?.DataOps ?? []))
         {
-            if (op.Kind == "keep") continue;
+            if (op.Kind == "keep" || op.When != null && !op.When.Holds(env)) continue;
             var slot = model.SlotOf(op.Instance ?? instance, op.Field);
             // In the search, a field nothing reads has no value to change.
             if (ReferenceEquals(data, before.Facts) && !model.IsFact(slot)) continue;

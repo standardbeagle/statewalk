@@ -54,10 +54,11 @@ public static class ContractView
                     sb.AppendLine($"      {CaseText(c)}");
                 if (a.RequiresText != null) sb.AppendLine($"      {(a.RequiresWaits ? "waits until" : "requires")}: {a.RequiresText}");
                 foreach (var p in a.Params) sb.AppendLine($"      param {p.Name}: {Domain(p)}{(p.Refusal == null ? "" : $"; outside it: refused {p.Refusal}")}");
-                foreach (var op in a.DataOps) sb.AppendLine($"      data: {op}");
+                foreach (var op in a.DataOps.Where(o => o.When == null)) sb.AppendLine($"      data: {op}");
                 foreach (var mv in a.Moves)
                     foreach (var op in mv.DataOps) sb.AppendLine($"      data on {mv.From} -> {mv.To}: {op}");
-                foreach (var e in a.Effects) sb.AppendLine($"      effect: {EffectText(e)}");
+                foreach (var e in a.Effects.Where(e => e.When == null)) sb.AppendLine($"      effect: {EffectText(e)}");
+                foreach (var c in a.Changes) sb.AppendLine($"      {c}");
                 foreach (var mv in a.Moves)
                 {
                     foreach (var e in mv.Effects) sb.AppendLine($"      effect on {mv.From} -> {mv.To}: {EffectText(e)}");
@@ -97,7 +98,7 @@ public static class ContractView
     private const string Missing = "(not stated in the model)";
 
     private static string CaseText(CaseDef c) =>
-        $"{(c.WhenText == null ? "else" : $"case {c.WhenText}")}: {string.Join("; ", new[] { c.To == null ? null : $"to {c.To}" }.OfType<string>().Concat(c.DataOps.Select(o => o.ToString())).Concat(c.Effects.Select(EffectText)).DefaultIfEmpty("changes nothing"))}";
+        $"{(c.WhenText == null ? "else" : $"case {c.WhenText}")}: {string.Join("; ", new[] { c.To == null ? null : $"to {c.To}" }.OfType<string>().Concat(c.DataOps.Where(o => o.When == null).Select(o => o.ToString())).Concat(c.Effects.Where(e => e.When == null).Select(EffectText)).Concat(c.Changes.Select(x => x.ToString())).DefaultIfEmpty("changes nothing"))}";
 
     private static string EffectText(Effect e) =>
         e.Instance != null ? $"{e.Instance} {e.From} -> {e.To}" : $"every other {e.Machine} in {e.From} -> {e.To}";
@@ -189,7 +190,7 @@ public static class ContractView
                         ["surface"] = mv.Surface == null ? null : Arr(mv.Surface),
                     }).ToArray()),
                     ["cases"] = a.Cases.Count == 0 ? null : Arr(a.Cases.Select(CaseText)),
-                    ["effects"] = Arr(a.Effects.Select(EffectText)),
+                    ["effects"] = Arr(a.Effects.Where(e => e.When == null).Select(EffectText)),
                     ["clock"] = a.Clock == null ? null : new JsonObject { ["by"] = a.Clock.By, ["to"] = a.Clock.To },
                     ["requires"] = a.RequiresText,
                     ["params"] = new JsonArray(a.Params.Select(p => (JsonNode?)new JsonObject
@@ -204,7 +205,7 @@ public static class ContractView
                         ["choices"] = p.Type == "choice" ? Arr(p.Choices) : null,
                         ["refusal"] = p.Refusal,
                     }).ToArray()),
-                    ["data"] = Arr(a.AllDataOps.Select(o => o.ToString())),
+                    ["data"] = Arr(a.AllDataOps.Where(o => o.When == null).Select(o => o.ToString()).Concat(a.Changes.Select(c => c.ToString()))),
                     ["refusals"] = new JsonArray(a.RefusalCodes.Select(r => (JsonNode?)new JsonObject
                     {
                         ["code"] = r.Code,

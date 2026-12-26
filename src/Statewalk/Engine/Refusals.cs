@@ -25,7 +25,18 @@ public sealed record Probe(Step Step, string Reason, string InstanceState, strin
     public string? ExpectedCode(IReadOnlyDictionary<string, string>? args = null)
     {
         if (Reason == "param" && Params.FirstOutOfDomain(Step.Action, args) is { Refusal: { } code }) return code;
-        return Step.Action.RefusalCodeFor(InstanceState, Reason, Role);
+        return Step.Action.RefusalCodeFor(InstanceState, Reason, Role, Holding);
+    }
+
+    /// <summary>Which of the action's refusal codes with a condition have it met where the probe is made, by position.</summary>
+    public string Holding { get; init; } = "";
+
+    /// <summary>The probe, with what the world it is made in says about its refusal.</summary>
+    public Probe In(Model.Model model, World world)
+    {
+        if (Step.Action.RefusalCodes.All(r => r.When == null)) return this;
+        var env = new WorldEnv(model, world, null, Step.Instance, Step.Action.Bound);
+        return this with { Holding = string.Join(",", Step.Action.RefusalCodes.Select((r, i) => (r, i)).Where(x => x.r.When?.Holds(env) == true).Select(x => x.i)) };
     }
 }
 
@@ -53,7 +64,7 @@ public static class Refusals
     /// creating action, which is tried on the first such instance when its guard or the role forbids it;
     /// and a guard marked <c>bound=#true</c>, which is the model's limit, not the product's.
     /// </summary>
-    public static IEnumerable<Probe> In(Model.Model model, World world) => Attempts(model, world).Where(p => !p.Waits);
+    public static IEnumerable<Probe> In(Model.Model model, World world) => Attempts(model, world).Where(p => !p.Waits).Select(p => p.In(model, world));
 
     /// <summary>The attempts that must wait in a world. Each leaves a call open in the product, so a scenario ends with one.</summary>
     public static IEnumerable<Probe> WaitsIn(Model.Model model, World world) => Attempts(model, world).Where(p => p.Waits);
