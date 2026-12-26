@@ -503,7 +503,7 @@ public sealed class Explainer
 
         /// <summary>
         /// Everything the model has against the event at this instance, with the code it names for that. All of it, because the model does not
-        /// say what the product looks at first. A guard that is only the model's own bound is nothing the product refuses.
+        /// say what the product looks at first. A guard that is only the model's own bound, or one the product waits for, is nothing it refuses.
         /// </summary>
         private List<(string Reason, string? Code)> Reasons(World world, TraceEvent e, int i)
         {
@@ -515,7 +515,7 @@ public sealed class Explainer
             var found = new List<(string, string?)>();
             void Add(string reason, IEnumerable<string> by) => found.AddRange(by.Select(role => (reason, action.RefusalCodeFor(state, reason, role))).Distinct());
             if (Semantics.MoveFor(action, state) == null) Add("state", roles);
-            if (action.Requires != null && !action.Requires.Holds(_model, world, _model.Instances[i].Name) && !(action.RequiresIsBound && refused)) Add("guard", roles);
+            if (action.Requires != null && !action.Requires.Holds(_model, world, _model.Instances[i].Name) && !((action.RequiresIsBound || action.RequiresWaits) && refused)) Add("guard", roles);
             if (e.Role != null || refused) Add("role", roles.Where(role => !action.AllowsRole(role)));
             foreach (var x in action.Params)
                 if (e.Args.TryGetValue(x.Name, out var value) ? !Params.InDomain(x, value) : refused && Limited(x))

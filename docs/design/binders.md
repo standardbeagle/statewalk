@@ -144,7 +144,7 @@ with its path.
 
 Two gaps in the language that race models work around today:
 
-- A step blocked on a lock is not refused. `requires "lock is Free" waits=#true` generates no refusal probe; a driver answers
+- Built: a step blocked on a lock is not refused. `requires "lock is Free" waits=#true` generates no refusal probe; a driver answers
   `waiting`.
 - A commit that ends another's wait is one step. An action marked `follows=#true` is taken in the same step as whatever makes its
   guard true.

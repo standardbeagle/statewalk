@@ -20,6 +20,8 @@ namespace Statewalk.Driver;
 /// <item><c>refused</c>: the product refused it, with its <c>code</c> and <c>message</c>; <c>uncoded</c> true
 /// when the adapter cannot see the product's code (a disabled control, a page that shows only a sentence),
 /// so the code is not checked;</item>
+/// <item><c>waiting</c>: the product holds the call, and neither performed nor refused it (a lock another holds). The
+/// scenario ends there, and the next reset has to end the call;</item>
 /// <item><c>unsupported</c>: the binding has no way to attempt this (action, actor) through the adapter, so nothing was tried;</item>
 /// <item><c>fault</c>: the driver or the environment failed; nothing can be concluded about the product.</item>
 /// </list>

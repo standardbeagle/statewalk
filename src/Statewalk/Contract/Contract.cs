@@ -48,7 +48,7 @@ public static class ContractView
                 if (a.Environment) head += " [environment]";
                 sb.AppendLine(head + (a.Description == null ? "" : $": {a.Description}"));
                 sb.AppendLine($"      moves: {string.Join("; ", a.Moves.Select(mv => $"{mv.From} -> {mv.To}"))}");
-                if (a.RequiresText != null) sb.AppendLine($"      requires: {a.RequiresText}");
+                if (a.RequiresText != null) sb.AppendLine($"      {(a.RequiresWaits ? "waits until" : "requires")}: {a.RequiresText}");
                 foreach (var p in a.Params) sb.AppendLine($"      param {p.Name}: {Domain(p)}{(p.Refusal == null ? "" : $"; outside it: refused {p.Refusal}")}");
                 foreach (var op in a.DataOps) sb.AppendLine($"      data: {op}");
                 foreach (var mv in a.Moves)
@@ -169,6 +169,7 @@ public static class ContractView
                     ["effects"] = Arr(a.Effects.Select(EffectText)),
                     ["clock"] = a.Clock == null ? null : new JsonObject { ["by"] = a.Clock.By, ["to"] = a.Clock.To },
                     ["requires"] = a.RequiresText,
+                    ["waits"] = a.RequiresWaits,
                     ["params"] = new JsonArray(a.Params.Select(p => (JsonNode?)new JsonObject
                     {
                         ["name"] = p.Name,

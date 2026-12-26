@@ -27,7 +27,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 |---|---|
 | `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). |
-| `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`. |
+| `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, and when a guard is marked `waits=#true`, `waits.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
 | `statewalk run <model.kdl> --variants (--driver "<cmd>" \| --binders FILE --binder NAME)` | Test the driver with the model's variants. See "Testing a driver by variants". |
@@ -331,12 +331,15 @@ Each scenario also has `findings`, one per difference between the driver's two r
 They change no `outcome` and no exit code. `serve` writes them to stderr.
 
 `failure.kind` is one of `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
-`refusal-changed-data`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
+`refusal-changed-data`, `wait-changed-state`, `wait-changed-data`, `did-not-wait`, `waited`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
 `unsupported`, `fixture-unsupported`, `no-surface`, `driver-fault`, `invalid-scenario`.
+
+`did-not-wait`: the product performed or refused what the model has it hold (`waits=#true`). `waited`: it held a step the model
+allows or has it refuse.
 
 `failure.action` is the step the scenario stopped at, structured (null when the failure is not at a step,
 such as an invariant broken by the fixture): `forbidden` is true for an attempt the model forbids (a
-probe, or `Expect refused`). `from` is the instance's model state before the step.
+probe, `Expect refused` or `Expect waiting`). `from` is the instance's model state before the step.
 
 `notChecked` lists attempts inside a scenario that were not checked and let the scenario go on: an
 expected refusal the driver answered `unsupported`, a probe for a role the model marks `no-route`, or a
@@ -354,6 +357,7 @@ on the values used), and it reads `the run took this path`.
   "pairs": { "covered": 40, "total": 64 },
   "refusals": { "covered": 9, "total": 12, "unsupported": 1, "noRoute": 2, "codesChecked": 6, "codesUnchecked": 1 },
   "params": { "covered": 13, "total": 13 },
+  "waits": { "covered": 2, "total": 2, "unsupported": 0 },
   "data": { "Entry.minutes": { "compared": 58, "notObserved": 0 }, "Entry.notes": { "compared": 58, "notObserved": 0 } },
   "items": {
     "transitions": [ { "machine": "Entry", "action": "stop", "instance": "e1", "from": "Running", "to": "Stopped", "status": "covered" } ],
@@ -455,7 +459,7 @@ JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it
 `reset {fixture}`, `perform {machine, action, instance, actor, role, args, expect}`,
 `advance {machine, action, instance, actor, role, args, expect, clockBy, clockTo}`,
 `observe {machine, instance}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
-`refused` (`code`, `uncoded`), `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
+`refused` (`code`, `uncoded`), `waiting`, `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
 
 - **reset** may answer `unsupported` when the build cannot set up the fixture: the scenario is

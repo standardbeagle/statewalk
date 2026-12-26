@@ -42,7 +42,7 @@ public static class Program
               tman.run=$TMAN_RUN_ID). Reports invariant violations and deadlocks with the shortest trace.
           statewalk gen <model.kdl> [--variant NAME] [--binders FILE --binder NAME] --out DIR [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
-              parameters, params.feature; with a binder, binder-NAME.feature: what is placed there.
+              parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
                         [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm] [--json]
               Run scenarios against the driver; --jobs N runs them on N driver processes at once (1-64,
@@ -721,7 +721,7 @@ public static class Program
         var notCheckedRefusals = results.SelectMany(r => r.NotChecked ?? []).Select(n => n.Split(':')[0]).Distinct().Count();
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
         o.WriteLine($"{results.Count} scenarios: {Count(Outcome.Passed)} passed, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked" +
-                    (notCheckedRefusals > 0 ? $"; {notCheckedRefusals} distinct expected refusals not checked" : ""));
+                    (notCheckedRefusals > 0 ? $"; {notCheckedRefusals} distinct expected refusals{(model.Actions.Any(x => x.RequiresWaits) ? " and waits" : "")} not checked" : ""));
         if (results.Sum(r => r.Disagreements.Count) is > 0 and var differ)
             o.WriteLine($"{differ} finding{(differ == 1 ? "" : "s")} ({Disagreement.Kind}) in {results.Count(r => r.Disagreements.Count > 0)} scenarios: what the product shows is not what it holds inside. No verdict changes by it.");
         o.WriteLine(coverage.Summary(space));

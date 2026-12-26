@@ -46,6 +46,10 @@ always generates the same scenarios and the same shortest paths.
 - A `requires` marked `bound=#true` states the model's own limit, such as "the one declared new entry
   is still unborn", rather than a product rule. A world where it fails is never probed for a refusal,
   because the product has no such limit to refuse with.
+- A `requires` marked `waits=#true` is a rule the product keeps by waiting: where it fails, the attempt is held.
+  To the state space it is a guard like any other, so a world where everybody waits for another is a deadlock.
+  Against the product it is an attempt of its own: the driver has to answer `waiting`, and nothing may have
+  changed. The held call would act later, on whatever a scenario did next, so the scenario ends there.
 - **Settled** means every instance is terminal or unborn. A world with no enabled step that is not settled
   is a **deadlock**. The exception is a world where a creating action is held back only because every
   declared instance already exists. That world is at the model's capacity, not stuck, and both the BFS and

@@ -18,6 +18,10 @@
   the summary have `findings`, and the coverage has `probes`.
 - **Statewalk.Seams: `Seams.Probe("order.state", value)` hands out what the product holds inside.** The driver reads it with `TryProbed`, in
   process or across processes. A normal build carries neither the call nor its arguments, and `SeamsAbsence` proves it.
+- **A guard can say that the product waits: `requires "lock is Free" waits=#true`.** Where it does not hold, the product is not
+  expected to refuse. `gen` writes `waits.feature`, with `Expect waiting` at the end of each scenario, and a driver answers
+  `waiting`. A product that performs or refuses the step instead fails (`did-not-wait`), and so does one that holds a step the
+  model allows (`waited`). With binders, each wait is an obligation of its own.
 - **`statewalk gen` no longer searches again for the path of every scenario.** It reads the path off the exploration it has just made, so
   a large model's scenarios no longer cost the square of its worlds. What it writes is unchanged.
 

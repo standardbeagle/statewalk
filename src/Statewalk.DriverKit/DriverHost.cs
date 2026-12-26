@@ -99,5 +99,11 @@ public static class DriverHost
 
     /// <summary>A refusal whose code the adapter cannot see (a disabled control, a sentence with no code): the refusal is checked, the code is not.</summary>
     public static Reply RefusedUncoded(string code, string? message = null) => new() { Result = "refused", Code = code, Message = message, Uncoded = true };
+
+    /// <summary>
+    /// The product holds the call: it neither performed nor refused it. Answer this once that is known (the lock's queue shows
+    /// it, the product says so), not after a time that passed without an answer. The next reset has to end the call.
+    /// </summary>
+    public static Reply Waiting(string? message = null) => new() { Result = "waiting", Message = message };
     public static Reply Unsupported(string message) => new() { Result = "unsupported", Message = message };
 }

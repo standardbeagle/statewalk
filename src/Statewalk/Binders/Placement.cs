@@ -5,16 +5,16 @@ using Statewalk.Scenarios;
 
 namespace Statewalk.Binders;
 
-public enum ObligationKind { Transition, Refusal, Param, Invariant }
+public enum ObligationKind { Transition, Refusal, Param, Invariant, Wait }
 
 /// <summary>
-/// Something the model says that a run has to show: a transition, a refusal, a parameter's value or an invariant.
+/// Something the model says that a run has to show: a transition, a refusal, a parameter's value, an invariant or a wait.
 /// <see cref="Key"/> is the name coverage gives it; <see cref="Reason"/> and
 /// <see cref="Code"/> (null when the model names none) are a refusal's.
 /// </summary>
 public sealed record Obligation(ObligationKind Kind, string Key, string? Reason = null, string? Code = null)
 {
-    public static readonly string[] KindNames = ["transition", "refusal", "param", "invariant"];
+    public static readonly string[] KindNames = ["transition", "refusal", "param", "invariant", "wait"];
 
     public static ObligationKind? KindNamed(string name) => Array.IndexOf(KindNames, name) is >= 0 and var i ? (ObligationKind)i : null;
 
@@ -37,6 +37,7 @@ public sealed class BinderSpace
     public IReadOnlyDictionary<string, Edge> Transitions { get; }
 
     public IReadOnlyDictionary<string, Probe> Refusals { get; }
+    public IReadOnlyDictionary<string, Probe> Waits { get; }
     public IReadOnlySet<string> Params { get; }
 
     /// <summary>
@@ -71,6 +72,7 @@ public sealed class BinderSpace
             if (taken.TryAdd(key, e)) touches[key] = Semantics.Touches(Model, e.Step.Action, from);
         Transitions = taken.Where(t => touches[t.Key].All(binder.CanObserve)).ToDictionary(StringComparer.Ordinal);
         Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
+        Waits = Coverage.WaitProbes(Space).Where(p => Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
         var able = Transitions.Values.Select(e => e.Step.Action).ToHashSet();
         Params = able.Where(a => Semantics.Touches(Model, a).All(binder.CanObserve)).SelectMany(a => a.Params.SelectMany(p => Statewalk.Model.Params.Variants(p).Select(v => Coverage.ParamKey(a, p, v.Value)))).ToHashSet(StringComparer.Ordinal);
         var invariants = new Dictionary<string, IReadOnlyDictionary<string, Edge>>(StringComparer.Ordinal);
@@ -92,6 +94,7 @@ public sealed class BinderSpace
         ObligationKind.Transition => Transitions.ContainsKey(o.Key),
         ObligationKind.Refusal => Refusals.ContainsKey(o.Key),
         ObligationKind.Param => Params.Contains(o.Key),
+        ObligationKind.Wait => Waits.ContainsKey(o.Key),
         _ => Invariants.ContainsKey(o.Key),
     };
 }
@@ -131,6 +134,8 @@ public sealed class Placement
         var transitions = space.LocalTransitions().ToDictionary(t => t.ToString(), StringComparer.Ordinal);
         var refusals = Coverage.RefusalProbes(space).ToDictionary(p => p.Key, StringComparer.Ordinal);
 
+        var waits = Coverage.WaitProbes(space).ToDictionary(p => p.Key, StringComparer.Ordinal);
+
         string WhyNot(Obligation o)
         {
             string Action(ActionDef a, IReadOnlySet<string> machines)
@@ -151,6 +156,9 @@ public sealed class Placement
                 case ObligationKind.Refusal:
                     var p = refusals[o.Key];
                     return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(model, p.Step.Action));
+                case ObligationKind.Wait:
+                    var held = waits[o.Key].Step.Action;
+                    return Action(held, Semantics.Touches(model, held));
                 case ObligationKind.Param:
                     var of = model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
                     return Action(of, Semantics.Touches(model, of));
@@ -178,6 +186,7 @@ public sealed class Placement
         var all = transitions.Keys.Select(k => new Obligation(ObligationKind.Transition, k))
             .Concat(refusals.Values.Select(p => new Obligation(ObligationKind.Refusal, p.Key, p.Reason, p.ExpectedCode())))
             .Concat(Coverage.ParamTargets(model).Select(k => new Obligation(ObligationKind.Param, k)))
+            .Concat(waits.Keys.Select(k => new Obligation(ObligationKind.Wait, k)))
             .Concat(model.Invariants.Select(i => new Obligation(ObligationKind.Invariant, i.Name)));
         Obligations = [.. all.Select(Place)];
         IdleRules = [.. file.Rules.Where(r => !used.Contains(r))];

@@ -30,7 +30,7 @@ public static class Variants
         ["action"] = ["creates", "environment"],
         ["actor"] = ["role"],
         ["invariant"] = [],
-        ["requires"] = ["bound"],
+        ["requires"] = ["bound", "waits"],
         ["move"] = ["from", "to", "surface"],
         ["effect"] = ["instance", "machine", "from", "to"],
         ["param"] = ["type", "default", "min", "max", "min-length", "max-length", "refusal"],
@@ -230,7 +230,7 @@ public static class Variants
         a.Keys.Union(b.Keys).All(p =>
         {
             var (x, y) = (a.GetValueOrDefault(p), b.GetValueOrDefault(p));
-            return (kind, p) is ("state", "initial" or "terminal" or "unborn") or ("action", "creates" or "environment") or ("requires", "bound")
+            return (kind, p) is ("state", "initial" or "terminal" or "unborn") or ("action", "creates" or "environment") or ("requires", "bound" or "waits")
                 ? (x is true) == (y is true)
                 : Equals(x, y);
         });

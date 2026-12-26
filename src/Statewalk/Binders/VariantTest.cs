@@ -130,7 +130,7 @@ public sealed class VariantTest
             if (Refusals.ReasonFor(_model, world, asked, texts) is { } reason)
             {
                 if (CannotRefuse(action, actor.Role, reason, world[_model.IndexOf(step.Instance)], texts) is { } why) return No($"the model forbids {asked} there, and {why}");
-                control.Add(new ExpectRefusedStep(control.Count + 1, "Expect refused", null));
+                control.Add(Expected(control, reason));
                 return Yes(asked.ToString());
             }
             values = DataSemantics.Apply(_model, world, values, action, step.Instance, Params.Typed(action, texts), reports);
@@ -148,7 +148,7 @@ public sealed class VariantTest
             var texts = Params.Full(way.Step.Action, null);
             control.Add(Do(control, way.Step, texts));
             wrong.Add(Do(wrong, way.Step, texts));
-            wrong.Add(new ExpectRefusedStep(wrong.Count + 1, "Expect refused", null));
+            wrong.Add(Expected(wrong, Refusals.ReasonFor(way.Variant, wrongWorld, way.Step with { Action = way.Variant.Machine(way.Step.Action.Machine).Actions.First(a => a.Name == way.Step.Action.Name) }, texts)));
             return Yes(way.Step.ToString(), model: way.Variant);
         }
         var unseen = _model.Machines.Where(m => !Observes(m.Name) && m.Instances.Any(i => world[_model.IndexOf(i.Name)] != wrongWorld[variant.IndexOf(i.Name)])).Select(m => m.Name).ToList();
@@ -237,6 +237,9 @@ public sealed class VariantTest
     private static bool SameParams(ActionDef a, ActionDef b) => a.Params.Select(p => p.Name).ToHashSet(StringComparer.Ordinal).SetEquals(b.Params.Select(p => p.Name));
 
     private static string Text(object value) => value is long n ? n.ToString(System.Globalization.CultureInfo.InvariantCulture) : value.ToString()!;
+
+    private static ScenarioStep Expected(List<ScenarioStep> before, string? reason) =>
+        reason == Probe.Wait ? new ExpectWaitingStep(before.Count + 1, "Expect waiting") : new ExpectRefusedStep(before.Count + 1, "Expect refused", null);
 
     private static DoStep Do(List<ScenarioStep> before, Step s, IReadOnlyDictionary<string, string> args) =>
         new(before.Count + 1, $"Do {s.Action.Name} on {s.Instance} as {s.Actor}{(args.Count == 0 ? "" : " with " + string.Join(", ", args.Select(kv => $"{kv.Key}={kv.Value}")))}", s.Action.Name, s.Instance, s.Actor!, args);
