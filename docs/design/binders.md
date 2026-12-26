@@ -1,6 +1,7 @@
 # One model, several binders
 
-Status: accepted. Steps 1 to 5 are built; what follows them in "Steps" is not. It builds on
+Status: accepted. Steps 1 to 5 are built. Step 6 was measured and ended there: no templates.
+What follows it in "Steps" is not built. This page builds on
 [variants](variants.md).
 
 ## The rule
@@ -111,6 +112,28 @@ the test lines touched when the module's last 20 changes are replayed. Fixed bef
 the model version touches at least a third fewer lines in total and finds every fault the tests find. If not, the result is
 published here and the work on templates stops.
 
+**Measured in December 2026: it does not, so templates are not built.** The module hands out leases on shared machines, and has
+unit tests, models and drivers. Its last 20 changes were taken as they are in the history, lines added plus lines removed. No template
+was written: the lines alone settle it, even if a template cost nothing.
+
+| the 20 changes touched | lines |
+|---|---|
+| unit tests of the module | 1703 |
+| of these, in changes about the life of a lease or a reservation (claim, reply lost, holder restarts, given back) | 351 (21%) |
+| models of those same changes | 607 |
+| drivers of those same changes | 959 |
+
+- A lease template can only replace tests about the life of a lease. That is 21% of the lines, and a third had to go. The rest is
+  about who may stop a run, a command that has gone silent, the order of a queue: rules of this product.
+- Leave out the five changes that are not about leases, and 351 of 727 lines remain. To save a third of 727, the model version would have
+  109 lines for what the tests say in 351. The drivers alone took 959. A template brings no driver for a product's own pause points and
+  messages.
+- The nine models of leases and reservations have little in common to put in a template: 113 different moves, none of them in more than three
+  models. Each describes its own race.
+
+Not measured: faults found and run time, since both conditions had to hold. The changes were sorted by one reader. The numbers
+speak about templates, not about models: most of these were written for orders of events, which unit tests rarely force.
+
 ## Eventually, within a bound
 
 `eventually "is-released" "l1 is Free" within=6`, with the actions that are faults marked `fault=#true`: from every reachable world, once no fault
@@ -148,7 +171,7 @@ statewalk also speaks testwalk's driver protocol, so a scenario is a unit testwa
 | question | answer |
 |---|---|
 | a new layer above both tools? | no |
-| template language | KDL expansion, parameters only |
+| templates? | no: measured, see "Templates" |
 | obligations to binders: declared or inferred? | what a binder can do is declared; the place follows from exploring; runs check both |
 | languages for the helper kits | .NET first, then TypeScript; others use the protocol |
 
@@ -159,7 +182,7 @@ statewalk also speaks testwalk's driver protocol, so a scenario is a unit testwa
 3. The driver protocol towards testwalk.
 4. `explain`, first on one product area whose tests exist: how many of their assertions does the model already make?
 5. Probes.
-6. The lease template and its measurement: go on, or stop.
+6. The lease template and its measurement: stopped, see "Templates".
 7. The kill matrix in testwalk.
 8. `eventually`, `waits` and `follows`.
 
