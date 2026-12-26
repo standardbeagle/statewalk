@@ -215,7 +215,7 @@ public sealed class ProgramStatusTests : IDisposable
         Assert.Contains("stopped before it finished", output);
         if (left != null) Assert.True(File.Exists(Path.Combine(_dir, left)), output);
         // Everything the driver started still has the driver's directory as its own.
-        Assert.Empty(Directory.GetDirectories("/proc").Where(d => int.TryParse(Path.GetFileName(d), out _) && CurrentDirectory(d) == _dir));
+        Assert.DoesNotContain(Directory.GetDirectories("/proc"), d => int.TryParse(Path.GetFileName(d), out _) && CurrentDirectory(d) == _dir);
     }
 
     private static string? CurrentDirectory(string process)
