@@ -187,7 +187,8 @@ test harness writes what happened as JSON lines, and statewalk looks for a path 
 - **An `id`** is the product's own. It takes a free instance of its machine, and one that is an instance's name is that instance. A text field in which the
   model has an instance's name (`$instance`) has the product's id there. The path starts where the model starts.
 - **More ids than instances:** as many as fit are judged together, in the order they come up. Rules that count over that machine or name one of
-  its instances are listed as not judged, and what one group did to another is not considered. With two such machines the trace is not judged.
+  its instances are listed as not judged, and what one group did to another is not considered. A group that is not explained counts only when the ids are independent; when an action changes something they share,
+  or depends on how many there are, the trace is not judged. With two such machines it is not judged either. A model with more instances avoids both.
 - `note` is free text. Any other property is an error.
 
 | outcome | means |
@@ -195,7 +196,7 @@ test harness writes what happened as JSON lines, and statewalk looks for a path 
 | explained | Some order of the events, with unseen steps, is a path of the model. |
 | broken | What was seen at one moment breaks an invariant, whatever the unseen rest was. The exit code is 1. |
 | not explained | No such path was found. The longest part the model has is printed, with the events that could come next and why each does not fit. |
-| not judged | Which ids belong together cannot be told; the reason is printed. |
+| not judged | Which ids belong together cannot be told, or some of them cannot be judged without the others; the reason is printed. |
 | empty | The trace has no event. |
 
 *Not explained* is neither a pass nor a failure and leaves the exit code at 0: the model may be too narrow, an event may be missing, or the product may be

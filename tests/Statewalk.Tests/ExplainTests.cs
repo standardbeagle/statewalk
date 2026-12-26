@@ -204,10 +204,53 @@ public class ExplainTests
         Assert.Empty(r.Broken);
         Assert.False(r.Groups[0].Explained);
         Assert.True(r.Groups[1].Explained);
-        Assert.Equal("not explained", r.Outcome);
+        Assert.Equal("not judged", r.Outcome);
+        Assert.Contains("open of Door depends on other instances of Door", r.Unfit);
         var nameless = DoorTrace([.. lines, """{"action": "open"}"""]);
         Assert.Equal("not judged", nameless.Outcome);
         Assert.Contains("which one it means", nameless.Unfit);
+    }
+
+    /// <summary>The desk counts every ticket, so the tickets left out of a group are in what it shows.</summary>
+    private const string Desk = """
+        model "desk"
+        actor "ann" role="clerk"
+        machine "Desk" {
+            state "Up" initial=#true
+            field "open" type="int" initial=0 bound=3
+            instance "desk"
+        }
+        machine "Ticket" {
+            state "None" unborn=#true
+            state "Open"
+            state "Done" terminal=#true
+            instance "t1" initial="None"
+            instance "t2" initial="None"
+            action "take" creates=#true { move from="None" to="Open"; add "desk.open" "1"; }
+            action "finish" { move from="Open" to="Done"; add "desk.open" "-1"; }
+        }
+        """;
+
+    [Fact]
+    public void Ids_that_share_something_are_not_called_unexplained_for_lack_of_each_other()
+    {
+        static string[] Trace(params string[] ids) => ["""{"sees": ["Ticket.*", "Ticket", "Desk"]}""", .. ids.Select(id => $$"""{"action": "take", "id": "{{id}}"}"""),
+            $$$"""{"state": "Up", "machine": "Desk", "fields": {"open": {{{ids.Length}}}}}"""];
+        Assert.Equal("explained", Explain(Desk, 5, Trace("a", "b")).Outcome);
+        var r = Explain(Desk, 5, Trace("a", "b", "c"));
+        Assert.Equal("not judged", r.Outcome);
+        Assert.Contains("Ticket has more ids than the model has instances", r.Unfit);
+        Assert.Contains("take of Ticket changes Desk", r.Unfit);
+        Assert.Equal("explained", Explain(Desk.Replace("instance \"t2\" initial=\"None\"", "instance \"t2\" initial=\"None\"; instance \"t3\" initial=\"None\""), 5, Trace("a", "b", "c")).Outcome);
+    }
+
+    [Fact]
+    public void Independent_ids_are_judged_however_many_there_are()
+    {
+        var r = Explain(Pair.Replace("invariant \"main-on\" \"main is On\"", ""), 5, """{"sees": ["M.*", "M"]}""",
+            """{"state": "Off", "machine": "M", "id": "x"}""", """{"state": "On", "machine": "M", "id": "y"}""", """{"state": "On", "machine": "M", "id": "z"}""");
+        Assert.Equal("not explained", r.Outcome);
+        Assert.Null(r.Unfit);
     }
 
     private const string Pair = """

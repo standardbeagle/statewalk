@@ -21,14 +21,17 @@ public sealed record GroupResult(IReadOnlyList<string> Ids, bool Explained, bool
 /// <summary>A rule that what was seen at one moment breaks, whatever happened before and whatever was not seen.</summary>
 public sealed record BrokenRule(string Rule, int Line, string Seen);
 
-/// <summary><paramref name="NotJudged"/>: the rules nothing can be said about here. <paramref name="Unfit"/>: why the trace as a whole could not be judged.</summary>
+/// <summary>
+/// <paramref name="NotJudged"/>: the rules nothing can be said about here. <paramref name="Unfit"/>: why the trace as a whole could not be judged;
+/// with groups, why one that is not explained says nothing.
+/// </summary>
 public sealed record TraceResult(Trace Trace, IReadOnlyList<GroupResult> Groups, IReadOnlyList<BrokenRule> Broken, IReadOnlyList<string> NotJudged, string? Unfit = null)
 {
     public const string IsExplained = "explained", IsBroken = "broken", IsNotExplained = "not explained", IsNotJudged = "not judged", IsEmpty = "empty";
 
     public string Outcome =>
-        Unfit != null ? IsNotJudged
-        : Broken.Count > 0 ? IsBroken
+        Broken.Count > 0 ? IsBroken
+        : Unfit != null ? IsNotJudged
         : Trace.Events.Count == 0 ? IsEmpty
         : Groups.All(g => g.Explained) ? IsExplained : IsNotExplained;
 }
@@ -151,7 +154,25 @@ public sealed class Explainer
         var budget = _limit;
         var results = new List<GroupResult>();
         foreach (var (ids, events) in groups) results.Add(new Search(this, trace, ids, events).Run(ref budget));
-        return new TraceResult(trace, results, [.. broken.OrderBy(b => b.Line)], [.. notJudged.Order(StringComparer.Ordinal)]);
+        // A group that is explained may stay so. One that is not may only lack what the ids left out of it did.
+        if (crowded != null && results.Any(g => !g.Explained) && SharedBy(crowded) is { } shared)
+            unfit = $"{crowded} has more ids than the model has instances, and they are not independent of each other: {shared}. Give the model more instances, or write a trace for each";
+        return new TraceResult(trace, results, [.. broken.OrderBy(b => b.Line)], [.. notJudged.Order(StringComparer.Ordinal)], unfit);
+    }
+
+    /// <summary>What ties the instances of a machine to each other, so that some of them cannot be judged without the rest; null when nothing does.</summary>
+    private string? SharedBy(string machine)
+    {
+        string? MachineOf(string? instance) => instance is null or "self" ? null : _model.MachineOf(instance).Name;
+        foreach (var a in _model.Actions)
+        {
+            var changed = a.AllEffects.Select(e => e.Machine ?? MachineOf(e.Instance)).Concat(a.AllDataOps.Select(o => MachineOf(o.Instance))).OfType<string>().ToList();
+            if (changed.Count > 0 && (a.Machine == machine || changed.Contains(machine))) return $"{a.Name} of {a.Machine} changes {string.Join(" and ", changed.Distinct())}";
+            foreach (var e in a.AllDataOps.Select(o => o.Value).Append(a.Requires).OfType<Expr>())
+                if (e.Names().Any(n => n.Kind == "machine" && n.Name == machine) || NamedBy(e).Any(i => MachineOf(i) == machine))
+                    return $"{a.Name} of {a.Machine} depends on other instances of {machine}";
+        }
+        return null;
     }
 
     /// <summary>
