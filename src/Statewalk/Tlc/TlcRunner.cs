@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Statewalk.Driver;
@@ -10,7 +11,11 @@ public sealed record TlcTraceState(int Number, string Action, IReadOnlyDictionar
 
 public sealed record TlcFinding(string Kind, string Rule, IReadOnlyList<TlcTraceState> Trace);
 
-public sealed record TlcResult(int ExitCode, bool Completed, long? StatesGenerated, long? DistinctStates, IReadOnlyList<TlcFinding> Findings, string Output);
+public sealed record TlcResult(int ExitCode, bool Completed, long? StatesGenerated, long? DistinctStates, IReadOnlyList<TlcFinding> Findings, string Output)
+{
+    /// <summary>TLC ended for want of memory: Java's heap was full, or the container was killed at its limit.</summary>
+    public bool OutOfMemory => !Completed && (ExitCode == 137 || Regex.IsMatch(Output, "ran out of memory|OutOfMemoryError", RegexOptions.IgnoreCase));
+}
 
 /// <summary>
 /// Runs TLC on an exported model inside a container (eclipse-temurin plus tla2tools.jar), never on a
@@ -22,6 +27,22 @@ public static class TlcRunner
     public const string DefaultImage = "eclipse-temurin:21-jre";
     public const string TlaToolsVersion = "1.8.0";
     public static string TlaToolsUrl => $"https://github.com/tlaplus/tlaplus/releases/download/v{TlaToolsVersion}/tla2tools.jar";
+
+    /// <summary>
+    /// What a TLC container may use, in MB: the heap gets half, so Java's own memory beside it has room. Without a limit
+    /// Java takes a quarter of the machine, whatever TLC needs. Measured on models of 137,000 and 239,000 states: 324 and
+    /// 804 MB with a heap of 512; what TLC cannot keep in memory it writes to its disk.
+    /// </summary>
+    public const int DefaultMemoryMb = 1024, LeastMemoryMb = 256;
+
+    /// <summary><c>1536m</c> or <c>2g</c> in MB; null when it is neither, or less than Java and TLC start with.</summary>
+    public static int? MemoryMb(string text)
+    {
+        var unit = text.Length > 0 ? char.ToLowerInvariant(text[^1]) : ' ';
+        if (unit is not ('m' or 'g') || !int.TryParse(text[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var n)) return null;
+        var mb = unit == 'g' ? n * 1024L : n;
+        return mb is >= LeastMemoryMb and <= int.MaxValue ? (int)mb : null;
+    }
 
     public static Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null, CancellationToken ct = default) =>
         EnsureJarAsync(cacheDir, log, async () =>
@@ -54,7 +75,7 @@ public static class TlcRunner
         return jar;
     }
 
-    public static async Task<TlcResult> RunAsync(Model.Model model, string outDir, string image = DefaultImage, TextWriter? log = null, CancellationToken ct = default)
+    public static async Task<TlcResult> RunAsync(Model.Model model, string outDir, string image = DefaultImage, TextWriter? log = null, CancellationToken ct = default, int memoryMb = DefaultMemoryMb)
     {
         Directory.CreateDirectory(outDir);
         var module = TlaExport.ModuleName(model);
@@ -67,7 +88,7 @@ public static class TlcRunner
             RedirectStandardError = true,
             UseShellExecute = false,
         };
-        foreach (var a in DockerArgs(outDir, jar, image, module, CallerUser(), Environment.GetEnvironmentVariable("TMAN_RUN_ID") ?? ""))
+        foreach (var a in DockerArgs(outDir, jar, image, module, CallerUser(), Environment.GetEnvironmentVariable("TMAN_RUN_ID") ?? "", memoryMb))
             psi.ArgumentList.Add(a);
         ct.ThrowIfCancellationRequested();
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("docker did not start");
@@ -96,13 +117,13 @@ public static class TlcRunner
     /// writes into the mounted out directory is the caller's to remove; TLC's own state (<c>-metadir</c>) stays on the
     /// container's disk and goes with it, so a run that found a violation leaves no <c>states/</c> behind.
     /// </summary>
-    public static List<string> DockerArgs(string outDir, string jar, string image, string module, string? user, string runId)
+    public static List<string> DockerArgs(string outDir, string jar, string image, string module, string? user, string runId, int memoryMb = DefaultMemoryMb)
     {
-        var argv = new List<string> { "run", "--rm", "--label", $"tman.run={runId}", "--network", "none" };
+        var argv = new List<string> { "run", "--rm", "--label", $"tman.run={runId}", "--network", "none", "--memory", $"{memoryMb}m", "--memory-swap", $"{memoryMb}m" };
         if (user is not null) argv.AddRange(["--user", user, "-e", "HOME=/tmp"]);
         argv.AddRange([
             "-v", $"{Path.GetFullPath(outDir)}:/spec", "-v", $"{jar}:/opt/tla2tools.jar:ro", "-w", "/spec",
-            image, "java", "-XX:+UseParallelGC", "-cp", "/opt/tla2tools.jar", "tlc2.TLC",
+            image, "java", $"-Xmx{memoryMb / 2}m", "-XX:+UseParallelGC", "-cp", "/opt/tla2tools.jar", "tlc2.TLC",
             "-workers", "1", "-cleanup", "-metadir", "/tmp/tlc", "-config", module + ".cfg", module + ".tla",
         ]);
         return argv;
@@ -207,6 +228,7 @@ public static class TlcRunner
             var tail = r.Output.Replace("\r", "").Split('\n').Where(l => l.Length > 0).TakeLast(15);
             sb.AppendLine("  TLC did not complete; its last lines:");
             foreach (var l in tail) sb.AppendLine("    " + l);
+            if (r.OutOfMemory) sb.AppendLine("  TLC ran out of memory: give it more with --memory (default " + DefaultMemoryMb + "m)");
         }
         return sb.ToString();
     }

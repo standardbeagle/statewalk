@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`tlc` limits TLC's memory: 1024 MB by default, half of it Java's heap; `--memory 2g` gives it more.** Java took up to a quarter of
+  the machine before, so a few runs side by side could fill it. A run that needs more exits 3 and says so.
+
 ## 1.6.0 (2026-12-26)
 
 - **`check`, `run` and `tlc` tell the terminal how far they are** (OSC 7501), once they have run for a second: states explored or scenarios

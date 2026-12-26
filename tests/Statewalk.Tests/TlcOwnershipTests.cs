@@ -18,6 +18,42 @@ public class TlcOwnershipTests
         Assert.Contains("tman.run=r1", argv);
     }
 
+    [Fact]
+    public void The_container_s_memory_is_limited_and_Java_s_heap_is_half_of_it()
+    {
+        var argv = TlcRunner.DockerArgs("/out", "/jar/tla2tools.jar", TlcRunner.DefaultImage, "Order", user: null, runId: "r1");
+        Assert.Equal(("1024m", "1024m"), (argv[argv.IndexOf("--memory") + 1], argv[argv.IndexOf("--memory-swap") + 1]));
+        Assert.Equal("-Xmx512m", argv[argv.IndexOf("java") + 1]);
+
+        argv = TlcRunner.DockerArgs("/out", "/jar/tla2tools.jar", TlcRunner.DefaultImage, "Order", user: null, runId: "r1", memoryMb: 3072);
+        Assert.Equal(("3072m", "3072m"), (argv[argv.IndexOf("--memory") + 1], argv[argv.IndexOf("--memory-swap") + 1]));
+        Assert.Equal("-Xmx1536m", argv[argv.IndexOf("java") + 1]);
+    }
+
+    [Theory]
+    [InlineData("1536m", 1536)]
+    [InlineData("2g", 2048)]
+    [InlineData("2G", 2048)]
+    [InlineData("256m", 256)]
+    [InlineData("255m", null)]
+    [InlineData("2", null)]
+    [InlineData("-2g", null)]
+    [InlineData("1.5g", null)]
+    [InlineData("4000000g", null)]
+    [InlineData("g", null)]
+    [InlineData("", null)]
+    public void A_size_is_a_number_of_megabytes_or_gigabytes(string text, int? mb) => Assert.Equal(mb, TlcRunner.MemoryMb(text));
+
+    [Theory]
+    [InlineData("TLC2 Version 2.19\nError: Java ran out of memory.  Running Java with a larger memory allocation pool\n", 1)]
+    [InlineData("TLC2 Version 2.19\nProgress(9): 1,000 states generated\n", 137)]
+    public void A_run_that_was_short_of_memory_says_how_to_give_it_more(string output, int exit)
+    {
+        var result = TlcRunner.Parse(output, exit);
+        Assert.False(result.Completed);
+        Assert.Contains("--memory", TlcRunner.Report(result));
+    }
+
     // Through docker: a model whose invariant breaks, the case that left root-owned state behind.
     [Fact]
     public async Task After_a_violation_every_file_TLC_left_is_the_caller_s()
