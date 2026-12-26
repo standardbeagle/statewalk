@@ -72,7 +72,7 @@ public sealed class BinderSpace
             if (taken.TryAdd(key, e)) touches[key] = Semantics.Touches(Model, e.Step.Action, from);
         Transitions = taken.Where(t => touches[t.Key].All(binder.CanObserve)).ToDictionary(StringComparer.Ordinal);
         Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
-        Waits = Coverage.WaitProbes(Space).Where(p => Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
+        Waits = Coverage.WaitProbes(Space).Where(p => Semantics.MoveFor(p.Step.Action, p.InstanceState)!.HasSurface(binder.Adapter) && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
         var able = Transitions.Values.Select(e => e.Step.Action).ToHashSet();
         Params = able.Where(a => Semantics.Touches(Model, a).All(binder.CanObserve)).SelectMany(a => a.Params.SelectMany(p => Statewalk.Model.Params.Variants(p).Select(v => Coverage.ParamKey(a, p, v.Value)))).ToHashSet(StringComparer.Ordinal);
         var invariants = new Dictionary<string, IReadOnlyDictionary<string, Edge>>(StringComparer.Ordinal);

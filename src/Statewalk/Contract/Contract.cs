@@ -92,6 +92,13 @@ public static class ContractView
     private static string ClockText(ClockDef c) =>
         c.By != null ? $"advance by {c.By}" : c.To != null ? $"advance to {c.To}" : "advance as far as the driver knows the action needs";
 
+    /// <summary>Says that the guard waits; an action whose guard does not keeps the shape it always had.</summary>
+    private static JsonObject Waiting(ActionDef a, JsonObject action)
+    {
+        if (a.RequiresWaits) action["waits"] = true;
+        return action;
+    }
+
     private static string When(RefusalDef r)
     {
         var parts = new List<string>();
@@ -152,7 +159,7 @@ public static class ContractView
                 }).ToArray()),
                 ["invariants"] = new JsonArray(model.Invariants.Where(i => i.Machine == m.Name)
                     .Select(i => (JsonNode?)new JsonObject { ["name"] = i.Name, ["text"] = i.Text }).ToArray()),
-                ["actions"] = new JsonArray(m.Actions.Select(a => (JsonNode?)new JsonObject
+                ["actions"] = new JsonArray(m.Actions.Select(a => (JsonNode?)Waiting(a, new JsonObject
                 {
                     ["name"] = a.Name,
                     ["description"] = a.Description,
@@ -169,7 +176,6 @@ public static class ContractView
                     ["effects"] = Arr(a.Effects.Select(EffectText)),
                     ["clock"] = a.Clock == null ? null : new JsonObject { ["by"] = a.Clock.By, ["to"] = a.Clock.To },
                     ["requires"] = a.RequiresText,
-                    ["waits"] = a.RequiresWaits,
                     ["params"] = new JsonArray(a.Params.Select(p => (JsonNode?)new JsonObject
                     {
                         ["name"] = p.Name,
@@ -199,7 +205,7 @@ public static class ContractView
                         ["description"] = c.Description,
                     }).ToArray()),
                     ["noRoute"] = Arr(a.NoRoute),
-                }).ToArray()),
+                })).ToArray()),
                 ["noRoute"] = new JsonArray(NoRoute(m).Select(x => (JsonNode?)new JsonObject { ["role"] = x.Role, ["actions"] = Arr(x.Actions) }).ToArray()),
             });
         }

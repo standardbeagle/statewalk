@@ -209,7 +209,7 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
         var run = options with { Adapter = m.Adapter, Binder = m.Binder, Clock = _up.Value.Clock };
         var r = await new ScenarioRunner(m.Model, _up.Value.Driver, run, coverage, text).RunAsync(s.Scenario, ct);
         text.WriteLine(Reports.Text(r));
-        foreach (var refusal in coverage.Unsupported.Where(k => _unattempted.Add($"{m.Name}: {k}")).Order(StringComparer.Ordinal))
+        foreach (var refusal in coverage.Unsupported.Concat(coverage.WaitsUnsupported).Where(k => _unattempted.Add($"{m.Name}: {k}")).Order(StringComparer.Ordinal))
             log?.WriteLine($"not checked: {m.Name}: the driver cannot attempt {refusal}");
         // The runner shows nothing of a pass, and this finding leaves the verdict alone.
         foreach (var d in r.Disagreements) log?.WriteLine($"{s.Id}: {d}");
@@ -220,7 +220,7 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
     private static string? Message(ScenarioResult r)
     {
         if (r.Failure is not { } f)
-            return r.NotChecked is { Count: > 0 } n ? $"{n.Count} refusal{(n.Count == 1 ? "" : "s")} not checked: {string.Join("; ", n)}" : null;
+            return r.NotChecked is { Count: > 0 } n ? $"{n.Count} {(r.Performed is [.., var last] && last.Contains("(has to wait)") ? "attempt" : "refusal")}{(n.Count == 1 ? "" : "s")} not checked: {string.Join("; ", n)}" : null;
         var what = f.Mismatches.Count > 0 ? string.Join(", ", f.Mismatches.Select(m => $"{m.Instance} expected {m.Expected}, observed {m.Observed}")) : f.Message;
         var path = r.Outcome == Outcome.Failed && f.ShortestPath.Count > 0 ? f.ShortestPath : f.Path;
         // The protocol has no word for "nothing is known": it fails, and says that the product was not judged.

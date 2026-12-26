@@ -114,6 +114,39 @@ public class WaitTests
         Assert.Empty(coverage.Waits);
     }
 
+    [Fact]
+    public async Task A_refused_value_is_judged_as_a_refusal_though_the_action_would_wait()
+    {
+        var model = Models.Load(Locks.Replace("requires \"row", "param \"n\" type=\"int\" min=1 max=4 default=1 refusal=\"too-big\"\n requires \"row"));
+        var scenario = ScenarioParser.Parse("Scenario: s\n Do write on t1 as app\n Do write on t2 as app with n=9\n Expect refused too-big").Scenarios[0];
+        async Task<Failure> Fails(Action<ModelFake> defect)
+        {
+            var fake = new ModelFake(model);
+            defect(fake);
+            return (await new ScenarioRunner(model, fake, new RunOptions(), new Coverage()).RunAsync(scenario)).Failure!;
+        }
+        Assert.Equal("refusal-changed-state", (await Fails(f => f.DirtyRefusalOn.Add("row"))).Kind);
+        Assert.EndsWith("(expect refused)", (await Fails(f => f.AcceptForbidden.Add("write"))).ShortestPath[^1]);
+    }
+
+    [Fact]
+    public async Task A_wait_with_no_surface_on_the_adapter_is_not_sent_and_goes_to_a_binder_that_has_one()
+    {
+        // The row is locked from the start, by a transaction the ui did not begin.
+        var held = Models.Load(Locks.Replace("move from=\"Open\" to=\"Wrote\"", "move from=\"Open\" to=\"Wrote\" surface=\"api\"")
+            .Replace("instance \"row\"", "instance \"row\" initial=\"Locked\"").Replace("instance \"t1\"", "instance \"t1\" initial=\"Wrote\""));
+        var p = new Placement(held, BinderFile.Parse("""
+            binder "ui" driver="u" adapter="ui" { performs "Tx.*"; observes "Tx" "Row"; }
+            binder "api" driver="a" adapter="api" { performs "Tx.*"; observes "Tx" "Row"; }
+            """, "binders.kdl", held));
+        Assert.Equal("api", p.Obligations.Single(o => o.Obligation.Kind == ObligationKind.Wait).At?.Binder.Name);
+
+        var fake = new ModelFake(held);
+        var r = await new ScenarioRunner(held, fake, new RunOptions { Adapter = "ui" }, new Coverage()).RunAsync(ScenarioParser.Parse("Scenario: s\n Do write on t2 as app\n Expect waiting").Scenarios[0]);
+        Assert.Equal((Outcome.NotChecked, "no-surface"), (r.Outcome, r.Failure!.Kind));
+        Assert.DoesNotContain(fake.Requests, q => q.Op == "perform");
+    }
+
     [Theory]
     [InlineData("Do commit on t1 as app", "", "which the model lets through")]
     [InlineData("Do commit on t2 as app", "Expect refused", "which the model has it refuse")]
@@ -220,16 +253,17 @@ public class WaitTests
     [Fact]
     public void A_refusal_in_a_trace_is_not_explained_by_a_wait()
     {
-        string Outcome(string outcome)
+        TraceResult Of(string outcome)
         {
             var lines = $$"""
                 {"sees": ["Tx.*"]}
                 {"action": "write", "id": "t1", "actor": "app"}
                 {"action": "write", "id": "t2", "actor": "app", "outcome": "{{outcome}}"}
                 """;
-            return new Explainer(M, 0).Explain(Assert.Single(TraceFile.Parse(M, lines, "t.jsonl"))).Outcome;
+            return new Explainer(M, 0).Explain(Assert.Single(TraceFile.Parse(M, lines, "t.jsonl")));
         }
-        Assert.Equal("not explained", Outcome("refused"));
-        Assert.Equal("not explained", Outcome("done"));
+        Assert.Equal("not explained", Of("refused").Outcome);
+        Assert.Contains("the model has it wait", Assert.Single(Assert.Single(Of("refused").Groups).Next).Why);
+        Assert.Equal("not explained", Of("done").Outcome);
     }
 }

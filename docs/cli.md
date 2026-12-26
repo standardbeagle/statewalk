@@ -155,7 +155,7 @@ tier "orders" {
   model, and with `--parallel` a part of the model of up to 50 scenarios. Two scenarios of one id are an error of the list.
 - **`inputs` is a digest** of the expanded model, the scenario's steps, the driver command, adapter and binder, `--refusals`, statewalk's version
   and what `--build` names. Comments and layout of the model do not count. Without `--build`, a new build of the driver is not noticed here.
-- **Outcomes:** a scenario that is not checked is a `skip`, and so is one with an expected refusal that the driver could not attempt.
+- **Outcomes:** a scenario that is not checked is a `skip`, and so is one with an expected refusal or wait that the driver could not attempt.
   With `--refusals`, an attempt of its own that the driver cannot make is named on stderr. When the driver fails, the scenario is a `fail` whose message begins with
   `not judged, the driver failed`, because the protocol has no word for it. A driver that does not start or refuses `hello` is an `error`.
 - **One driver process is up at a time.** It is kept for the scenarios of one model, and replaced for the next model or after a fault.
@@ -444,6 +444,8 @@ not in the trace. `ids` is empty when all ids were judged together.
   "invariants": []
 }
 ```
+
+An action whose guard is marked `waits=#true` also has `"waits": true`.
 
 The text form marks anything the model does not state as `(not stated in the model)`.
 
