@@ -1,0 +1,36 @@
+// What the terminal shows of a long command (ProgramStatus). A timer writes the state; the command's end can come before its first
+// tick, and a tick that had already begun can come after the end.
+// ProgramStatusTests runs every scenario of this model, and its variants, against the real class.
+model "program-status"
+actor "command" role="command"
+
+machine "Status" {
+    state "Quiet" initial=#true description="nothing was written yet"
+    state "Working"
+    state "Result" terminal=#true
+    state "Silent" terminal=#true description="over before the first tick: nothing is ever written"
+    state "BackToWork" description="'working' was written after the end, and the result is gone"
+    instance "status"
+
+    action "tick" {
+        move from="Quiet" to="Working"
+        move from="Working" to="Working"
+        move from="Result" to="Result"
+        move from="Silent" to="Silent"
+        roles "command"
+    }
+    action "finish" {
+        move from="Quiet" to="Silent"
+        move from="Working" to="Result"
+        roles "command"
+    }
+}
+
+invariant "the-end-is-the-end" "count(Status, BackToWork) == 0"
+
+variant "late-tick-replaces-the-result" expect="the-end-is-the-end" description="a tick does not ask whether the command is over" {
+    change "Status.tick" "move" from="Result" to="BackToWork"
+}
+variant "late-tick-breaks-the-silence" expect="the-end-is-the-end" description="the same for a command that was over at once" {
+    change "Status.tick" "move" from="Silent" to="BackToWork"
+}

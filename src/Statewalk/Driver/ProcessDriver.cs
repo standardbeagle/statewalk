@@ -14,15 +14,17 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
     private readonly Process _process;
     private readonly TimeSpan _deadline;
     private readonly TextWriter? _log;
+    private readonly CancellationToken _stop;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Task _stderrPump;
     private int _nextId;
 
-    private ProcessDriver(Process process, TimeSpan deadline, TextWriter? log, string name)
+    private ProcessDriver(Process process, TimeSpan deadline, TextWriter? log, string name, CancellationToken stop)
     {
         _process = process;
         _deadline = deadline;
         _log = log;
+        _stop = stop;
         _stderrPump = Task.Run(async () =>
         {
             string? line;
@@ -37,8 +39,10 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
     public int? ExitCode => _process.HasExited ? _process.ExitCode : null;
 
     /// <param name="name">Prefixes each line the driver writes to stderr (<c>[driver]</c> by default; <c>run --jobs</c> numbers them).</param>
-    public static ProcessDriver Start(string command, TimeSpan deadline, TextWriter? log = null, string? workingDirectory = null, string name = "driver")
+    /// <param name="stop">Cancelled when statewalk itself is told to stop: the driver then has seconds to end, not half a minute.</param>
+    public static ProcessDriver Start(string command, TimeSpan deadline, TextWriter? log = null, string? workingDirectory = null, string name = "driver", CancellationToken stop = default)
     {
+        stop.ThrowIfCancellationRequested();
         var psi = new ProcessStartInfo("/bin/sh")
         {
             RedirectStandardInput = true,
@@ -52,7 +56,7 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("exec " + command);
         var p = Process.Start(psi) ?? throw new InvalidOperationException($"the driver did not start: {command}");
-        return new ProcessDriver(p, deadline, log, name);
+        return new ProcessDriver(p, deadline, log, name, stop);
     }
 
     public async Task<Reply> SendAsync(Request request, CancellationToken ct = default)
@@ -111,22 +115,47 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
 
     public async ValueTask DisposeAsync()
     {
-        try
+        if (!_process.HasExited)
         {
-            if (!_process.HasExited)
-            {
-                await SendAsync(new Request { Op = "bye" }).WaitAsync(TimeSpan.FromSeconds(10));
-                _process.StandardInput.Close();
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                await _process.WaitForExitAsync(cts.Token);
-            }
-        }
-        catch (Exception e) when (e is TimeoutException or OperationCanceledException or IOException)
-        {
-            _log?.WriteLine("statewalk: the driver did not exit after bye; killing it");
-            try { _process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            // On a stop the driver may leave at once and forget what it started, which nobody would find afterwards.
+            var started = ProcessTree.Of(_process);
+            var left = await LeavesAsync();
+            if (!left || _stop.IsCancellationRequested)
+                await ProcessTree.EndAsync([.. started.Union(ProcessTree.Of(_process))], _process, TimeSpan.FromSeconds(_stop.IsCancellationRequested ? 2 : 5));
+            // Said afterwards: a log nobody reads must not keep the driver alive.
+            if (!left) _log?.WriteLine("statewalk: the driver did not exit after bye; it was ended");
         }
         await _stderrPump.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { });
         _process.Dispose();
+    }
+
+    /// <summary>
+    /// Says goodbye and waits for the driver to shut its product down. When statewalk is stopping, the end of its input is the
+    /// goodbye: a driver ends on it as it does on <c>bye</c>, and an answer it still owes is not waited for.
+    /// </summary>
+    private async Task<bool> LeavesAsync()
+    {
+        try
+        {
+            if (!_stop.IsCancellationRequested) await SendAsync(new Request { Op = "bye" }, _stop).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (Exception e) when (e is TimeoutException or IOException) { return false; }
+        catch (OperationCanceledException) { }
+        try { _process.StandardInput.Close(); }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        var exit = _process.WaitForExitAsync(CancellationToken.None);
+        try
+        {
+            await exit.WaitAsync(TimeSpan.FromSeconds(30), _stop);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
+        catch (OperationCanceledException) { }
+        try
+        {
+            await exit.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
     }
 }
