@@ -35,12 +35,15 @@ internal sealed class FollowOrders(Model.Model model, int limit)
     public string? Undecided(World after, DataValues? data)
     {
         if (_known.TryGetValue((after, data), out var before)) return before.Kind;
+        // Nearly every world is one that nothing follows: it is no order to look at, and is not counted as one.
+        var first = Semantics.Following(model, after).ToList();
+        if (first.Count == 0) return null;
         var open = new Stack<Open>();
         var path = new HashSet<World>();
-        void Enter((World World, DataValues? Data) at)
+        void Enter((World World, DataValues? Data) at, List<Step> next)
         {
             path.Add(at.World);
-            open.Push(new Open(at, Semantics.Following(model, at.World)));
+            open.Push(new Open(at, next));
         }
         // What is true of a world is true of every world that leads to it.
         string Found(string kind)
@@ -48,7 +51,7 @@ internal sealed class FollowOrders(Model.Model model, int limit)
             foreach (var o in open) _known[o.At] = (kind, o.At);
             return kind;
         }
-        Enter((after, data));
+        Enter((after, data), first);
         while (true)
         {
             var o = open.Peek();
@@ -63,12 +66,16 @@ internal sealed class FollowOrders(Model.Model model, int limit)
                     if (known.Kind != null) return Found(known.Kind);
                     if (!o.EndsIn(known.End)) return Found(Semantics.Ambiguous);
                 }
+                else if (Semantics.Following(model, to.World).ToList() is var next && next.Count == 0)
+                {
+                    if (!o.EndsIn(to)) return Found(Semantics.Ambiguous);
+                }
                 else if (_known.Count + open.Count >= limit)
                 {
                     Truncated = true;
                     return null;
                 }
-                else Enter(to);
+                else Enter(to, next);
                 continue;
             }
             open.Pop();

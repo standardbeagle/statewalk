@@ -84,12 +84,13 @@ public sealed class BinderSpace
             var all = Semantics.Take(Model, e.From, e.Step.Action, e.Step.Instance);
             var changed = Semantics.Touches(Model, all);
             var sees = changed.All(binder.CanObserve);
-            foreach (var t in all)
+            DataValues? moved = null;
+            for (var at = 0; at < all.Count; at++)
             {
-                var key = LocalTransition.Of(Model, t.Before, t.Step).ToString();
+                var key = LocalTransition.Of(Model, all[at].Before, all[at].Step).ToString();
                 edges.Add((e, key));
                 if (shown.Contains(key)) continue;
-                var shows = sees && (!t.Step.Action.Follows || Semantics.Shows(Model, all[0].After, Model.InitialData, t.Step, i => binder.CanObserve(Model.Instances[i].Machine), i => binder.CanObserve(Model.DataSlots[i].Instance.Machine)));
+                var shows = sees && (at == 0 || Semantics.Shows(Model, all, at, moved ??= Moved(e), i => binder.CanObserve(Model.Instances[i].Machine), i => binder.CanObserve(Model.DataSlots[i].Instance.Machine)));
                 if (shows) shown.Add(key);
                 if (taken.TryAdd(key, e) || shows || sees && !touches[key].All(binder.CanObserve)) (taken[key], touches[key]) = (e, changed);
             }
@@ -111,6 +112,20 @@ public sealed class BinderSpace
             if (after.Count > 0) invariants[inv.Name] = after;
         }
         Invariants = invariants;
+    }
+
+    /// <summary>The data the step's action alone leaves on the shortest path, with every parameter at its default: as the scenario for it has it.</summary>
+    private DataValues Moved(Edge e)
+    {
+        var (w, d) = (Model.Initial, Model.InitialData);
+        foreach (var s in Space.PathTo(e.From))
+        {
+            d = DataSemantics.Apply(Model, w, d, s.Action, s.Instance, Defaults(s), null);
+            w = Semantics.Apply(Model, w, s.Action, s.Instance)!;
+        }
+        return DataSemantics.Move(Model, w, d, e.Step.Action, e.Step.Instance, Defaults(e.Step), null);
+
+        static IReadOnlyDictionary<string, object> Defaults(Step s) => Statewalk.Model.Params.Typed(s.Action, Statewalk.Model.Params.Full(s.Action, null));
     }
 
     public bool CanCheck(Obligation o) => o.Kind switch
@@ -170,6 +185,10 @@ public sealed class Placement
                     ? $"no binder that performs {a.Machine}.{a.Name} gets there"
                     : $"no binder performs {a.Machine}.{a.Name} and observes {string.Join(", ", machines.Order(StringComparer.Ordinal))}";
             }
+            // With what follows it, wherever the action (or this transition of it) is taken.
+            HashSet<string> Changed(ActionDef a, HashSet<string> own, LocalTransition? only = null) => !model.HasFollows ? own :
+                [.. own, .. space.Edges.Where(e => e.Step.Action == a && (only == null || LocalTransition.Of(model, e.From, e.Step) == only))
+                    .SelectMany(e => Semantics.Touches(model, Semantics.Take(model, e.From, e.Step.Action, e.Step.Instance)))];
             ActionDef Def(string machine, string action) => model.Machine(machine).Actions.First(a => a.Name == action);
             switch (o.Kind)
             {
@@ -177,8 +196,7 @@ public sealed class Placement
                     var t = transitions[o.Key];
                     var a = Def(t.Machine, t.Action);
                     if (a.Follows) return $"{a.Machine}.{a.Name} follows by itself, and no binder that gets to what it follows observes all that changes";
-                    return Action(a, !model.HasFollows ? Semantics.Touches(model, a, t.From) : space.Edges.Where(e => e.Step.Action == a && LocalTransition.Of(model, e.From, e.Step) == t)
-                        .SelectMany(e => Semantics.Touches(model, Semantics.Take(model, e.From, e.Step.Action, e.Step.Instance))).ToHashSet(StringComparer.Ordinal));
+                    return Action(a, Changed(a, Semantics.Touches(model, a, t.From), t));
                 case ObligationKind.Refusal:
                     var p = refusals[o.Key];
                     return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(model, p.Step.Action));
@@ -187,7 +205,7 @@ public sealed class Placement
                     return Action(held, Semantics.Touches(model, held));
                 case ObligationKind.Param:
                     var of = model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
-                    return Action(of, Semantics.Touches(model, of));
+                    return Action(of, Changed(of, Semantics.Touches(model, of)));
                 default:
                     var reads = model.Invariants.First(i => i.Name == o.Key).Reads(model);
                     return file.Binders.Any(b => reads.All(b.CanObserve))
