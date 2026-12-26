@@ -78,7 +78,7 @@ its test harness, writes events:
 - **Overlap.** One event is before another only when it ended before the other began. Otherwise every order is tried.
 - **Unseen steps.** What `sees` leaves out may happen in between, up to a limit that is printed.
 - **Identity.** An id takes a free instance of its machine. With more ids than instances, each group is judged alone, and rules
-  that count over a machine are listed as not judged.
+  that count over a machine are listed as not judged. When the ids share something, a group that is not explained leaves the trace not judged.
 
 | outcome | means |
 |---|---|
