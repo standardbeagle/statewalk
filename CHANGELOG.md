@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Guards read data, and an action can have ordered cases.** `requires` and the new `case`/`else` read fields and parameters. Fields can be
+  `one-of="a b c"`, `bool` or an int from `min=` to `max=`, and a state can be a view of them (`when="..."`). `check` and `tlc` put the fields
+  something reads into each state and leave the others out. Models that use none of this are read, checked and exported as before.
+
 ## 1.7.0 (2026-12-26)
 
 - **`tlc` limits TLC's memory: 1024 MB by default, half of it Java's heap; `--memory 2g` gives it more.** Java took up to a quarter of

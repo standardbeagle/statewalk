@@ -264,7 +264,8 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 }
 ```
 
-`data` is `null` for a model with no fields. `violations[].kind` is `invariant`, `deadlock`, `eventually`, `endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
+`data` is `null` for a model with no fields, and for one whose guards or cases read them: its `states` hold them. `violations[].kind` is `invariant`, `deadlock`, `eventually`, `view` (an instance is in none or in several of the states that are views), `range` (a field left its `min` to `max`),
+`endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
 `instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
 path from the initial world. For `eventually`, `state` is a world from which the rule may not come true in time, `path` the way there, `way` the
 steps on from it that show it, and `why` says what is wrong with them. No other kind has `way` and `why`.
@@ -449,7 +450,7 @@ not in the trace. `ids` is empty when all ids were judged together.
     "invariants": [ { "name": "day-cap", "text": "minutes <= 1440" } ],
     "actions": [ {
       "name": "stop", "description": null, "roles": ["owner"], "environment": false, "creates": false,
-      "moves": [ { "from": "Running", "to": "Stopped", "effects": [], "surface": null } ], "requires": null,
+      "moves": [ { "from": "Running", "to": "Stopped", "effects": [], "surface": null } ], "cases": null, "requires": null,
       "effects": ["every other Entry in Running -> Stopped"], "clock": null,
       "params": [ { "name": "elapsed", "type": "minutes", "default": "25", "min": 0, "max": 2880, "minLength": null, "maxLength": null, "choices": null, "refusal": null } ],
       "data": ["add minutes param.elapsed (cap 1440)"],

@@ -96,10 +96,13 @@ Here is what the model language covers:
   - `unborn`, for an instance the product has not created yet;
   - `observe-as`, for two model states the product shows the same way;
   - `observe="..."`, the contract's sentence for how a person or client sees the state;
+  - `when="lock == none and wrong > 0"`, for a state that is a view of the machine's own fields. Then all its states are, no step sets
+    one, and `check` proves that every reachable world is in exactly one. A driver may leave the state out of its reply: the fields say it;
   - `description`.
 - **Fields** (`field "minutes" type="minutes" initial=0 tolerance=1 bound=1500 observe="..."`) are typed
   values every instance of the machine carries: `int`, `minutes` (an int the product may show as `H:MM`)
-  or `string`. `tolerance` is how far an observed int may be from the model's and still agree (values that
+  `string`, `bool`, or one of a few words (`field "lock" one-of="none timed manual"`; without `initial` it starts as the first). An int
+  with `min=` and `max=` never leaves that range: a step that takes it out is reported. `tolerance` is how far an observed int may be from the model's and still agree (values that
   depend on real time); `bound` limits model checking: a world past it is checked, never explored further.
   A string field's `initial` is the value as written (`initial="inbox"`); quotes inside it (`initial="'inbox'"`) are
   refused, since they would be compared as part of the value. Quotes mark a string only inside an expression.
@@ -115,6 +118,20 @@ Here is what the model language covers:
     adapter it is never sent (a move that changes nothing is passed over, any other is not checked) and
     coverage counts it as satisfied (`no_surface`). Mark a no-op self-loop the ui offers no control for
     (resume while Running) this way;
+  - or, in place of moves, `case "<expression>" { ... }` lines and an `else { ... }`. They are tried in order and the first that holds is
+    taken. A case holds `to "State"`, data ops and `effect`s, or nothing. When none holds, the action is refused as from a state it has no
+    move from. An action with data ops or effects and neither moves nor cases does them in every state:
+
+    ```kdl
+    action "sign-in" {
+        param "password" one-of="right wrong"
+        requires "lock == none"
+        case "password == right" { set "wrong" 0; }
+        case "wrong >= 2" { add "wrong" 1; set "lock" "timed"; }
+        else { add "wrong" 1; }
+    }
+    ```
+
   - `roles`;
   - `requires "<expression>"`, or `requires "<expression>" bound=#true` when it states the model's own
     limit rather than a product rule, so that it is never probed. `self` is the acting instance
@@ -142,7 +159,7 @@ Here is what the model language covers:
   - `effect instance=` or `effect machine=`, which change other instances (the machine form changes the
     machine's other instances);
   - `param "name" type= default=` with a typed domain: `int`/`minutes` take `min=`/`max=`, `string` takes
-    `min-length=`/`max-length=`, `choice` lists `choice "a"` children, `bool` is true or false.
+    `min-length=`/`max-length=`, `choice` lists `choice "a"` children or has `one-of="a b"`, `bool` is true or false.
     `refusal="code"` is the code the product answers a value outside the domain with. Generation tries
     each parameter's boundaries and one value of each class (`params.feature`);
   - `report "name" type= min= max= default=`: a value the driver reports in its `done` reply's `fields`
@@ -160,7 +177,10 @@ Here is what the model language covers:
     passing: the runner sends it as `advance`, and the driver moves the system's clock.
 - **Invariants** go at the top level, or inside a `machine` block, where they hold for each instance that
   exists and bare field names (and `self`) mean that instance: `invariant "day-cap" "minutes <= 1440"`.
-  A guard (`requires`) reads states only.
+- **Data that decides.** A guard or a case may read fields and the action's parameters. The fields that a guard, a case, a view or a rule
+  reads are then part of each state `check` explores, with everything their values are made from. A field nothing reads adds no state; a run
+  still compares it, and `check` names it. Each value of a parameter that decides is tried, so such an int needs `min=` and `max=` and a
+  string needs `one-of=`. What the driver reports, and a field with a `tolerance`, cannot decide. `explain` does not read such a model yet.
 - **`eventually "name" "expression" within=N`**, at the top level, says what comes true again in the end: from every reachable world, once
   nothing marked `fault=#true` happens any more, every way on gets there in at most N steps.
 
@@ -170,16 +190,18 @@ Here is what the model language covers:
   ```
 
   `check` looks at every way on, so a circle that never gets there breaks the rule, however unlikely it is in the product. It prints the way.
-  A step that changes no state does not count. The expression reads states only.
+  A step that changes no state does not count. The expression reads states and fields (`entryP.lock`).
 - **Expressions** can use these forms:
   - `inst is State` and `inst in (A, B)`;
   - `count(Machine, State...)`;
   - the comparisons `== != < <= > >=`;
   - `and`, `or`, `not` and `=>`;
+  - `lock in (timed, manual)` and `if(<condition>, a, b)`. A bare name is a field, else a parameter of the action, else a word of the
+    `one-of` it is compared with or set to; a word that is a field's name too goes in single quotes. A `bool` is a condition by itself (`not told`);
   - field reads, literals, `+` and the value forms above. An expression that reads a value nobody knows
     (a field the driver did not report) neither holds nor breaks.
 
-`samples/timer/timer.kdl` uses all of it. `statewalk contract <model>` prints the parts a product builder
+`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`. `statewalk contract <model>` prints the parts a product builder
 or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
 controls, and the roles with no route.
 
