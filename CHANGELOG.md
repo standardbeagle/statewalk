@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 (2026-12-26)
 
 - **`check`, `run` and `tlc` tell the terminal how far they are** (OSC 7501), once they have run for a second: states explored or scenarios
   finished, then the result. Nothing is written when standard output is not a terminal.
