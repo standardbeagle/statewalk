@@ -22,15 +22,21 @@ public static class TlcRunner
     public const string TlaToolsVersion = "1.8.0";
     public static string TlaToolsUrl => $"https://github.com/tlaplus/tlaplus/releases/download/v{TlaToolsVersion}/tla2tools.jar";
 
-    public static async Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null)
+    public static Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null) =>
+        EnsureJarAsync(cacheDir, log, async () =>
+        {
+            using var http = new HttpClient();
+            return await http.GetByteArrayAsync(TlaToolsUrl);
+        });
+
+    internal static async Task<string> EnsureJarAsync(string? cacheDir, TextWriter? log, Func<Task<byte[]>> fetch)
     {
         cacheDir ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "statewalk");
         Directory.CreateDirectory(cacheDir);
         var jar = Path.Combine(cacheDir, $"tla2tools-{TlaToolsVersion}.jar");
         if (File.Exists(jar)) return jar;
         log?.WriteLine($"statewalk: fetching {TlaToolsUrl}");
-        using var http = new HttpClient();
-        var bytes = await http.GetByteArrayAsync(TlaToolsUrl);
+        var bytes = await fetch();
         var tmp = jar + ".part";
         await File.WriteAllBytesAsync(tmp, bytes);
         File.Move(tmp, jar, overwrite: true);
