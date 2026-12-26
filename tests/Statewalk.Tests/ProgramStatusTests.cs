@@ -218,32 +218,48 @@ public sealed class ProgramStatusTests : IDisposable
         return true;
     }
 
-    private async Task<(int Exit, string Out)> Stopped(string signal, string command, params (string, string)[] variables)
+    private async Task<(string Sent, int Exit, string Out)> Stopped(string signal, string command, params (string, string)[] variables)
     {
         using var p = Sh("exec " + command, variables);
-        var ended = EndOf(p);
-        Assert.True(await Until(() => File.Exists(Path.Combine(_dir, "up")) || p.HasExited), "nothing was started");
-        Assert.False(p.HasExited, "it ended before it was stopped");
-        using var kill = Process.Start("kill", [signal, $"{p.Id}"]);
-        await kill.WaitForExitAsync();
-        return await ended;
+        try
+        {
+            var ended = EndOf(p);
+            Assert.True(await Until(() => File.Exists(Path.Combine(_dir, "up")) || p.HasExited), "nothing was started");
+            Assert.False(p.HasExited, "it ended before it was stopped");
+            // A shell starts its background jobs with SIGINT ignored, and that is inherited: a test run started so cannot send one.
+            if (signal == "-INT" && Ignores(p.Id, 2)) signal = "-TERM";
+            using var kill = Process.Start("kill", [signal, $"{p.Id}"]);
+            await kill.WaitForExitAsync();
+            var (exit, output) = await ended;
+            return (signal, exit, output);
+        }
+        finally
+        {
+            if (!p.HasExited) p.Kill(entireProcessTree: true);
+        }
+    }
+
+    private static bool Ignores(int pid, int signal)
+    {
+        var mask = File.ReadLines($"/proc/{pid}/status").First(l => l.StartsWith("SigIgn:", StringComparison.Ordinal))["SigIgn:".Length..].Trim();
+        return (Convert.ToUInt64(mask, 16) >> (signal - 1) & 1) == 1;
     }
 
     [Theory]
     // Ends on the end of its input, as a driver built on the kit does, and shuts its product down first.
-    [InlineData("cat > /dev/null; sleep 1; echo closed > closed", "closed", "-INT", 130)]
+    [InlineData("cat > /dev/null; sleep 1; echo closed > closed", "closed", "-INT")]
     // Looks at nothing, and would stay behind with what it started.
-    [InlineData("sleep 300 & wait", null, "-TERM", 143)]
+    [InlineData("sleep 300 & wait", null, "-TERM")]
     // Will not hear of SIGTERM.
-    [InlineData("trap '' TERM; sleep 300 & while :; do sleep 1; done", null, "-TERM", 143)]
+    [InlineData("trap '' TERM; sleep 300 & while :; do sleep 1; done", null, "-TERM")]
     // Leaves at once and forgets what it started.
-    [InlineData("sleep 300 > /dev/null 2>&1 & exec cat > /dev/null", null, "-TERM", 143)]
-    public async Task A_stopped_run_ends_its_driver_and_what_that_started(string driver, string? left, string signal, int code)
+    [InlineData("sleep 300 > /dev/null 2>&1 & exec cat > /dev/null", null, "-TERM")]
+    public async Task A_stopped_run_ends_its_driver_and_what_that_started(string driver, string? left, string signal)
     {
         if (!OperatingSystem.IsLinux()) return;
         var script = Script("driver.sh", $"cd '{_dir}'; echo $$ > pid; echo > up\n{driver}\n");
-        var (exit, output) = await Stopped(signal, $"{Cli} run --json '{Models.Sample("samples/order/order.kdl")}' '{Models.Sample("samples/order/order.feature")}' --driver '{script}'");
-        Assert.True(exit == code, $"exit {exit}: {output}");
+        var (sent, exit, output) = await Stopped(signal, $"{Cli} run --json '{Models.Sample("samples/order/order.kdl")}' '{Models.Sample("samples/order/order.feature")}' --driver '{script}'");
+        Assert.True(exit == (sent == "-INT" ? 130 : 143), $"exit {exit}: {output}");
         Assert.DoesNotContain("statewalk.run/1", output);
         Assert.Contains("stopped before it finished", output);
         if (left != null) Assert.True(File.Exists(Path.Combine(_dir, left)), output);
@@ -265,7 +281,7 @@ public sealed class ProgramStatusTests : IDisposable
         Script("docker", $"trap 'echo > \"{_dir}/stopped\"; exit 143' TERM\necho > '{_dir}/up'\nwhile :; do sleep 0.1; done\n");
         Directory.CreateDirectory(Path.Combine(_dir, ".cache/statewalk"));
         File.WriteAllText(Path.Combine(_dir, $".cache/statewalk/tla2tools-{Tlc.TlcRunner.TlaToolsVersion}.jar"), "");
-        var (exit, output) = await Stopped("-TERM", $"{Cli} tlc '{Models.Sample("samples/order/order.kdl")}' --out '{_dir}/out'",
+        var (_, exit, output) = await Stopped("-TERM", $"{Cli} tlc '{Models.Sample("samples/order/order.kdl")}' --out '{_dir}/out'",
             ("HOME", _dir), ("PATH", $"{_dir}:{Environment.GetEnvironmentVariable("PATH")}"));
         Assert.True(exit == 143, $"exit {exit}: {output}");
         Assert.True(File.Exists(Path.Combine(_dir, "stopped")), output);
