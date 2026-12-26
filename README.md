@@ -161,6 +161,16 @@ Here is what the model language covers:
 - **Invariants** go at the top level, or inside a `machine` block, where they hold for each instance that
   exists and bare field names (and `self`) mean that instance: `invariant "day-cap" "minutes <= 1440"`.
   A guard (`requires`) reads states only.
+- **`eventually "name" "expression" within=N`**, at the top level, says what comes true again in the end: from every reachable world, once
+  nothing marked `fault=#true` happens any more, every way on gets there in at most N steps.
+
+  ```kdl
+  action "crash" fault=#true { move from="Working" to="Idle"; }
+  eventually "is-released" "lease is Free" within=1
+  ```
+
+  `check` looks at every way on, so a circle that never gets there breaks the rule, however unlikely it is in the product. It prints the way.
+  A step that changes no state does not count. The expression reads states only.
 - **Expressions** can use these forms:
   - `inst is State` and `inst in (A, B)`;
   - `count(Machine, State...)`;
@@ -189,7 +199,7 @@ variant "anyone-may-approve" expect="only-one-approved" description="the limit i
 - `change ... from="..." to="..."` changes a guard, a rule's expression, or where a move or an effect ends. In a block it
   changes properties: `change "Order.Draft" { terminal #true; }`.
 - `add "Order.submit" { effect instance="o2" from="Draft" to="None"; }` adds nodes to what it names, and `add { ... }` adds to the model.
-- `expect` names what must break: an invariant, or `deadlock`.
+- `expect` names what must break: an invariant, an `eventually`, or `deadlock`.
 
 `statewalk check order.kdl --variants` checks the model and that each variant breaks what it names. An edit must find
 exactly one thing and change it. When the model has moved on and an edit no longer fits, every command says so. `statewalk

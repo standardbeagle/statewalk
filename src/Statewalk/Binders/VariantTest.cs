@@ -67,11 +67,22 @@ public sealed class VariantTest
         {
             var truncated = space.Truncated;
             IReadOnlyList<DataStep>? path;
+            var goOn = rule == VariantDef.Deadlock;
             if (rule == VariantDef.Deadlock)
             {
                 // Judged on the whole variant: a binder that does not perform the way out has not found a deadlock.
                 var stuck = space.States.FirstOrDefault(w => !Semantics.EnabledSteps(full, w).Any() && !Semantics.Settled(full, w) && !Semantics.AtCapacity(full, w));
                 path = stuck == null ? null : Plain(space.PathTo(stuck));
+            }
+            else if (variant.Eventually.FirstOrDefault(e => e.Name == rule) is { } eventually)
+            {
+                // Judged on the whole variant too: a way on that somebody else performs counts. The path is the driver's own, and
+                // goes on as far as it performs the way; best to a world whose whole way it performs.
+                var whole = StateSpace.Explore(full);
+                truncated |= whole.Truncated;
+                var broken = whole.Truncated ? [] : Eventually.All(whole, eventually).Where(o => space.Reachable(o.From)).Select(o => (o.From, o.Way, Own: Own(full, o))).ToList();
+                path = broken.OrderByDescending(o => o.Own.Count == o.Way.Count).Select(o => Plain(space.PathTo(o.From).Concat(o.Own))).FirstOrDefault();
+                goOn = true;
             }
             else
             {
@@ -83,8 +94,21 @@ public sealed class VariantTest
                 }
             }
             if (path == null) return new VariantCase(NameOf(rule), $"nothing {Who} performs leads to where it breaks{(truncated ? " within the state limit" : "")}");
-            return Part(NameOf(rule), variant, path, rule == VariantDef.Deadlock);
+            return Part(NameOf(rule), variant, path, goOn);
         });
+    }
+
+    /// <summary>The way on from a world that breaks the rule, as far as the driver under test performs it.</summary>
+    private List<Step> Own(Model.Model full, Overdue overdue)
+    {
+        var (w, own) = (overdue.From, new List<Step>());
+        foreach (var s in overdue.Way)
+        {
+            if (_binder?.CanPerform(s.Action) == false || !Can(full, w, s)) break;
+            own.Add(s);
+            w = Semantics.Apply(full, w, s.Action, s.Instance)!;
+        }
+        return own;
     }
 
     private static IReadOnlyList<DataStep> Plain(IEnumerable<Step> path)
@@ -94,7 +118,7 @@ public sealed class VariantTest
     }
 
     /// <summary>Follows the path in both until they part in something the binder sees.</summary>
-    private VariantCase Part(string name, Model.Model variant, IReadOnlyList<DataStep> path, bool deadlock)
+    private VariantCase Part(string name, Model.Model variant, IReadOnlyList<DataStep> path, bool goOn)
     {
         VariantCase No(string why) => new(name, why);
         var (world, values) = (_model.Initial, _model.InitialData);
@@ -143,8 +167,8 @@ public sealed class VariantTest
             wrongValues = Anchored(variant, values, wrongValues);
         }
 
-        // Where the variant is stuck the model goes on: the step out is one the variant forbids and the product takes.
-        if (deadlock && WayOut(variant, world, wrongWorld) is { } way)
+        // Where the variant is stuck, or goes in a circle, the model goes on: the step out is one the variant forbids and the product takes.
+        if (goOn && WayOut(variant, world, wrongWorld) is { } way)
         {
             var texts = Params.Full(way.Step.Action, null);
             control.Add(Do(control, way.Step, texts));

@@ -152,6 +152,9 @@ public sealed record ActionDef(
     /// </summary>
     public bool Follows { get; init; }
 
+    /// <summary>What goes wrong (a lost reply, a crash): an <see cref="EventuallyDef"/> speaks of the time when it no longer happens.</summary>
+    public bool Fault { get; init; }
+
     public IReadOnlyList<ReportDef> Reports { get; init; } = [];
 
     public IReadOnlyList<RefusalDef> RefusalCodes { get; init; } = [];
@@ -232,6 +235,12 @@ public sealed record InvariantDef(string Name, string Text, Expr Expr, string? M
     }
 }
 
+/// <summary>
+/// What must come true again in at most <paramref name="Within"/> steps from every reachable world, once no
+/// <see cref="ActionDef.Fault"/> happens any more. Judged by exploring (<see cref="Engine.Eventually"/>): no single run can show it.
+/// </summary>
+public sealed record EventuallyDef(string Name, string Text, Expr Expr, long Within);
+
 /// <summary>A typed model of one or more lifecycles: the single source the checks, exports and runner read.</summary>
 public sealed record Model(
     string Name,
@@ -243,6 +252,11 @@ public sealed record Model(
 {
     /// <summary>The variants the model's file declares; none on a variant itself.</summary>
     public IReadOnlyList<VariantDef> Variants { get; init; } = [];
+
+    public IReadOnlyList<EventuallyDef> Eventually { get; init; } = [];
+
+    /// <summary>Whether a rule of that name can break: an invariant, or what must come true in the end.</summary>
+    public bool HasRule(string name) => Invariants.Any(i => i.Name == name) || Eventually.Any(e => e.Name == name);
 
     private Dictionary<string, int>? _instanceIndex;
     private Dictionary<(string, string), int>? _slotIndex;

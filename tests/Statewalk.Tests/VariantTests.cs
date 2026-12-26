@@ -120,7 +120,7 @@ public class VariantTests : IDisposable
     [InlineData("""add "Door" { state "lock"; }; remove "Door.lock" """, "'Door.lock' is more than one thing")]
     [InlineData("""remove "Door.lock" instance="lamp" """, "instance= has no meaning here")]
     [InlineData("""add "Door.Open" { effect instance="lamp" from="On" to="Off"; }""", "a state holds no nodes")]
-    [InlineData("""change "Door.lock" { enviroment #true; }""", "an action has no property 'enviroment' (it has creates, environment, follows)")]
+    [InlineData("""change "Door.lock" { enviroment #true; }""", "an action has no property 'enviroment' (it has creates, environment, follows, fault)")]
     [InlineData("""change "Door.Open" { terminal #false; }""", "it changes nothing")]
     [InlineData("""add "Door.lock" { effect instance="lamp" from="On" to="Off"; }""", "already has effect")]
     [InlineData("""add "Door.lock" { effect instance="lamp" from="On" to="On"; }""", "change it")]
@@ -140,7 +140,7 @@ public class VariantTests : IDisposable
     public void Expect_is_needed_and_names_a_rule_of_the_variant()
     {
         Assert.Equal("no two, ever", Assert.Single(ModelLoader.Parse(With("""add { invariant "no two, ever" "d is Open"; }""", "no two, ever")).Variants[0].Expect));
-        Assert.Contains("rename the invariant", Problem("""add { invariant "deadlock" "d is Open"; }""", "deadlock"));
+        Assert.Contains("rename the rule", Problem("""add { invariant "deadlock" "d is Open"; }""", "deadlock"));
         Assert.Contains("it needs expect=", Problem("""remove "Guest.leave" """, ""));
         Assert.Contains("expect names 'no-such-rule'", Problem("""remove "Guest.leave" """, "no-such-rule"));
         Assert.Contains("has no variant 'w' (it has v)", Assert.Throws<ModelException>(() => ModelLoader.Parse(With("""remove "Guest.leave" """), "door.kdl", "w")).Message);

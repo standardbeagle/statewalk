@@ -64,7 +64,7 @@ fall behind its model in silence.
 `from=` finds and `to=` is the new value, for a guard as for a move. A name that means two things (a state and an action
 `Open`) is an error until `kind="state"` says which.
 
-**`expect` is required.** It names the rule that must break: an invariant, or `deadlock`; several are separated by spaces, and
+**`expect` is required.** It names the rule that must break: an invariant, an `eventually`, or `deadlock`; several are separated by spaces, and
 each must break. `check --variants` fails when a variant breaks nothing, or not what it names. What else breaks is printed.
 
 **Edits run in order**, each on the result of the one before. A variant does not build on another variant.

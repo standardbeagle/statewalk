@@ -47,6 +47,7 @@ public static class ContractView
                 if (a.Roles.Count > 0) head += $" (by {string.Join(", ", a.Roles)})";
                 if (a.Environment) head += " [environment]";
                 if (a.Follows) head += " [follows by itself]";
+                if (a.Fault) head += " [fault]";
                 sb.AppendLine(head + (a.Description == null ? "" : $": {a.Description}"));
                 sb.AppendLine($"      moves: {string.Join("; ", a.Moves.Select(mv => $"{mv.From} -> {mv.To}"))}");
                 if (a.RequiresText != null) sb.AppendLine($"      {(a.RequiresWaits ? "waits until" : "requires")}: {a.RequiresText}");
@@ -82,6 +83,12 @@ public static class ContractView
             sb.AppendLine("rules:");
             foreach (var inv in top) sb.AppendLine($"  {inv.Name}: {inv.Text}");
         }
+        if (model.Eventually.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("in the end, once no fault happens any more:");
+            foreach (var e in model.Eventually) sb.AppendLine($"  {e.Name}: {e.Text}, in at most {e.Within} step{(e.Within == 1 ? "" : "s")}");
+        }
         return sb.ToString();
     }
 
@@ -98,6 +105,7 @@ public static class ContractView
     {
         if (a.RequiresWaits) action["waits"] = true;
         if (a.Follows) action["follows"] = true;
+        if (a.Fault) action["fault"] = true;
         return action;
     }
 
@@ -211,7 +219,7 @@ public static class ContractView
                 ["noRoute"] = new JsonArray(NoRoute(m).Select(x => (JsonNode?)new JsonObject { ["role"] = x.Role, ["actions"] = Arr(x.Actions) }).ToArray()),
             });
         }
-        return new JsonObject
+        var contract = new JsonObject
         {
             ["schema"] = Schema,
             ["model"] = model.Name,
@@ -221,5 +229,9 @@ public static class ContractView
             ["invariants"] = new JsonArray(model.Invariants.Where(i => i.Machine == null)
                 .Select(i => (JsonNode?)new JsonObject { ["name"] = i.Name, ["text"] = i.Text }).ToArray()),
         };
+        // Only where there is one: any other contract keeps the shape it always had.
+        if (model.Eventually.Count > 0)
+            contract["eventually"] = new JsonArray(model.Eventually.Select(e => (JsonNode?)new JsonObject { ["name"] = e.Name, ["text"] = e.Text, ["within"] = e.Within }).ToArray());
+        return contract;
     }
 }

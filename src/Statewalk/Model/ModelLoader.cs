@@ -47,12 +47,12 @@ public static class ModelLoader
                 continue;
             }
             // A rule's name may hold spaces: the whole text is one name when the variant has a rule of that name.
-            if (n.Prop("expect") is { } whole && expanded.Invariants.Any(i => i.Name == whole)) def = def with { Expect = [whole] };
-            if (def.Expect.Contains(VariantDef.Deadlock) && expanded.Invariants.Any(i => i.Name == VariantDef.Deadlock))
-                Problem(n, $"variant '{def.Name}': expect=\"{VariantDef.Deadlock}\" could mean the invariant of that name or a deadlock; rename the invariant");
+            if (n.Prop("expect") is { } whole && expanded.HasRule(whole)) def = def with { Expect = [whole] };
+            if (def.Expect.Contains(VariantDef.Deadlock) && expanded.HasRule(VariantDef.Deadlock))
+                Problem(n, $"variant '{def.Name}': expect=\"{VariantDef.Deadlock}\" could mean the rule of that name or a deadlock; rename the rule");
             variants.Add(def);
-            foreach (var rule in def.Expect.Where(r => r != VariantDef.Deadlock && expanded.Invariants.All(i => i.Name != r)))
-                Problem(n, $"variant '{def.Name}': expect names '{rule}', which is no invariant of it (or {VariantDef.Deadlock})");
+            foreach (var rule in def.Expect.Where(r => r != VariantDef.Deadlock && !expanded.HasRule(r)))
+                Problem(n, $"variant '{def.Name}': expect names '{rule}', which is no invariant and no eventually of it (or {VariantDef.Deadlock})");
             if (def.Name == variant) wanted = expanded;
         }
         Duplicates(names, "variant", problems, file);
@@ -98,6 +98,7 @@ public static class ModelLoader
         var machines = new List<MachineDef>();
         var actors = new List<ActorDef>();
         var invariantNodes = new List<(KdlNode Node, string? Machine)>();
+        var eventually = new List<EventuallyDef>();
         foreach (var n in nodes)
         {
             switch (n.Name)
@@ -116,11 +117,14 @@ public static class ModelLoader
                 case "invariant":
                     invariantNodes.Add((n, null));
                     break;
+                case "eventually":
+                    if (ReadEventually(n, Problem) is { } rule) eventually.Add(rule);
+                    break;
                 case "machine":
                     machines.Add(ReadMachine(n, Problem, invariantNodes));
                     break;
                 default:
-                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, machine, actor, invariant or variant)");
+                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, machine, actor, invariant, eventually or variant)");
                     break;
             }
         }
@@ -151,11 +155,37 @@ public static class ModelLoader
             }
         }
         Duplicates(invariants.Select(i => i.Name), "invariant", problems, file);
+        Duplicates(eventually.Select(e => e.Name).Concat(invariants.Select(i => i.Name).Distinct()), "rule", problems, file);
 
-        var model = new Model(name ?? "", fixture, machines, actors, invariants, file);
+        var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Eventually = eventually };
         if (problems.Count == 0) Validate(model, problems);
         if (problems.Count > 0) throw new ModelException(problems);
         return model;
+    }
+
+    private static EventuallyDef? ReadEventually(KdlNode n, Action<KdlNode, string> problem)
+    {
+        if (n.Arg(0) is not { Length: > 0 } name || n.Arg(1) is not { } text || n.Args.Count > 2)
+        {
+            problem(n, "an eventually needs a name, an expression and within=: eventually \"name\" \"expression\" within=6");
+            return null;
+        }
+        if (n.Props.Keys.FirstOrDefault(k => k is not ("within" or "description")) is { } odd) problem(n, $"eventually '{name}': unknown property '{odd}' (expected within or description)");
+        var within = Long(n, "within", problem);
+        if (within is null or < 1)
+        {
+            problem(n, $"eventually '{name}': it needs within=N, the most steps it may take (1 or more)");
+            return null;
+        }
+        try
+        {
+            return new EventuallyDef(name, text, ExprParser.Parse(text), within.Value);
+        }
+        catch (ExprException e)
+        {
+            problem(n, $"eventually '{name}': {e.Message}");
+            return null;
+        }
     }
 
     private static IReadOnlyList<string> List(string? text) =>
@@ -471,6 +501,7 @@ public static class ModelLoader
             NoRoute = noRoute,
             Clock = clock,
             Follows = n.Flag("follows"),
+            Fault = n.Flag("fault"),
         };
     }
 
@@ -585,6 +616,18 @@ public static class ModelLoader
             if (Values.TypeOf(inv.Expr, model, inv.Machine, null) is { } t && t != "bool")
                 problems.Add($"{where}: the expression is a {t}, not a rule");
         }
+        foreach (var e in model.Eventually)
+        {
+            var where = $"{file}: eventually '{e.Name}'";
+            CheckNames(model, e.Expr, where, problems, null, null);
+            var names = e.Expr.Names().ToList();
+            if (names.Any(x => x.Kind is "field" or "param" or "reported" or "self"))
+                problems.Add($"{where}: it reads states only, as a guard does");
+            if (names.Any(x => x.Kind == "instance" && x.Name == "self"))
+                problems.Add($"{where}: 'self' means an instance only inside a machine");
+            if (Values.TypeOf(e.Expr, model, null, null) is { } t && t != "bool")
+                problems.Add($"{where}: the expression is a {t}, not a rule");
+        }
         if (problems.Count > 0) return;
         foreach (var s in Semantics.Following(model, model.Initial))
             problems.Add($"{file}: action '{s.Action.Machine}.{s.Action.Name}' follows=#true, but {s.Instance} could take it from the start, before any step it could follow");
@@ -605,6 +648,7 @@ public static class ModelLoader
         No(a.NoRoute.Count > 0, "no-route");
         No(a.Clock != null, "clock");
         No(a.Environment, "environment=#true");
+        No(a.Fault, "fault=#true");
         No(a.Creates, "creates=#true");
         No(a.RequiresWaits, "waits=#true");
         No(a.RequiresIsBound, "bound=#true");

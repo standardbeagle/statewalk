@@ -147,10 +147,11 @@ public static class Semantics
     /// A world where a creating action is held back only because every instance its machine declares
     /// already exists: the model's bound, not the product's. Such a world is the end of the model, not a deadlock.
     /// </summary>
-    public static bool AtCapacity(Model.Model model, World world)
+    /// <param name="faults">False where no fault happens any more, so that a creation which is one waits for nothing.</param>
+    public static bool AtCapacity(Model.Model model, World world, bool faults = true)
     {
         foreach (var m in model.Machines)
-        foreach (var a in m.Actions.Where(a => a.Creates && ActorsFor(model, a).Any()))
+        foreach (var a in m.Actions.Where(a => a.Creates && (faults || !a.Fault) && ActorsFor(model, a).Any()))
         {
             var anyUnborn = m.Instances.Any(i => m.State(world[model.IndexOf(i.Name)]).Unborn);
             if (!anyUnborn && (a.Requires == null || a.Requires.Holds(model, world))) return true;
