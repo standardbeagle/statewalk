@@ -276,6 +276,21 @@ public class GeneratorTests
         Assert.Equal(rf.Count, coverage.Refusals.Count(rf.Contains));
     }
 
+    /// <summary>Generation reads its paths off the exploration; a scenario must stay the text a search from the start would have written.</summary>
+    [Theory]
+    [InlineData("invitation")]
+    [InlineData("samples/order/order.kdl")]
+    [InlineData("samples/timer/timer.kdl")]
+    [InlineData("drivers/react-hooks/sample/use-search.kdl")]
+    [InlineData("tests/Statewalk.Tests/models/kept-driver.kdl")]
+    public void The_explored_path_to_every_world_is_the_one_a_search_finds(string which)
+    {
+        var model = which == "invitation" ? Models.Load(Models.Invitation) : ModelLoader.Load(Models.Sample(which));
+        var space = StateSpace.Explore(model);
+        Assert.True(space.States.Count > 1);
+        foreach (var w in space.States) Assert.Equal(Planner.ToWorld(model, model.Initial, w), Generator.PathTo(space, w));
+    }
+
     [Fact]
     public async Task Generated_coverage_catches_an_injected_defect()
     {

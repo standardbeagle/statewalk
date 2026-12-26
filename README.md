@@ -273,7 +273,8 @@ DESIGN.md explains why it works the way it does.
 
 [testwalk](https://github.com/standardbeagle/testwalk)'s `models` tier runs `statewalk check`, `tlc` and `run`
 beside a project's other test tiers, and reports each failing scenario the moment it fails, with the command that
-reproduces it.
+reproduces it. `statewalk serve` is a driver for testwalk instead: each scenario is then a test that testwalk can select, run in
+parallel, and leave out when a run that was cut short is resumed.
 
 ## Licence
 

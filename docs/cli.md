@@ -32,6 +32,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
 | `statewalk run <model.kdl> --variants (--driver "<cmd>" \| --binders FILE --binder NAME)` | Test the driver with the model's variants. See "Testing a driver by variants". |
 | `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
+| `statewalk serve <model.kdl\|DIR>... (--driver "<cmd>" \| --binders FILE --binder NAME) [options]` | Serve every scenario as a test of its own over testwalk's driver protocol. See "Serving scenarios to testwalk". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
 | `statewalk --version` | Version and driver protocol version. |
@@ -127,6 +128,37 @@ driver between scenarios that run at the same time.
 - **`--refusals`** still tries each forbidden attempt once per reachable world per run: the drivers share one
   ledger. Which scenario tries it depends on which got to that world first, so with more than one driver a
   refusal failure can be reported on a different scenario from one run to the next. The coverage is the same.
+
+### Serving scenarios to testwalk
+
+`statewalk serve` is a driver for [testwalk](https://github.com/standardbeagle/testwalk): it speaks testwalk's driver protocol on stdin and
+stdout, so each scenario is a test that testwalk lists, picks with `--select`, orders by history, tells about the moment it fails,
+runs again alone, and leaves out with `--resume` when it has passed already.
+
+```kdl
+tier "orders" {
+  driver-command "statewalk" "serve" "models" "--driver" "dotnet out/Orders.Driver.dll" "--build" "out"
+}
+```
+
+| option | meaning |
+|---|---|
+| `--driver`, `--adapter`, `--binders`, `--binder`, `--deadline`, `--no-confirm` | As for `run`. A binder belongs to one model. |
+| `--scenarios FILE\|DIR` | Serve these scenario files, not the ones `gen` would write. May be repeated; for one model. Those a binder cannot perform or see are left out and named on stderr. |
+| `--build PATH` | A file or folder the driver is built to; may be repeated. It becomes part of each test's `inputs`; links in it are followed. |
+| `--refusals` | As for `run`, but each scenario tries every forbidden attempt on its way. `run` tries each once per run. |
+| `--parallel` | Several drivers may run at once, as with `run --jobs`: testwalk then starts one `serve` for each batch, and a model with more than 50 scenarios can be shared out. |
+| `--only ID` | Run that one scenario, print what happened and exit as `run` does. A failure's `repro` is this command. |
+
+- **An id is `<model>/<file>/<scenario>`** (`<model>@<binder>/...` for a binder). A test's `group`, which testwalk never splits, is its
+  model, and with `--parallel` a part of the model of up to 50 scenarios. Two scenarios of one id are an error of the list.
+- **`inputs` is a digest** of the expanded model, the scenario's steps, the driver command, adapter and binder, `--refusals`, statewalk's version
+  and what `--build` names. Comments and layout of the model do not count. Without `--build`, a new build of the driver is not noticed here.
+- **Outcomes:** a scenario that is not checked is a `skip`, and so is one with an expected refusal that the driver could not attempt.
+  With `--refusals`, an attempt of its own that the driver cannot make is named on stderr. When the driver fails, the scenario is a `fail` whose message begins with
+  `not judged, the driver failed`, because the protocol has no word for it. A driver that does not start or refuses `hello` is an `error`.
+- **One driver process is up at a time.** It is kept for the scenarios of one model, and replaced for the next model or after a fault.
+- It writes no coverage: a run may be cut into several processes, or leave out what has passed. Use `run --coverage` for `place`.
 
 ## Exit codes
 

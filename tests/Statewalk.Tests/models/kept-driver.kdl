@@ -1,0 +1,41 @@
+// The product driver `statewalk serve` keeps from one scenario to the next (ScenarioServer.RunOneAsync).
+// ServeTests runs every scenario of this model, and its variants, against the real server.
+model "kept-driver"
+actor "runner" role="runner"
+
+machine "Driver" {
+    state "Down" initial=#true
+    state "Up"
+    state "Faulted" description="it answered a request with a fault: a later answer may belong to that request"
+    state "AskedAgain" description="it was sent another scenario after the fault"
+    // The drivers of two models that are served together.
+    instance "a"
+    instance "b"
+
+    action "run" description="a scenario of its model runs" {
+        move from="Down" to="Up"
+        move from="Up" to="Up"
+        move from="Faulted" to="Up"
+        roles "runner"
+        effect machine="Driver" from="Up" to="Down"
+        effect machine="Driver" from="Faulted" to="Down"
+    }
+    action "fault" description="a scenario of its model runs, and the driver fails in it" {
+        move from="Down" to="Faulted"
+        move from="Up" to="Faulted"
+        move from="Faulted" to="Faulted"
+        roles "runner"
+        effect machine="Driver" from="Up" to="Down"
+        effect machine="Driver" from="Faulted" to="Down"
+    }
+}
+
+invariant "one-driver-at-a-time" "count(Driver, Down) >= 1"
+invariant "nothing-more-after-a-fault" "count(Driver, AskedAgain) == 0"
+
+variant "keeps-it-after-a-fault" expect="nothing-more-after-a-fault" description="the driver is replaced only for another model" {
+    change "Driver.run" "move" from="Faulted" to="AskedAgain"
+}
+variant "keeps-the-other-model-s" expect="one-driver-at-a-time" description="the driver of the model before is left running" {
+    remove "Driver.run" "effect" from="Up"
+}

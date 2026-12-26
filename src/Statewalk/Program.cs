@@ -12,6 +12,7 @@ using Statewalk.Kdl;
 using Statewalk.Model;
 using Statewalk.Runner;
 using Statewalk.Scenarios;
+using Statewalk.Serve;
 using Statewalk.Tlc;
 
 namespace Statewalk;
@@ -54,6 +55,14 @@ public static class Program
           statewalk place <model.kdl> [<coverage.json|DIR>...] --binders FILE [--variant NAME] [--json]
               Print where each transition, refusal, parameter value and invariant is checked: checked,
               not checked, or not bindable.
+          statewalk serve <model.kdl|DIR>... --driver "<command>" [--adapter NAME] [--build PATH]... [--parallel]
+                       [--scenarios FILE|DIR]... [--refusals] [--no-confirm] [--deadline SECONDS] [--only ID]
+          statewalk serve <model.kdl> --binders FILE --binder NAME [the same options]
+              Speak testwalk's driver protocol on stdin and stdout: each scenario is a test that testwalk lists,
+              orders, runs and resumes (tier: driver-command "statewalk" "serve" ...). The scenarios are what
+              `gen` writes, or those of --scenarios. --build names what the driver is built to, so a result
+              counts only for that build; --parallel says that several drivers may run at once. --only ID
+              runs that one scenario and prints what happened.
           statewalk expand <model.kdl> [--variant NAME] [--json]
               Print the model, or that variant of it, as plain KDL that loads by itself.
           statewalk contract <model.kdl> [--variant NAME] [--json]
@@ -96,6 +105,7 @@ public static class Program
                 "contract" => ContractCmd(args[1..]),
                 "expand" => Expand(args[1..]),
                 "place" => Place(args[1..]),
+                "serve" => await ServeAsync(args[1..]),
                 _ => throw new UsageException($"unknown command '{args[0]}'\n{Usage}"),
             };
         }
@@ -162,6 +172,7 @@ public static class Program
     {
         public readonly List<string> Positional = [];
         public readonly Dictionary<string, string?> Options = new(StringComparer.Ordinal);
+        private readonly List<(string Key, string Value)> _all = [];
 
         public static Args Parse(string[] args, string[] known, params string[] flags)
         {
@@ -175,7 +186,11 @@ public static class Program
                 }
                 if (args[i] == "--json" || flags.Contains(args[i])) a.Options[args[i]] = null;
                 else if (!known.Contains(args[i])) throw new UsageException($"unknown option {args[i]}");
-                else if (i + 1 < args.Length) a.Options[args[i]] = args[++i];
+                else if (i + 1 < args.Length)
+                {
+                    a._all.Add((args[i], args[i + 1]));
+                    a.Options[args[i]] = args[++i];
+                }
                 else throw new UsageException($"{args[i]} needs a value");
             }
             return a;
@@ -183,6 +198,9 @@ public static class Program
 
         public string? this[string key] => Options.TryGetValue(key, out var v) ? v : null;
         public bool Has(string key) => Options.ContainsKey(key);
+
+        /// <summary>Every value of an option that may be given more than once.</summary>
+        public IReadOnlyList<string> All(string key) => [.. _all.Where(o => o.Key == key).Select(o => o.Value)];
     }
 
     /// <summary>
@@ -575,7 +593,7 @@ public static class Program
         {
             // From here on the model is the binder's: its actions are all there is to plan with and to probe.
             model = narrow.Binder.Model;
-            var split = scenarios.ToLookup(s => BelongsTo(narrow.Binder, s));
+            var split = scenarios.ToLookup(narrow.Binder.Takes);
             scenarios = [.. split[true]];
             leftOut = [.. split[false].Select(s => s.Name)];
             foreach (var name in leftOut) o.WriteLine($"not for binder {binder!.Name}: {name}");
@@ -681,13 +699,86 @@ public static class Program
         return exit;
     }
 
+    /// <summary>Serves the scenarios of one or more models to a test runner (testwalk's driver protocol), or runs one of them by its id.</summary>
+    private static async Task<int> ServeAsync(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--binders", "--binder", "--scenarios", "--build", "--deadline", "--only"], "--refusals", "--no-confirm", "--parallel");
+        if (a.Has("--json")) throw new UsageException("serve speaks the driver protocol, which is JSON lines: it takes no --json");
+        var asBinder = a.Has("--binders") || a.Has("--binder");
+        if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
+        if (a.Positional.Count == 0 || !asBinder && a["--driver"] == null)
+            throw new UsageException("serve takes one or more models (files, or folders of them) and --driver \"<command>\", or --binders FILE and --binder NAME");
+        var paths = Files(a.Positional, "*.kdl", "model");
+        var scenarios = Files(a.All("--scenarios"), "*.feature", "scenario");
+        if (paths.Count > 1 && (asBinder || a.Has("--scenarios"))) throw new UsageException("--binder and --scenarios belong to one model: serve that one alone");
+        var build = a.All("--build");
+        var deadline = Deadline(a);
+        var options = new RunOptions { Refusals = a.Has("--refusals"), ConfirmRepro = !a.Has("--no-confirm") };
+        // Read when the scenarios are asked for, once for all models: a build can be large.
+        var rest = new Lazy<IReadOnlyList<string>>(() =>
+        [
+            $"refusals={options.Refusals}",
+            .. build.Select(p => File.Exists(p) || Directory.Exists(p) ? ServedModel.DigestOfPath(p) : throw new FaultException($"--build names '{p}', which does not exist: is the driver built?")),
+        ]);
+        var models = new List<ServedModel>();
+        foreach (var path in paths)
+        {
+            var (model, digest) = LoadWithDigest(path, null);
+            var served = new ServedModel(model, digest, a["--driver"] ?? "", a["--adapter"], PlacementFor(a, model), scenarios, () => rest.Value);
+            if (models.Any(m => m.Name == served.Name)) throw new UsageException($"two of the models are called '{served.Name}', the second in {path}: their scenarios would have the same ids");
+            models.Add(served);
+        }
+        async Task<StartedDriver> Start(ServedModel m)
+        {
+            var driver = ProcessDriver.Start(m.Command, deadline, Console.Error);
+            try
+            {
+                var hello = await GreetAsync([driver], m.Model.Name, m.Adapter, Console.Error);
+                return new StartedDriver(driver, hello.Capabilities?.Contains("clock") == true);
+            }
+            catch
+            {
+                await driver.DisposeAsync();
+                throw;
+            }
+        }
+        // The same command with the id: it needs no scenario files on disk, and no runner.
+        await using var server = new ScenarioServer(models, options, Start, a.Has("--parallel"), id => ["statewalk", "serve", .. argv, "--only", id], Console.Error);
+        if (a["--only"] is not { } only)
+        {
+            // The protocol is UTF-8 whatever the machine's language is: ids and messages hold arrows.
+            var utf8 = new System.Text.UTF8Encoding(false);
+            using var input = new StreamReader(Console.OpenStandardInput(), utf8);
+            await using var output = new StreamWriter(Console.OpenStandardOutput(), utf8);
+            return await server.ServeAsync(input, output);
+        }
+        if (server.Find(only) is not { } one) throw new UsageException($"no scenario '{only}' (an id is <model>/<file>/<scenario>)");
+        var (result, text) = await server.RunOneAsync(one.Model, one.Scenario);
+        Console.Write(text);
+        return ExitOf([result]);
+    }
+
+    /// <summary>The files named, and those in the folders named.</summary>
+    private static IReadOnlyList<string> Files(IReadOnlyList<string> paths, string pattern, string what)
+    {
+        var files = new List<string>();
+        foreach (var p in paths)
+        {
+            if (File.Exists(p)) files.Add(p);
+            else if (!Directory.Exists(p)) throw new UsageException($"no {what} file or folder '{p}'");
+            else if (Directory.GetFiles(p, pattern) is { Length: > 0 } found) files.AddRange(found.Order(StringComparer.Ordinal));
+            else throw new UsageException($"folder '{p}' has no {what} file ({pattern})");
+        }
+        return files;
+    }
+
     private static TimeSpan Deadline(Args a) =>
         double.TryParse(a["--deadline"] ?? "120", NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
             ? TimeSpan.FromSeconds(seconds)
             : throw new UsageException("--deadline takes a number of seconds");
 
     /// <summary>Says hello to every driver and returns the first one's answer; one that refuses is a fault.</summary>
-    private static async Task<Reply> GreetAsync(IReadOnlyList<IDriver> drivers, string model, string? adapter)
+    private static async Task<Reply> GreetAsync(IReadOnlyList<IDriver> drivers, string model, string? adapter, TextWriter? to = null)
     {
         var request = new Request { Op = "hello", Protocol = Protocol.Version, Model = model, Adapter = adapter };
         var hellos = await Task.WhenAll(drivers.Select(d => d.SendAsync(request)));
@@ -695,7 +786,7 @@ public static class Program
             if (!hellos[k].Is("ok"))
                 throw new FaultException($"the driver{(drivers.Count == 1 ? "" : $" {k + 1}")} refused hello: {hellos[k].Message ?? hellos[k].Result}");
         var hello = hellos[0];
-        Out.WriteLine($"driver {hello.Driver ?? "?"} (adapters {string.Join(", ", hello.Adapters ?? [])}; capabilities {string.Join(", ", hello.Capabilities ?? [])}), adapter {adapter ?? "default"}");
+        (to ?? Out).WriteLine($"driver {hello.Driver ?? "?"} (adapters {string.Join(", ", hello.Adapters ?? [])}; capabilities {string.Join(", ", hello.Capabilities ?? [])}), adapter {adapter ?? "default"}");
         return hello;
     }
 
@@ -733,18 +824,6 @@ public static class Program
             ["scenarios"] = new JsonArray(results.Select(r => (JsonNode?)ScenarioJson(r)).ToArray()),
         };
     }
-
-    /// <summary>A scenario is a binder's when it performs every step of it and observes every machine it speaks of.</summary>
-    private static bool BelongsTo(BinderSpace b, Scenario s) =>
-        ScenarioParser.Validate(b.Model, s).Count == 0 &&
-        s.Steps.Select(x => x switch
-        {
-            GivenStep g => g.Instance,
-            NavigateStep n => n.Instance,
-            DoStep d => d.Instance,
-            ExpectStateStep e => e.Instance,
-            _ => null,
-        }).All(i => i == null || b.Binder.CanObserve(b.Model.MachineOf(i).Name));
 
     private static JsonObject ScenarioJson(ScenarioResult r) => new()
     {
