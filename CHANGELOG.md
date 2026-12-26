@@ -4,6 +4,7 @@
 
 - **`tlc` limits TLC's memory: 1024 MB by default, half of it Java's heap; `--memory 2g` gives it more.** Java took up to a quarter of
   the machine before, so a few runs side by side could fill it. A run that needs more exits 3 and says so.
+- **`SeamDirectory.ParkedAt` and `SettleAsync` no longer call an actor parked that has just gone on.** Its files could go between two looks at them.
 
 ## 1.6.0 (2026-12-26)
 
