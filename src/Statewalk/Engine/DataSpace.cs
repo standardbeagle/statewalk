@@ -77,7 +77,7 @@ public sealed class DataSpace
         var queue = new Queue<DataNode>();
         queue.Enqueue(start);
         var brokenSeen = new HashSet<string>();
-        var follows = model.HasFollows;
+        var orders = model.HasFollows ? new FollowOrders(model, limit) : null;
         var combos = model.Actions.ToDictionary(a => a, a => Combinations(a).ToList());
         while (queue.Count > 0)
         {
@@ -99,10 +99,10 @@ public sealed class DataSpace
                 var nextWorld = Semantics.Apply(model, n.World, step.Action, step.Instance)!;
                 foreach (var (args, reported) in combos[step.Action])
                 {
-                    if (follows)
+                    if (orders != null)
                     {
-                        var moved = new DataNode(Semantics.Take(model, n.World, step.Action, step.Instance)[0].After, DataSemantics.Move(model, n.World, n.Data, step.Action, step.Instance, args, reported));
-                        if (Semantics.Undecided(model, moved.World, moved.Data) is { } kind && brokenSeen.Add(kind))
+                        var moved = new DataNode(Semantics.Move(model, n.World, step.Action, step.Instance), DataSemantics.Move(model, n.World, n.Data, step.Action, step.Instance, args, reported));
+                        if (orders.Undecided(moved.World, moved.Data) is { } kind && brokenSeen.Add(kind))
                             space.Violations.Add(new DataViolation(kind, null, moved, [.. space.PathTo(n), new DataStep(step, args, reported)]) { Kind = kind });
                     }
                     var next = new DataNode(nextWorld, DataSemantics.Apply(model, n.World, n.Data, step.Action, step.Instance, args, reported));
@@ -118,6 +118,7 @@ public sealed class DataSpace
                 }
             }
         }
+        space.Truncated |= orders?.Truncated == true;
         return space;
     }
 

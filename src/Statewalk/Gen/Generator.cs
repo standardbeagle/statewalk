@@ -46,7 +46,7 @@ public static class Generator
         {
             var name = LocalTransition.Of(b.Model, e.From, e.Step).ToString();
             sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)));
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)), b.Binder.CanObserve);
             sb.AppendLine();
             count++;
         }
@@ -55,15 +55,15 @@ public static class Generator
             var probes = Refusals.In(b.Model, w).Where(p => refusals.Remove(p.Key)).ToList();
             if (probes.Count == 0) continue;
             sb.AppendLine($"Scenario: refusals when {w.Describe(b.Model)}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, w));
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, w), b.Binder.CanObserve);
             WriteProbes(sb, probes);
             sb.AppendLine();
             count++;
         }
-        count += WriteWaits(sb, b.Model, b.Space, Keys(ObligationKind.Wait).Contains);
+        count += WriteWaits(sb, b.Model, b.Space, Keys(ObligationKind.Wait).Contains, b.Binder.CanObserve);
         foreach (var a in b.Model.Actions.Where(a => a.Params.Count > 0))
             if (b.Transitions.Values.FirstOrDefault(e => e.Step.Action == a) is { } edge)
-                count += WriteParams(sb, b.Model, a, edge, PathTo(b.Space, edge.From), values.Contains);
+                count += WriteParams(sb, b.Model, a, edge, PathTo(b.Space, edge.From), values.Contains, b.Binder.CanObserve);
         return new Generated($"binder-{b.Binder.Name}.feature", sb.ToString(), count);
     }
 
@@ -93,7 +93,7 @@ public static class Generator
     }
 
     /// <summary>One scenario per wanted value of each of the action's parameters (<see cref="Coverage.ParamKey"/>), at the step's world.</summary>
-    private static int WriteParams(StringBuilder sb, Model.Model model, ActionDef a, Edge edge, IReadOnlyList<Step> prefix, Func<string, bool> wanted)
+    private static int WriteParams(StringBuilder sb, Model.Model model, ActionDef a, Edge edge, IReadOnlyList<Step> prefix, Func<string, bool> wanted, Func<string, bool>? observes = null)
     {
         var count = 0;
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -107,7 +107,7 @@ public static class Generator
             var name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls})";
             if (!names.Add(name)) names.Add(name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls}, {Binders.Evidence.Sha(value)[..8]})");
             sb.AppendLine($"Scenario: {name}");
-            WritePath(sb, model, model.Initial, prefix);
+            WritePath(sb, model, model.Initial, prefix, observes);
             sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", args)}");
             if (inDomain)
             {
@@ -192,14 +192,14 @@ public static class Generator
     }
 
     /// <summary>One scenario per wanted wait, since each leaves a call open and nothing can follow it.</summary>
-    private static int WriteWaits(StringBuilder sb, Model.Model model, StateSpace space, Func<string, bool> wanted)
+    private static int WriteWaits(StringBuilder sb, Model.Model model, StateSpace space, Func<string, bool> wanted, Func<string, bool>? observes = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in space.States)
         foreach (var p in Refusals.WaitsIn(model, w).Where(p => wanted(p.Key) && seen.Add(p.Key)))
         {
             sb.AppendLine($"Scenario: {p.Step.Action.Machine}.{p.Step.Action.Name} {p.Step.Instance} waits when {w.Describe(model)}");
-            WritePath(sb, model, model.Initial, PathTo(space, w));
+            WritePath(sb, model, model.Initial, PathTo(space, w), observes);
             sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}");
             sb.AppendLine("  Expect waiting");
             sb.AppendLine();
@@ -218,7 +218,8 @@ public static class Generator
 
     private static Step WithActor(Model.Model model, Step s) => s.Actor != null ? s : s with { Actor = Semantics.ActorsFor(model, s.Action).First().Name };
 
-    private static void WritePath(StringBuilder sb, Model.Model model, World start, IEnumerable<Step> steps)
+    /// <summary>The steps, each with where it led. With <paramref name="observes"/>, what follows a step is expected only of the machines it lets through.</summary>
+    private static void WritePath(StringBuilder sb, Model.Model model, World start, IEnumerable<Step> steps, Func<string, bool>? observes = null)
     {
         var w = start;
         foreach (var s in steps)
@@ -226,7 +227,7 @@ public static class Generator
             sb.AppendLine($"  Do {s.Action.Name} on {s.Instance} as {s.Actor}{Args(s.Action)}");
             var taken = Semantics.Take(model, w, s.Action, s.Instance);
             w = taken[^1].After;
-            foreach (var instance in taken.Select(t => t.Step.Instance).Distinct()) sb.AppendLine($"  Expect {instance} is {w[model.IndexOf(instance)]}");
+            foreach (var instance in taken.Where(t => t == taken[0] || observes?.Invoke(t.Step.Action.Machine) != false).Select(t => t.Step.Instance).Distinct()) sb.AppendLine($"  Expect {instance} is {w[model.IndexOf(instance)]}");
         }
     }
 

@@ -118,13 +118,31 @@ public sealed class Coverage
         Adapter != null && model.Machine(t.Machine).Actions.FirstOrDefault(a => a.Name == t.Action) is { } a &&
         Semantics.MoveFor(a, t.From) is { } mv && !mv.HasSurface(Adapter);
 
-    private bool Satisfied(Model.Model model, LocalTransition t) => Transitions.Contains(t) || NoSurface(model, t);
+    /// <summary>
+    /// The transitions with no surface on <see cref="Adapter"/>: those whose move has none, and what follows only steps that have none.
+    /// </summary>
+    private HashSet<LocalTransition> NoSurfaces(StateSpace space, IEnumerable<LocalTransition> transitions)
+    {
+        var model = space.Model;
+        var none = transitions.Where(t => NoSurface(model, t)).ToHashSet();
+        if (Adapter == null || !model.HasFollows) return none;
+        var (shown, hidden) = (new HashSet<LocalTransition>(), new HashSet<LocalTransition>());
+        foreach (var e in space.Edges)
+        {
+            var all = LocalTransition.All(model, e.From, e.Step);
+            (none.Contains(all[0]) ? hidden : shown).UnionWith(all.Skip(1));
+        }
+        none.UnionWith(hidden.Except(shown));
+        return none;
+    }
 
-    private bool Satisfied(Model.Model model, (LocalTransition, LocalTransition) pair) =>
-        Pairs.Contains(pair) || NoSurface(model, pair.Item1) || NoSurface(model, pair.Item2);
+    private bool Satisfied(HashSet<LocalTransition> none, LocalTransition t) => Transitions.Contains(t) || none.Contains(t);
 
-    private string Status(Model.Model model, LocalTransition t) =>
-        Transitions.Contains(t) ? "covered" : NoSurface(model, t) ? "no_surface" : "missing";
+    private bool Satisfied(HashSet<LocalTransition> none, (LocalTransition, LocalTransition) pair) =>
+        Pairs.Contains(pair) || none.Contains(pair.Item1) || none.Contains(pair.Item2);
+
+    private string Status(HashSet<LocalTransition> none, LocalTransition t) =>
+        Transitions.Contains(t) ? "covered" : none.Contains(t) ? "no_surface" : "missing";
 
     public static string ParamKey(Model.ActionDef a, Model.ParamDef p, string value) => $"{a.Machine}.{a.Name} {p.Name}={value}";
 
@@ -151,12 +169,13 @@ public sealed class Coverage
     public string Summary(StateSpace space)
     {
         var (t, p, r) = Targets(space);
+        var none = NoSurfaces(space, t);
         var pt = ParamTargets(space.Model);
         var waits = WaitProbes(space).Select(x => x.Key).ToList();
         var sb = new StringBuilder();
         var model = space.Model;
-        var noSurface = t.Count(x => !Transitions.Contains(x) && NoSurface(model, x));
-        sb.AppendLine($"coverage: transitions {t.Count(x => Satisfied(model, x))}/{t.Count}{(noSurface > 0 ? $" ({noSurface} with no surface on adapter {Adapter})" : "")}, transition pairs {p.Count(x => Satisfied(model, x))}/{p.Count}, refusals {Refusals.Count(r.Contains)}/{r.Count}" +
+        var noSurface = t.Count(x => !Transitions.Contains(x) && none.Contains(x));
+        sb.AppendLine($"coverage: transitions {t.Count(x => Satisfied(none, x))}/{t.Count}{(noSurface > 0 ? $" ({noSurface} with no surface on adapter {Adapter})" : "")}, transition pairs {p.Count(x => Satisfied(none, x))}/{p.Count}, refusals {Refusals.Count(r.Contains)}/{r.Count}" +
                       (pt.Count > 0 ? $", parameter values {Params.Count(pt.Contains)}/{pt.Count}" : "") +
                       (waits.Count > 0 ? $", waits {waits.Count(Waits.Contains)}/{waits.Count}" : ""));
         var notChecked = new List<string>();
@@ -174,7 +193,7 @@ public sealed class Coverage
         }
         if (InsideRead.Count > 0)
             sb.AppendLine("  read inside the product: " + string.Join(", ", InsideRead.Select(k => $"{k} compared {InsideCompared.GetValueOrDefault(k)}, not compared {InsideNotCompared.GetValueOrDefault(k)}")));
-        var missing = t.Where(x => !Satisfied(model, x)).ToList();
+        var missing = t.Where(x => !Satisfied(none, x)).ToList();
         if (missing.Count > 0) sb.AppendLine("  transitions not covered: " + string.Join("; ", missing));
         return sb.ToString().TrimEnd();
     }
@@ -184,6 +203,7 @@ public sealed class Coverage
     public System.Text.Json.Nodes.JsonObject ToJson(StateSpace space)
     {
         var (t, p, r) = Targets(space);
+        var none = NoSurfaces(space, t);
         var pt = ParamTargets(space.Model);
         var waits = WaitProbes(space).OrderBy(x => x.Key, StringComparer.Ordinal).ToList();
         var model = space.Model;
@@ -200,9 +220,9 @@ public sealed class Coverage
         {
             ["transitions"] = new System.Text.Json.Nodes.JsonObject
             {
-                ["covered"] = t.Count(x => Satisfied(model, x)), ["total"] = t.Count, ["noSurface"] = t.Count(x => !Transitions.Contains(x) && NoSurface(model, x)),
+                ["covered"] = t.Count(x => Satisfied(none, x)), ["total"] = t.Count, ["noSurface"] = t.Count(x => !Transitions.Contains(x) && none.Contains(x)),
             },
-            ["pairs"] = new System.Text.Json.Nodes.JsonObject { ["covered"] = p.Count(x => Satisfied(model, x)), ["total"] = p.Count },
+            ["pairs"] = new System.Text.Json.Nodes.JsonObject { ["covered"] = p.Count(x => Satisfied(none, x)), ["total"] = p.Count },
             ["refusals"] = new System.Text.Json.Nodes.JsonObject
             {
                 ["covered"] = Refusals.Count(r.Contains), ["total"] = r.Count, ["unsupported"] = Unsupported.Count, ["noRoute"] = NoRoute.Count,
@@ -218,13 +238,13 @@ public sealed class Coverage
             ["items"] = new System.Text.Json.Nodes.JsonObject
             {
                 ["transitions"] = new System.Text.Json.Nodes.JsonArray(t.OrderBy(x => x.ToString(), StringComparer.Ordinal)
-                    .Select(x => (System.Text.Json.Nodes.JsonNode?)TransitionJson(x, Status(model, x))).ToArray()),
+                    .Select(x => (System.Text.Json.Nodes.JsonNode?)TransitionJson(x, Status(none, x))).ToArray()),
                 ["pairs"] = new System.Text.Json.Nodes.JsonArray(p.OrderBy(x => x.Item1 + " | " + x.Item2, StringComparer.Ordinal)
                     .Select(x => (System.Text.Json.Nodes.JsonNode?)new System.Text.Json.Nodes.JsonObject
                     {
                         ["first"] = TransitionJson(x.Item1, null),
                         ["second"] = TransitionJson(x.Item2, null),
-                        ["status"] = Pairs.Contains(x) ? "covered" : Satisfied(model, x) ? "no_surface" : "missing",
+                        ["status"] = Pairs.Contains(x) ? "covered" : Satisfied(none, x) ? "no_surface" : "missing",
                     }).ToArray()),
                 ["refusals"] = new System.Text.Json.Nodes.JsonArray(RefusalProbes(space).OrderBy(x => x.Key, StringComparer.Ordinal)
                     .Select(x => (System.Text.Json.Nodes.JsonNode?)new System.Text.Json.Nodes.JsonObject
@@ -251,7 +271,7 @@ public sealed class Coverage
                     }).ToArray()),
             },
             ["unsupportedSteps"] = Arr(UnsupportedSteps),
-            ["missingTransitions"] = Arr(t.Where(x => !Satisfied(model, x)).Select(x => x.ToString())),
+            ["missingTransitions"] = Arr(t.Where(x => !Satisfied(none, x)).Select(x => x.ToString())),
         };
     }
 

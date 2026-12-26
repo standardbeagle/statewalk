@@ -192,14 +192,18 @@ public class FollowTests
         Assert.Empty(StateSpace.Explore(ordered).Violations);
     }
 
-    private static Model.Model Button(string machines) => Models.Load($$"""
+    private static Model.Model Button(string machines, string fields = "", string action = "") => Models.Load($$"""
         model "button"
         actor "a" role="r"
         machine "Button" {
             state "Up" initial=#true
             state "Down" terminal=#true
             instance "button"
-            action "press" { move from="Up" to="Down"; }
+            {{fields}}
+            action "press" {
+                move from="Up" to="Down"
+                {{action}}
+            }
         }
         {{machines}}
         """);
@@ -329,5 +333,125 @@ public class FollowTests
         Assert.True(actions.Single(a => a!["name"]!.GetValue<string>() == "resume")!["follows"]!.GetValue<bool>());
         Assert.False(actions.Single(a => a!["name"]!.GetValue<string>() == "commit")!.AsObject().ContainsKey("follows"));
         Assert.Contains("resume, follows by itself", MermaidExport.Render(M));
+    }
+
+    private const string Post = """
+        model "post"
+        actor "a" role="r"
+        machine "Order" {
+            state "Draft" initial=#true
+            state "Submitted"
+            state "Closed" terminal=#true
+            instance "order"
+            action "submit" { move from="Draft" to="Submitted"; }
+            action "close" { move from="Submitted" to="Closed"; }
+        }
+        machine "Mail" {
+            state "Unsent" initial=#true
+            state "Sent" terminal=#true
+            instance "mail"
+            action "send" follows=#true { move from="Unsent" to="Sent"; requires "order is Submitted"; }
+        }
+        """;
+
+    [Fact]
+    public async Task A_binder_goes_past_a_step_whose_follower_it_does_not_observe()
+    {
+        var m = Models.Load(Post);
+        var p = new Placement(m, BinderFile.Parse("""binder "db" driver="d" { performs "Order.*"; observes "Order"; }""", "binders.kdl", m));
+        var b = p.Binder("db");
+        var scenarios = ScenarioParser.Parse(Generator.ForBinder(p, b).Text).Scenarios;
+        Assert.NotEmpty(scenarios);
+        Assert.All(scenarios, s => Assert.True(b.Takes(s), s.Name));
+        var coverage = new Coverage();
+        var runner = new ScenarioRunner(b.Model, new ModelFake(m), new RunOptions { Binder = b.Binder }, coverage);
+        foreach (var s in scenarios) Assert.Equal(Outcome.Passed, (await runner.RunAsync(s)).Outcome);
+        var rows = PlaceReport.Rows(p, new Dictionary<string, Evidence> { ["db"] = Evidence.Of(b.Binder, "x", coverage) });
+        Assert.Equal(PlaceReport.Checked, rows.Single(r => r.What == "close order: Submitted -> Closed").Status);
+        // It gets there, and does not see all that the step changes.
+        Assert.Equal("no binder performs Order.submit and observes Mail, Order", p.Obligations.Single(o => o.Obligation.Key == "submit order: Draft -> Submitted").Why);
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("add \"button.rung\" 1", true)]
+    public async Task What_nothing_shows_is_not_checked(string trace, bool shown)
+    {
+        var m = Button($$"""
+            machine "Bell" {
+                state "Still" initial=#true observe-as="Bell"
+                state "Rang" terminal=#true observe-as="Bell"
+                instance "bell"
+                action "ring" follows=#true { move from="Still" to="Rang"; requires "button is Down"; {{trace}}; }
+            }
+            """.Replace("; ;", ";"), "field \"rung\" type=\"int\" bound=4");
+        var coverage = new Coverage();
+        var r = await new ScenarioRunner(m, new ModelFake(m), new RunOptions(), coverage).RunAsync(ScenarioParser.Parse("Scenario: s\n Do press on button as a").Scenarios[0]);
+        Assert.Equal(Outcome.Passed, r.Outcome);
+        const string id = "transition ring bell: Still -> Rang";
+        Assert.Contains("transition press button: Up -> Down", coverage.Held);
+        Assert.Equal(shown, coverage.Held.Contains(id));
+        if (!shown) Assert.Equal("nothing the driver shows tells whether it followed", coverage.HalfSeen[id]);
+    }
+
+    private static string Bells(int count, string op) => $$"""
+        machine "Log" { state "Kept" initial=#true; instance "log"; field "last" type="string"; field "n" type="int" bound=30; }
+        machine "Bell" {
+            state "Still" initial=#true
+            state "Rang" terminal=#true
+            {{string.Join("\n", Enumerable.Range(1, count).Select(i => $"instance \"b{i}\""))}}
+            action "ring" follows=#true { move from="Still" to="Rang"; requires "button is Down"; {{op}}; }
+        }
+        """;
+
+    [Fact]
+    public void Looking_at_every_order_ends_at_the_limit()
+    {
+        // Two worlds, and 2^25 ways between them.
+        var m = Button(Bells(25, "add \"log.n\" 1"));
+        var space = StateSpace.Explore(m, limit: 2000);
+        Assert.True(space.Truncated);
+        Assert.Equal(2, space.States.Count);
+        Assert.True(DataSpace.Explore(m, limit: 2000).Truncated);
+        // Where the first two orders already differ there is nothing more to look for.
+        var v = Assert.Single(DataSpace.Explore(Button(Bells(12, "set \"log.last\" \"$instance\"")), limit: 2000).Violations);
+        Assert.Equal(Semantics.Ambiguous, v.Kind);
+    }
+
+    [Fact]
+    public void An_order_that_the_worlds_show_is_found_past_a_bound_of_the_data()
+    {
+        var text = Locks.Replace("instance \"t2\"", "instance \"t2\"\n instance \"t3\"").Replace("bound=4", "bound=0").Replace("move from=\"Open\" to=\"Waiting\"", "move from=\"Open\" to=\"Waiting\"\n add \"row.writes\" 1");
+        var m = Models.Load(text);
+        Assert.DoesNotContain(DataSpace.Explore(m).Violations, v => v.Kind == Semantics.Ambiguous);
+        Assert.Contains(StateSpace.Explore(m).Violations, v => v.Kind == Semantics.Ambiguous);
+    }
+
+    [Fact]
+    public void Of_two_effects_from_one_state_the_later_wins_in_TLA_too()
+    {
+        var m = Button("""
+            machine "Lamp" {
+                state "Off" initial=#true
+                state "On"
+                state "Broken"
+                instance "lamp"
+            }
+            """, action: "effect instance=\"lamp\" from=\"Off\" to=\"On\"\n effect machine=\"Lamp\" from=\"Off\" to=\"Broken\"");
+        Assert.Equal(new World(["Down", "Broken"]), Semantics.Apply(m, m.Initial, m.Action("press")!, "button"));
+        var tla = TlaExport.Module(m);
+        Assert.Contains("= \"Off\" -> \"Broken\"", tla);
+        Assert.DoesNotContain("= \"Off\" -> \"On\"", tla);
+    }
+
+    [Theory]
+    [InlineData("ui", 1, 0)]
+    [InlineData("api", 0, 1)]
+    public void What_follows_only_a_step_without_a_surface_has_none_either(string adapter, int noSurface, int missing)
+    {
+        var m = Models.Load(Post.Replace("to=\"Submitted\"; }", "to=\"Submitted\" surface=\"api\"; }"));
+        var json = new Coverage { Adapter = adapter }.ToJson(StateSpace.Explore(m));
+        var send = json["items"]!["transitions"]!.AsArray().Where(t => t!["action"]!.GetValue<string>() == "send").Select(t => t!["status"]!.GetValue<string>()).ToList();
+        Assert.Equal((noSurface, missing), (send.Count(s => s == "no_surface"), send.Count(s => s == "missing")));
     }
 }

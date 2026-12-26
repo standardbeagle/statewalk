@@ -61,6 +61,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public LocalTransition? LastTransition;
         /// <summary>The last step's own transition and those that followed it.</summary>
         public IReadOnlyList<LocalTransition> Transitions = [];
+        /// <summary>The data as the last step alone left it, before anything followed.</summary>
+        public DataValues Moved = null!;
         public readonly List<Artifact> Artifacts = [];
         public readonly List<Disagreement> Disagreements = [];
         public bool Replaying;
@@ -245,7 +247,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         }
         var beforeData = ctx.Data;
         ctx.World = Semantics.Apply(model, before, step.Action, step.Instance)!;
-        ctx.Data = DataSemantics.Apply(model, before, beforeData, step.Action, step.Instance, Params.Typed(step.Action, args), Reported(step.Action, reply.Fields));
+        var (typed, reported) = (Params.Typed(step.Action, args), Reported(step.Action, reply.Fields));
+        ctx.Moved = DataSemantics.Move(model, before, beforeData, step.Action, step.Instance, typed, reported);
+        ctx.Data = DataSemantics.Apply(model, before, beforeData, step.Action, step.Instance, typed, reported);
         ctx.Path.Add(step);
         ctx.PathArgs.Add(args);
         if (!ctx.Replaying) RecordParams(step, args);
@@ -360,11 +364,15 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         Hold(ctx, Unseen(ctx, step, Semantics.Touches(model, step.Action), step.Action.AllDataOps));
     }
 
-    /// <summary>Notes that what is under way came out as the model says, or, with <paramref name="unseen"/>, that only a part of it was seen.</summary>
-    private void Hold(Ctx ctx, string? unseen)
+    /// <summary>Notes that what is under way came out as the model says, or, with <paramref name="unseen"/>, that only a part of it was seen. What is <paramref name="silent"/> would look the same had it not happened.</summary>
+    private void Hold(Ctx ctx, string? unseen, IReadOnlySet<string>? silent = null)
     {
-        if (unseen == null) coverage.Held.UnionWith(ctx.Attempting);
-        else foreach (var id in ctx.Attempting) coverage.HalfSeen.TryAdd(id, unseen);
+        foreach (var id in ctx.Attempting)
+        {
+            var missed = unseen ?? (silent?.Contains(id) == true ? "nothing the driver shows tells whether it followed" : null);
+            if (missed == null) coverage.Held.Add(id);
+            else coverage.HalfSeen.TryAdd(id, missed);
+        }
     }
 
     /// <summary>What the last look left out of the machines and fields a step may change; null when it saw them all.</summary>
@@ -456,15 +464,19 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 $"the observed data differs from the model {what}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
         ctx.Data = data;
         var performed = step != null && !probeCheck && !ctx.Replaying;
+        var silent = new HashSet<string>(StringComparer.Ordinal);
         var resolved = Resolve(ctx.World, observed);
         var seen = ctx.Seen = new DataValues(observedData);
         if (performed)
         {
+            // The driver's `done` speaks for the action performed. For what follows it there is only what was seen afterwards.
+            foreach (var x in taken.Skip(1).Where(x => !Semantics.Shows(model, taken[0].After, ctx.Moved, x.Step, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown)))
+                silent.Add(Obligation.IdOf(ObligationKind.Transition, LocalTransition.Of(model, x.Before, x.Step).ToString()));
             Hold(ctx, taken.Select(x =>
             {
                 var from = x.Before[model.IndexOf(x.Step.Instance)];
                 return Unseen(ctx, x.Step, Semantics.Touches(model, x.Step.Action, from), x.Step.Action.DataOpsFrom(from));
-            }).FirstOrDefault(unseen => unseen != null));
+            }).FirstOrDefault(unseen => unseen != null), silent);
         }
         foreach (var inv in model.Invariants)
         {
