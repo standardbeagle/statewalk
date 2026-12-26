@@ -120,7 +120,7 @@ public class VariantTests : IDisposable
     [InlineData("""add "Door" { state "lock"; }; remove "Door.lock" """, "'Door.lock' is more than one thing")]
     [InlineData("""remove "Door.lock" instance="lamp" """, "instance= has no meaning here")]
     [InlineData("""add "Door.Open" { effect instance="lamp" from="On" to="Off"; }""", "a state holds no nodes")]
-    [InlineData("""change "Door.lock" { enviroment #true; }""", "an action has no property 'enviroment' (it has creates, environment, follows)")]
+    [InlineData("""change "Door.lock" { enviroment #true; }""", "an action has no property 'enviroment' (it has creates, environment, follows, fault)")]
     [InlineData("""change "Door.Open" { terminal #false; }""", "it changes nothing")]
     [InlineData("""add "Door.lock" { effect instance="lamp" from="On" to="Off"; }""", "already has effect")]
     [InlineData("""add "Door.lock" { effect instance="lamp" from="On" to="On"; }""", "change it")]

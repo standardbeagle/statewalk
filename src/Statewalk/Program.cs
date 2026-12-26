@@ -255,26 +255,47 @@ public static class Program
         return ExitPass;
     }
 
+    /// <summary>A rule that breaks in <paramref name="State"/>. For an eventually, <paramref name="Way"/> goes on from there without it, and <paramref name="Why"/> says what is wrong with that.</summary>
+    private sealed record Found(string Kind, string Rule, string? Instance, string State, List<string> Path, List<string>? Way = null, string? Why = null);
+
     /// <summary>What is wrong in a model's reachable worlds, each rule once.</summary>
-    private static List<(string Kind, string Rule, string? Instance, string State, List<string> Path)> Violations(Model.Model model, StateSpace space, DataSpace? data)
+    private static List<Found> Violations(Model.Model model, StateSpace space, DataSpace? data)
     {
-        var violations = space.Violations.Select(v => (v.Kind, v.Rule, Instance: (string?)null, State: v.State.Describe(model), Path: v.Path.Select(s => s.ToString()).ToList())).ToList();
+        var violations = space.Violations.Select(v => new Found(v.Kind, v.Rule, null, v.State.Describe(model), v.Path.Select(s => s.ToString()).ToList())).ToList();
         // A rule that reads data is judged by data exploration, not by the control-only space.
         if (data != null)
             violations.AddRange(data.Violations.Where(v => violations.All(x => x.Rule != v.Rule))
-                .Select(v => (v.Kind, v.Rule, (string?)v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
+                .Select(v => new Found(v.Kind, v.Rule, v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
+        // Part of the graph says nothing about every way on; a truncated exploration fails by itself.
+        if (!space.Truncated)
+            violations.AddRange(model.Eventually.Select(e => Eventually.Check(space, e)).OfType<Overdue>()
+                .Select(v => new Found("eventually", v.Rule.Name, null, v.From.Describe(model), [.. v.Path.Select(s => s.ToString())], [.. v.Way.Select(s => s.ToString())], v.Why)));
         return violations;
     }
 
-    private static JsonArray ViolationsJson(IEnumerable<(string Kind, string Rule, string? Instance, string State, List<string> Path)> violations) =>
-        new(violations.Select(v => (JsonNode?)new JsonObject
+    private static JsonArray ViolationsJson(IEnumerable<Found> violations) =>
+        new(violations.Select(v => (JsonNode?)WithWay(v, new JsonObject
         {
             ["kind"] = v.Kind,
             ["rule"] = v.Rule,
             ["instance"] = v.Instance,
             ["state"] = v.State,
             ["path"] = Strings(v.Path),
-        }).ToArray());
+        })).ToArray());
+
+    private static JsonObject WithWay(Found v, JsonObject o)
+    {
+        if (v.Way == null) return o;
+        o["way"] = Strings(v.Way);
+        o["why"] = v.Why;
+        return o;
+    }
+
+    private static void WritePath(TextWriter o, Found v)
+    {
+        o.WriteLine($"  shortest path: init{string.Concat(v.Path.Select(s => " → " + s))}");
+        if (v.Way != null) o.WriteLine($"  and on without it: {(v.Way.Count == 0 ? "" : string.Join(" → ", v.Way) + ": ")}{v.Why}");
+    }
 
     /// <summary>Explores each variant and holds it to its <c>expect</c>: every rule it names must break. Returns what was found, as JSON.</summary>
     private static (bool Ok, JsonArray? Json) CheckVariants(string file, Model.Model model, TextWriter o)
@@ -287,8 +308,8 @@ public static class Program
             var space = StateSpace.Explore(variant);
             var data = variant.HasData ? DataSpace.Explore(variant) : null;
             var violations = Violations(variant, space, data);
-            bool Expected(string rule, (string Kind, string Rule, string? Instance, string State, List<string> Path) v) =>
-                rule == VariantDef.Deadlock ? v.Kind == "deadlock" : v.Kind == "invariant" && v.Rule == rule;
+            bool Expected(string rule, Found v) =>
+                rule == VariantDef.Deadlock ? v.Kind == "deadlock" : v.Kind is "invariant" or "eventually" && v.Rule == rule;
             var missing = def.Expect.Where(r => !violations.Any(v => Expected(r, v))).ToList();
             var others = violations.Where(v => !def.Expect.Any(r => Expected(r, v))).Select(v => v.Kind == "deadlock" ? VariantDef.Deadlock : v.Rule).Distinct().ToList();
             var truncated = space.Truncated || data?.Truncated == true;
@@ -302,7 +323,7 @@ public static class Program
                 }
                 var v = violations.First(x => Expected(r, x));
                 o.WriteLine($"variant {def.Name}: breaks {r}, as expected");
-                o.WriteLine($"  shortest path: init{string.Concat(v.Path.Select(s => " → " + s))}");
+                WritePath(o, v);
             }
             if (others.Count > 0) o.WriteLine($"  also breaks: {string.Join(", ", others)}");
             json.Add(new JsonObject
@@ -339,10 +360,11 @@ public static class Program
         var (t, p, r) = Coverage.Targets(space);
         var pt = Coverage.ParamTargets(model);
         var warnings = space.UnreachableMoves().Select(u => $"no reachable state enables {u}").ToList();
+        warnings.AddRange(model.Eventually.Where(e => !space.Truncated && space.States.All(w => e.Expr.Holds(model, w))).Select(e => $"eventually '{e.Name}' holds in every reachable state: make it an invariant"));
         var violations = Violations(model, space, data);
         var truncated = space.Truncated || data?.Truncated == true;
         var o = Out;
-        o.WriteLine($"model {model.Name}: {model.Machines.Count} machines, {model.Instances.Count} instances, {model.Actions.Count()} actions, {model.Invariants.Count} invariants, {model.DataSlots.Count} data fields");
+        o.WriteLine($"model {model.Name}: {model.Machines.Count} machines, {model.Instances.Count} instances, {model.Actions.Count()} actions, {model.Invariants.Count} invariants{(model.Eventually.Count > 0 ? $", {model.Eventually.Count} eventually" : "")}, {model.DataSlots.Count} data fields");
         o.WriteLine($"explored {space.States.Count} reachable states, {space.Edges.Count} steps{(space.Truncated ? " (truncated at the state limit)" : "")}");
         if (data != null)
             o.WriteLine($"explored {data.States.Count} reachable states with data, {data.Steps} steps, {data.OutOfBound} past a field's bound{(data.Truncated ? " (truncated at the state limit)" : "")}");
@@ -351,7 +373,7 @@ public static class Program
         foreach (var v in violations)
         {
             o.WriteLine($"VIOLATION {v.Kind} {v.Rule}{(v.Instance == null ? "" : $" for {v.Instance}")} in {v.State}");
-            o.WriteLine($"  shortest path: init{string.Concat(v.Path.Select(s => " → " + s))}");
+            WritePath(o, v);
         }
         o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd");
         var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, o) : (Ok: true, Json: (JsonArray?)null);
@@ -410,6 +432,7 @@ public static class Program
             throw new FaultException($"TLC could not run: {e.Message}");
         }
         Out.Write(TlcRunner.Report(result));
+        if (model.Eventually.Count > 0) Out.WriteLine($"not in the TLA+ module, checked by 'statewalk check' alone: eventually {string.Join(", ", model.Eventually.Select(e => e.Name))}");
         var output = Path.Combine(outDir, "tlc.out");
         Out.WriteLine($"TLC output: {output}");
         var exit = result.Findings.Count > 0 ? ExitFailures : result.Completed ? ExitPass : ExitFault;

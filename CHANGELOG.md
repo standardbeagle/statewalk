@@ -26,6 +26,9 @@
   becomes true, as a commit frees the lock and the statement that waited for it runs on. Until now such a model needed a step of its own for
   the resume, and a driver that kept reporting the wait after the product had ended it. `check` reports a model that does not say how the step
   ends: `endless-follow` when it goes on for ever, `ambiguous-follow` when another order ends elsewhere.
+- **A model can say what comes true again in the end: `eventually "is-released" "lease is Free" within=6`.** From every reachable world, once
+  no action marked `fault=#true` happens any more, every way on has to get there in at most 6 steps. `check` reports a way that takes longer, ends
+  or runs in a circle, and prints it. No fairness is assumed. A variant can name the rule in its `expect`, and `run --variants` then tests the driver with it.
 - **`statewalk gen` no longer searches again for the path of every scenario.** It reads the path off the exploration it has just made, so
   a large model's scenarios no longer cost the square of its worlds. What it writes is unchanged.
 

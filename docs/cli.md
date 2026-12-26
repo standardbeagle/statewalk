@@ -25,8 +25,8 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 
 | command | does |
 |---|---|
-| `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
-| `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). |
+| `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
+| `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). It checks no `eventually`, and says so. |
 | `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, and when a guard is marked `waits=#true`, `waits.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
@@ -250,9 +250,10 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 }
 ```
 
-`data` is `null` for a model with no fields. `violations[].kind` is `invariant`, `deadlock`, `endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
+`data` is `null` for a model with no fields. `violations[].kind` is `invariant`, `deadlock`, `eventually`, `endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
 `instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
-path from the initial world.
+path from the initial world. For `eventually`, `state` is a world from which the rule may not come true in time, `path` the way there, `way` the
+steps on from it that show it, and `why` says what is wrong with them. No other kind has `way` and `why`.
 
 With `--variants`, `variants` holds one object per variant: `name`, `model` (the expanded model's name), `ok`, `expect`, `missing`
 (expected and not broken), `alsoBreaks`, `states`, `truncated` and `violations` (as above). Without it there is no `variants`.
@@ -449,6 +450,7 @@ not in the trace. `ids` is empty when all ids were judged together.
 ```
 
 An action whose guard is marked `waits=#true` also has `"waits": true`, and one marked `follows=#true` has `"follows": true`.
+One marked `fault=#true` has `"fault": true`. A model with an `eventually` has `"eventually": [ { "name", "text", "within" } ]` beside `invariants`.
 
 The text form marks anything the model does not state as `(not stated in the model)`.
 

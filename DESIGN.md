@@ -56,6 +56,12 @@ always generates the same scenarios and the same shortest paths.
   - Declaration order is only how the model is computed, not a claim about the product. `check` tries every other order and reports
     `ambiguous-follow` when one ends elsewhere, and `endless-follow` when a chain comes back to where it was.
   - Each is a transition of its own for coverage and for binders, shown by the step that brings it about. Pairs are of performed steps only.
+- `eventually "name" "expression" within=N` speaks of the ways on from a world, so it is judged on the whole graph and no run of the
+  product can show it: it is no obligation of a run or a binder, and the TLA+ export leaves it out (`tlc` says so). A driver can still be tested with a variant that breaks it.
+  - Actions marked `fault=#true` are taken to reach a world, never to go on from it. The bound is the longest way, not the shortest.
+  - No fairness is assumed. In a model where two parties can go on taking turns for ever while the lease waits to expire, the rule breaks, with that circle as
+    the way. The model then has to say what ends it.
+  - A step that leaves the world as it was is no way on. A world at the model's capacity is judged only by the ways on it has, and a graph cut off at the state limit is not judged at all.
 - **Settled** means every instance is terminal or unborn. A world with no enabled step that is not settled
   is a **deadlock**. The exception is a world where a creating action is held back only because every
   declared instance already exists. That world is at the model's capacity, not stuck, and both the BFS and

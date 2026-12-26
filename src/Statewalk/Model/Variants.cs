@@ -27,9 +27,10 @@ public static class Variants
         ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe"],
         ["instance"] = ["initial"],
         ["field"] = ["type", "initial", "tolerance", "bound", "observe"],
-        ["action"] = ["creates", "environment", "follows"],
+        ["action"] = ["creates", "environment", "follows", "fault"],
         ["actor"] = ["role"],
         ["invariant"] = [],
+        ["eventually"] = ["within"],
         ["requires"] = ["bound", "waits"],
         ["move"] = ["from", "to", "surface"],
         ["effect"] = ["instance", "machine", "from", "to"],
@@ -58,7 +59,7 @@ public static class Variants
             problem(at, $"variant '{name}': {message}");
         }
         var expect = (n.Prop("expect") ?? "").Split([' ', ','], StringSplitOptions.RemoveEmptyEntries);
-        if (expect.Length == 0) Bad(n, $"it needs expect=\"...\": the invariant that must break, or {VariantDef.Deadlock}");
+        if (expect.Length == 0) Bad(n, $"it needs expect=\"...\": the invariant or the eventually that must break, or {VariantDef.Deadlock}");
         foreach (var p in n.Props.Keys.Where(p => p is not ("expect" or "description"))) Bad(n, $"unknown property '{p}' (expected expect or description)");
         if (n.Args.Count > 1) Bad(n, "it takes one name");
         if (n.Children.Count == 0) Bad(n, "it changes nothing (expected change, remove or add)");
@@ -175,7 +176,7 @@ public static class Variants
     private static int TextAt(string node) => node switch
     {
         "requires" or "fixture" => 0,
-        "invariant" or "set" or "add" => 1,
+        "invariant" or "eventually" or "set" or "add" => 1,
         _ => -1,
     };
 
@@ -230,7 +231,7 @@ public static class Variants
         a.Keys.Union(b.Keys).All(p =>
         {
             var (x, y) = (a.GetValueOrDefault(p), b.GetValueOrDefault(p));
-            return (kind, p) is ("state", "initial" or "terminal" or "unborn") or ("action", "creates" or "environment" or "follows") or ("requires", "bound" or "waits")
+            return (kind, p) is ("state", "initial" or "terminal" or "unborn") or ("action", "creates" or "environment" or "follows" or "fault") or ("requires", "bound" or "waits")
                 ? (x is true) == (y is true)
                 : Equals(x, y);
         });

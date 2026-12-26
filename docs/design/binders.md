@@ -1,7 +1,7 @@
 # One model, several binders
 
 Status: accepted. Steps 1 to 5 are built. Step 6 was measured and ended there: no templates.
-What follows it in "Steps" is not built. This page builds on
+Step 8 is built, and step 7 is testwalk's. This page builds on
 [variants](variants.md).
 
 ## The rule
@@ -136,7 +136,7 @@ speak about templates, not about models: most of these were written for orders o
 
 ## Eventually, within a bound
 
-`eventually "is-released" "l1 is Free" within=6`, with the actions that are faults marked `fault=#true`: from every reachable world, once no fault
+Built. `eventually "is-released" "l1 is Free" within=6`, with the actions that are faults marked `fault=#true`: from every reachable world, once no fault
 happens any more, every way on reaches it in at most 6 steps. No fairness is assumed, so a loop that avoids it is reported
 with its path.
 
