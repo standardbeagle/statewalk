@@ -52,7 +52,7 @@ public sealed class VariantTest
 
     private string Who => _binder == null ? "the driver" : $"binder '{_binder.Name}'";
 
-    private bool Can(Model.Model m, World w, Step s) => Semantics.MoveFor(s.Action, w[m.IndexOf(s.Instance)])!.HasSurface(_adapter);
+    private bool Can(Model.Model m, World w, Step s) => Semantics.HasSurface(s.Action, w[m.IndexOf(s.Instance)], _adapter);
 
     private IEnumerable<VariantCase> CasesOf(VariantDef def, Model.Model full)
     {
@@ -87,7 +87,7 @@ public sealed class VariantTest
             else
             {
                 path = space.Violations.FirstOrDefault(v => v.Kind == "invariant" && v.Rule == rule) is { } broken ? Plain(broken.Path) : null;
-                if (path == null && variant.HasData)
+                if (path == null && variant.HasData && !variant.Decides)
                 {
                     path = data.Value.Violations.FirstOrDefault(v => v.Rule == rule)?.Path;
                     truncated |= data.Value.Truncated;
@@ -148,7 +148,7 @@ public sealed class VariantTest
             if (!SameParams(action, step.Action)) return No($"the variant gives {step.Action.Machine}.{step.Action.Name} other parameters than the model, which the product does not take");
             // Written out, so that both runs send the same: a default may differ.
             var texts = Params.Full(step.Action, args.ToDictionary(kv => kv.Key, kv => Text(kv.Value), StringComparer.Ordinal));
-            var asked = new Step(action, step.Instance, actor.Name);
+            var asked = new Step(_model.Bind(action, texts) ?? action, step.Instance, actor.Name);
             reported |= reports.Count > 0;
             control.Add(Do(control, asked, texts));
             wrong.Add(Do(wrong, step with { Actor = actor.Name }, texts));
@@ -158,8 +158,8 @@ public sealed class VariantTest
                 control.Add(Expected(control, reason));
                 return Yes(asked.ToString());
             }
-            values = DataSemantics.Apply(_model, world, values, action, step.Instance, Params.Typed(action, texts), reports);
-            world = Semantics.Apply(_model, world, action, step.Instance)!;
+            values = DataSemantics.Apply(_model, world, values, asked.Action, step.Instance, Params.Typed(action, texts), reports);
+            world = Semantics.Apply(_model, world, asked.Action, step.Instance)!;
             wrongValues = DataSemantics.Apply(variant, wrongWorld, wrongValues, step.Action, step.Instance, Params.Typed(step.Action, texts), reports);
             wrongWorld = Semantics.Apply(variant, wrongWorld, step.Action, step.Instance)!;
             if (Differs(variant, world, wrongWorld)) return Yes(asked.ToString());
@@ -193,13 +193,13 @@ public sealed class VariantTest
             if (known != null)
             {
                 if (known.Follows) continue;
-                if (SameParams(s.Action, known) && Refusals.ReasonFor(variant, wrongWorld, step with { Action = known }) != null) return (step, variant);
+                if (SameParams(s.Action, known) && Refusals.ReasonFor(variant, wrongWorld, step with { Action = variant.Bind(known, Params.Full(s.Action, null)) ?? known }) != null) return (step, variant);
                 continue;
             }
             // The variant took the whole action away: to it, the action has no move from anywhere.
             var grafted = variant with
             {
-                Machines = [.. variant.Machines.Select(m => m.Name == s.Action.Machine ? m with { Actions = [.. m.Actions, s.Action with { Moves = [], Effects = [], DataOps = [], Requires = null, RequiresText = null }] } : m)],
+                Machines = [.. variant.Machines.Select(m => m.Name == s.Action.Machine ? m with { Actions = [.. m.Actions, s.Action with { Moves = [], Cases = [], Effects = [], DataOps = [], Requires = null, RequiresText = null }] } : m)],
             };
             return (step, grafted);
         }

@@ -191,7 +191,7 @@ public static class ScenarioParser
                     var refusedNext = k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep;
                     if (allowed && refusedNext) P(step, $"the model allows {d.Action} on {d.Instance} as {d.Actor} here ({world.Describe(model)}), but the next line expects a refusal");
                     if (!allowed && !refusedNext) P(step, $"the model forbids {d.Action} on {d.Instance} as {d.Actor} here ({world.Describe(model)}); follow it with 'Expect refused'");
-                    if (allowed) world = Semantics.Apply(model, world, action, d.Instance)!;
+                    if (allowed) world = Semantics.Apply(model, world, model.Bind(action, d.Args)!, d.Instance)!;
                     break;
                 case ExpectStateStep e:
                     if (!CheckInstanceState(model, e.Instance, e.State, msg => P(step, msg))) return problems;

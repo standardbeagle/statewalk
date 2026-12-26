@@ -281,6 +281,7 @@ public class GeneratorTests
     [InlineData("invitation")]
     [InlineData("samples/order/order.kdl")]
     [InlineData("samples/timer/timer.kdl")]
+    [InlineData("samples/sign-in/sign-in.kdl")]
     [InlineData("drivers/react-hooks/sample/use-search.kdl")]
     [InlineData("tests/Statewalk.Tests/models/kept-driver.kdl")]
     public void The_explored_path_to_every_world_is_the_one_a_search_finds(string which)

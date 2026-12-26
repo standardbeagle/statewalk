@@ -158,6 +158,7 @@ public static class ModelLoader
         Duplicates(eventually.Select(e => e.Name).Concat(invariants.Select(i => i.Name).Distinct()), "rule", problems, file);
 
         var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Eventually = eventually };
+        if (problems.Count == 0) model = new Resolver(model, problems).Run();
         if (problems.Count == 0) Validate(model, problems);
         if (problems.Count > 0) throw new ModelException(problems);
         return model;
@@ -225,7 +226,11 @@ public static class ModelLoader
                         if (initial != null) problem(c, $"machine '{machineName}' marks more than one state initial");
                         initial = sn;
                     }
-                    states.Add(new StateDef(sn, c.Flag("terminal"), c.Flag("unborn"), c.Prop("observe-as") ?? sn, c.Prop("description"), c.Prop("observe")));
+                    states.Add(new StateDef(sn, c.Flag("terminal"), c.Flag("unborn"), c.Prop("observe-as") ?? sn, c.Prop("description"), c.Prop("observe"))
+                    {
+                        WhenText = c.Prop("when"),
+                        When = c.Prop("when") is { } when ? Condition(when, c, $"state '{sn}'", problem) : null,
+                    });
                     break;
                 case "instance":
                     instanceNodes.Add(c);
@@ -266,8 +271,28 @@ public static class ModelLoader
         // A guard may name the acting instance: self is pA, where pA is an instance of this machine and not one of its states.
         var stateNames = states.Select(st => st.Name).ToHashSet();
         var instanceNames = instances.Select(i => i.Name).ToHashSet();
-        actions = [.. actions.Select(a => a.Requires is null ? a : a with { Requires = SelfIs.Resolve(a.Requires, stateNames.Contains, instanceNames.Contains) })];
+        Expr? Acting(Expr? e) => e is null ? null : SelfIs.Resolve(e, stateNames.Contains, instanceNames.Contains);
+        actions = [.. actions.Select(a => a.Requires is null && a.Cases.Count == 0 ? a : a with { Requires = Acting(a.Requires), Cases = [.. a.Cases.Select(c => c with { When = Acting(c.When) })] })];
+        if (states.Any(s => s.When != null))
+        {
+            foreach (var s in states.Where(s => s.When == null)) problem(n, $"machine '{machineName}': state '{s.Name}' needs when=\"...\", as its other states have: a machine's states are all views of its fields, or none is");
+            if (initial != null && states.Any(s => s.Name == initial) && n.Children.Any(c => c.Name == "state" && c.Flag("initial") || c.Name == "instance" && c.Prop("initial") != null))
+                problem(n, $"machine '{machineName}': its states are views, so the fields' initial values say where an instance starts, not initial");
+        }
         return new MachineDef(machineName, states, instances, actions) { Fields = fields };
+    }
+
+    private static Expr? Condition(string text, KdlNode at, string of, Action<KdlNode, string> problem)
+    {
+        try
+        {
+            return ExprParser.Parse(text);
+        }
+        catch (ExprException e)
+        {
+            problem(at, $"{of}: {e.Message}");
+            return null;
+        }
     }
 
     private static FieldDef? ReadField(KdlNode c, string machine, Action<KdlNode, string> problem)
@@ -278,21 +303,29 @@ public static class ModelLoader
             problem(c, "a field needs a name");
             return null;
         }
-        var type = c.Prop("type") ?? "string";
-        if (type is not ("int" or "minutes" or "string"))
+        var oneOf = List(c.Prop("one-of"));
+        var type = c.Prop("type") ?? (oneOf.Count > 0 ? "choice" : "string");
+        if (type is not ("int" or "minutes" or "string" or "bool") && !(type == "choice" && oneOf.Count > 0))
         {
-            problem(c, $"field '{name}' has type '{type}' (expected int, minutes or string)");
+            problem(c, $"field '{name}' has type '{type}' (expected int, minutes, string or bool, or one-of=\"a b c\")");
             return null;
         }
+        if (oneOf.Count > 0 && type != "choice") problem(c, $"field '{name}': one-of= names the values, so it takes no type=");
+        foreach (var dup in oneOf.GroupBy(v => v).Where(g => g.Count() > 1)) problem(c, $"field '{name}': one-of names '{dup.Key}' twice");
         var isInt = type is "int" or "minutes";
-        object initial = isInt ? 0L : "";
+        var (min, max) = (Long(c, "min", problem), Long(c, "max", problem));
+        if (!isInt && (min != null || max != null)) problem(c, $"field '{name}': min= and max= apply to int and minutes fields only");
+        if ((min == null) != (max == null)) problem(c, $"field '{name}': a range needs both min= and max=");
+        if (min > max) problem(c, $"field '{name}': min is above max");
+        object initial = isInt ? Math.Clamp(0L, min ?? 0, Math.Max(min ?? 0, max ?? 0)) : type switch { "bool" => false, "choice" => oneOf[0], _ => "" };
         if (c.Props.TryGetValue("initial", out var iv) && iv is string quoted && !isInt && Unquoted(quoted) is { } bare)
         {
             // Quotes mark a string inside an expression (set's value, a requires); a field's initial is the value itself,
             // so quotes here would be compared as part of it and every observation would differ by them.
             problem(c, $"field '{name}': initial={Kdl(quoted)} is quoted, so the quotes would be part of the value; write initial={Kdl(bare)}");
         }
-        if (c.Props.TryGetValue("initial", out iv) && iv != null && !(iv is string q && !isInt && Unquoted(q) is not null))
+        if (type == "bool" && c.Props.TryGetValue("initial", out iv) && iv is bool flag) initial = flag;
+        else if (c.Props.TryGetValue("initial", out iv) && iv != null && !(iv is string q && !isInt && Unquoted(q) is not null))
         {
             var parsed = iv is long l ? (isInt ? l : l.ToString(CultureInfo.InvariantCulture)) : Values.Parse(type, iv.ToString());
             if (parsed == null) problem(c, $"field '{name}': initial '{iv}' is not a {type}");
@@ -300,9 +333,12 @@ public static class ModelLoader
         }
         var tolerance = Long(c, "tolerance", problem) ?? 0;
         var bound = Long(c, "bound", problem);
+        if (type == "choice" && !oneOf.Contains(initial)) problem(c, $"field '{name}': initial '{initial}' is none of {string.Join(", ", oneOf)}");
+        if (initial is long start && (start < min || start > max)) problem(c, $"field '{name}': initial {start} is outside {min} to {max}");
+        if (bound != null && min != null) problem(c, $"field '{name}': it has a range, which bound= has no meaning beside");
         if (!isInt && (tolerance != 0 || bound != null)) problem(c, $"field '{name}': tolerance= and bound= apply to int and minutes fields only");
         if (tolerance < 0) problem(c, $"field '{name}': tolerance= cannot be negative");
-        return new FieldDef(name, machine, type, initial, tolerance, bound, c.Prop("observe"), c.Prop("description"));
+        return new FieldDef(name, machine, type, initial, tolerance, bound, c.Prop("observe"), c.Prop("description")) { OneOf = oneOf, Min = min, Max = max };
     }
 
     /// <summary>The text inside a value wholly wrapped in one kind of quote (<c>'inbox'</c>, <c>"inbox"</c>); null otherwise.</summary>
@@ -332,7 +368,7 @@ public static class ModelLoader
                 problem(c, $"action '{action}': {c.Name} {target} needs a value");
                 return null;
             }
-            valueText = raw is string s ? s : Convert.ToString(raw, CultureInfo.InvariantCulture);
+            valueText = raw is string s ? s : raw is bool b ? (b ? "true" : "false") : Convert.ToString(raw, CultureInfo.InvariantCulture);
             try
             {
                 value = raw is long l ? new IntLit(l) : ExprParser.ParseValue(valueText!);
@@ -361,6 +397,7 @@ public static class ModelLoader
         var reports = new List<ReportDef>();
         var refusals = new List<RefusalDef>();
         var controls = new List<ControlDef>();
+        var cases = new List<CaseDef>();
         var noRoute = new List<string>();
         Expr? requires = null;
         string? requiresText = null;
@@ -393,6 +430,10 @@ public static class ModelLoader
                     if (surface is { Count: 0 }) problem(c, $"action '{name}': surface names the adapters that can perform the move (surface=\"api\")");
                     if (from == null || to == null) problem(c, $"action '{name}': a move needs from=\"...\" and to=\"...\"");
                     else moves.Add(new Move(from, to, moveOps) { Effects = moveEffects, Surface = surface });
+                    break;
+                case "case" or "else":
+                    if (cases.Count > 0 && cases[^1].WhenText == null) problem(c, $"action '{name}': nothing is tried after else");
+                    if (ReadCase(c, name, problem) is { } read) cases.Add(read);
                     break;
                 case "clock":
                     if (clock != null) problem(c, $"action '{name}': clock is declared twice");
@@ -450,10 +491,11 @@ public static class ModelLoader
                         problem(c, $"action '{name}': a param needs a name");
                         break;
                     }
-                    var type = c.Prop("type") ?? "string";
+                    var choices = c.Children.Where(x => x.Name == "choice").Select(x => x.Arg(0) ?? "").Concat(List(c.Prop("one-of"))).ToList();
+                    var type = c.Prop("type") ?? (c.Prop("one-of") != null ? "choice" : "string");
+                    if (c.Prop("one-of") != null && type != "choice") problem(c, $"action '{name}': param '{pn}': one-of= names the values, so it takes no type=");
                     if (type is not ("string" or "int" or "minutes" or "bool" or "choice")) problem(c, $"action '{name}': param '{pn}' has type '{type}' (expected string, int, minutes, bool or choice)");
-                    var choices = c.Children.Where(x => x.Name == "choice").Select(x => x.Arg(0) ?? "").ToList();
-                    parameters.Add(new ParamDef(pn, type, c.Prop("default"), choices, Long(c, "min", problem), Long(c, "max", problem),
+                    parameters.Add(new ParamDef(pn, type, c.Prop("default") ?? (c.Prop("one-of") != null ? choices.FirstOrDefault() : null), choices, Long(c, "min", problem), Long(c, "max", problem),
                         Long(c, "min-length", problem), Long(c, "max-length", problem), c.Prop("refusal"), c.Prop("description")));
                     break;
                 case "report":
@@ -487,14 +529,20 @@ public static class ModelLoader
                     else controls.Add(new ControlDef(names, c.Prop("adapter"), List(c.Prop("from")), c.Prop("description")));
                     break;
                 default:
-                    problem(c, $"unknown node '{c.Name}' in action '{name}' (expected move, roles, requires, effect, param, report, set, add, keep, refusal, control, no-route or clock)");
+                    problem(c, $"unknown node '{c.Name}' in action '{name}' (expected move, case, else, roles, requires, effect, param, report, set, add, keep, refusal, control, no-route or clock)");
                     break;
             }
         }
-        if (moves.Count == 0) problem(n, $"action '{name}' has no move");
+        if (moves.Count > 0 && cases.Count > 0) problem(n, $"action '{name}': it has moves or cases, not both; a case can say \"self is Open\" and to \"Closed\"");
+        if (moves.Count == 0 && cases.Count == 0)
+        {
+            if (dataOps.Count == 0 && effects.Count == 0) problem(n, $"action '{name}' has no move");
+            else cases.Add(new CaseDef(null, null, null, [], []));
+        }
         return new ActionDef(name, machine, moves, roles, requires, requiresText, effects, parameters, n.Flag("creates"), n.Flag("environment"), n.Prop("description"), requiresIsBound, requiresWaits)
         {
             DataOps = dataOps,
+            Cases = cases,
             Reports = reports,
             RefusalCodes = refusals,
             Controls = controls,
@@ -503,6 +551,39 @@ public static class ModelLoader
             Follows = n.Flag("follows"),
             Fault = n.Flag("fault"),
         };
+    }
+
+    private static CaseDef? ReadCase(KdlNode c, string action, Action<KdlNode, string> problem)
+    {
+        var text = c.Arg(0);
+        if (c.Name == "case" ? text == null || c.Args.Count > 1 : c.Args.Count > 0)
+        {
+            problem(c, $"action '{action}': a case needs one condition, case \"looks >= 1\" {{ ... }}, and else takes none");
+            return null;
+        }
+        if (c.Props.Count > 0) problem(c, $"action '{action}': a {c.Name} takes no properties; what it does goes in its block (to, set, add, keep, effect)");
+        string? to = null;
+        var ops = new List<DataOp>();
+        var effects = new List<Effect>();
+        foreach (var d in c.Children)
+        {
+            switch (d.Name)
+            {
+                case "set" or "add" or "keep":
+                    if (ReadDataOp(d, action, problem) is { } op) ops.Add(op);
+                    break;
+                case "effect":
+                    if (ReadEffect(d, action, problem) is { } effect) effects.Add(effect);
+                    break;
+                case "to" when to == null && d.Arg(0) is { } state:
+                    to = state;
+                    break;
+                default:
+                    problem(d, $"action '{action}': a {c.Name} holds one to \"State\", and set, add, keep and effect, not '{KdlWriter.Line(d)}'");
+                    break;
+            }
+        }
+        return new CaseDef(text == null ? null : Condition(text, c, $"action '{action}'", problem) ?? new BoolLit(false), text, to, ops, effects);
     }
 
     private static Effect? ReadEffect(KdlNode c, string action, Action<KdlNode, string> problem)
@@ -546,7 +627,22 @@ public static class ModelLoader
                 if (a.Follows) ValidateFollows(a, where, problems);
                 else if (a.Roles.Count == 0 && model.Actors.Count == 0)
                     problems.Add($"{where}: the model declares no actor to perform it");
-                if (a.Creates && !a.Moves.Any(mv => m.HasState(mv.From) && m.State(mv.From).Unborn))
+                foreach (var c in a.Cases)
+                {
+                    if (c.To != null && !m.HasState(c.To)) problems.Add($"{where}: {c}: to '{c.To}', which the machine does not declare");
+                    if (c.To != null && m.IsView) problems.Add($"{where}: {c}: to '{c.To}', but the machine's states are views; set the fields");
+                    if (c.When != null) ValidateCondition(model, m, a, c.When, $"{where}: {c}", problems);
+                }
+                if (m.IsView && a.Moves.Count > 0) problems.Add($"{where}: it moves, but the machine's states are views; use cases that set the fields");
+                foreach (var p in model.DecidingParams(a).Where(p => p.IsInt ? p.Min == null || p.Max == null : p.Type == "string"))
+                    problems.Add($"{where}: param '{p.Name}' decides what happens, so every value of it is tried: name them with one-of=, or give an int min= and max=");
+                foreach (var op in a.AllDataOps.Where(o => o.Value?.Names().Any(n => n.Kind == "reported") == true && model.SlotOf(o.Instance ?? m.Instances.FirstOrDefault()?.Name ?? "", o.Field) is >= 0 and var slot && model.Decides && model.IsFact(slot)))
+                    problems.Add($"{where} line {op.Line}: {op.Kind} {op.Target}: a guard or a rule depends on this field, so it cannot come from what the driver reports; make it a param");
+                if (a.Creates && a.Cases.Count > 0)
+                {
+                    if (!m.States.Any(s => s.Unborn)) problems.Add($"{where}: creates=#true but the machine has no unborn state");
+                }
+                else if (a.Creates && !a.Moves.Any(mv => m.HasState(mv.From) && m.State(mv.From).Unborn))
                     problems.Add($"{where}: creates=#true but no move leaves an unborn state");
                 foreach (var e in a.AllEffects)
                 {
@@ -564,6 +660,7 @@ public static class ModelLoader
                     }
                     if (target != null)
                     {
+                        if (target.IsView) problems.Add($"{where}: effect on '{target.Name}', whose states are views of its fields; set the fields");
                         if (!target.HasState(e.From)) problems.Add($"{where}: effect from '{e.From}', which machine '{target.Name}' does not declare");
                         if (!target.HasState(e.To)) problems.Add($"{where}: effect to '{e.To}', which machine '{target.Name}' does not declare");
                     }
@@ -573,9 +670,7 @@ public static class ModelLoader
                 foreach (var r in a.Reports.Where(r => r.Min != null && r.Max != null && r.Min > r.Max)) problems.Add($"{where}: report '{r.Name}' has min above max");
                 if (a.Requires != null)
                 {
-                    CheckNames(model, a.Requires, where, problems, m.Name, null);
-                    if (a.Requires.Names().Any(x => x.Kind is "field" or "param" or "reported" or "self"))
-                        problems.Add($"{where}: requires reads data; guards are over states only (state the data rule as an invariant)");
+                    ValidateCondition(model, m, a, a.Requires, where, problems);
                     if (a.Creates && a.Requires.Names().Any(x => x.Kind == "instance" && x.Name == "self"))
                         problems.Add($"{where}: requires names self, but a creating action's instance does not exist yet");
                 }
@@ -603,6 +698,13 @@ public static class ModelLoader
                 }
             }
         }
+        foreach (var m in model.Machines)
+        foreach (var s in m.States.Where(s => s.When != null))
+        {
+            var where = $"{file}: state '{m.Name}.{s.Name}'";
+            CheckNames(model, s.When!, where, problems, m.Name, null);
+            if (s.When!.Names().Any(x => x.Kind != "field" || x.Scope != null)) problems.Add($"{where}: when reads the machine's own fields only");
+        }
         foreach (var inv in model.Invariants)
         {
             var where = $"{file}: invariant '{inv.Name}'";
@@ -621,16 +723,36 @@ public static class ModelLoader
             var where = $"{file}: eventually '{e.Name}'";
             CheckNames(model, e.Expr, where, problems, null, null);
             var names = e.Expr.Names().ToList();
-            if (names.Any(x => x.Kind is "field" or "param" or "reported" or "self"))
-                problems.Add($"{where}: it reads states only, as a guard does");
+            if (names.Any(x => x.Kind is "param" or "reported" or "self"))
+                problems.Add($"{where}: it reads states and fields only, not param., reported. or $instance");
+            if (names.Any(x => x.Kind == "field" && x.Scope is null or "self"))
+                problems.Add($"{where}: it names each field's instance (entryA.minutes)");
             if (names.Any(x => x.Kind == "instance" && x.Name == "self"))
                 problems.Add($"{where}: 'self' means an instance only inside a machine");
             if (Values.TypeOf(e.Expr, model, null, null) is { } t && t != "bool")
                 problems.Add($"{where}: the expression is a {t}, not a rule");
         }
         if (problems.Count > 0) return;
+        if (model.Decides)
+            foreach (var (inst, at) in model.Instances.Select((inst, i) => (inst, i)).Where(x => !model.Machine(x.inst.Machine).HasState(model.Initial[x.i])))
+                problems.Add($"{file}: instance '{inst.Name}' starts in no one state: {Semantics.Unfit(model, model.Initial)!.Value.Rule}");
+        if (problems.Count > 0) return;
         foreach (var s in Semantics.Following(model, model.Initial))
             problems.Add($"{file}: action '{s.Action.Machine}.{s.Action.Name}' follows=#true, but {s.Instance} could take it from the start, before any step it could follow");
+    }
+
+    /// <summary>A guard or a case: it decides before the step, on what is known then.</summary>
+    private static void ValidateCondition(Model model, MachineDef m, ActionDef a, Expr e, string where, List<string> problems)
+    {
+        CheckNames(model, e, where, problems, m.Name, a);
+        if (e.Names().Any(x => x.Kind == "reported"))
+            problems.Add($"{where}: it reads what the driver reports, which is known only after the step; make it a param");
+        foreach (var (_, field, scope) in e.Names().Where(x => x.Kind == "field"))
+        {
+            var of = scope is null or "self" ? m : model.IndexOf(scope) < 0 ? null : model.MachineOf(scope);
+            if (of?.Field(field) is { Tolerance: > 0 }) problems.Add($"{where}: it reads '{field}', which has a tolerance: a value known only roughly decides nothing");
+        }
+        if (Values.TypeOf(e, model, m.Name, a) is { } t && t != "bool") problems.Add($"{where}: the expression is a {t}, not a condition");
     }
 
     /// <summary>Nobody performs what follows, so nothing about who asks, with what, or how it is answered applies to it.</summary>
@@ -652,6 +774,7 @@ public static class ModelLoader
         No(a.Creates, "creates=#true");
         No(a.RequiresWaits, "waits=#true");
         No(a.RequiresIsBound, "bound=#true");
+        No(a.Cases.Any(c => c.When == null), "else");
         No(a.Moves.Any(m => m.Surface != null), "surface");
         if (a.Requires == null) problems.Add($"{where}: follows=#true needs a requires: what has to become true for it");
     }
@@ -670,11 +793,10 @@ public static class ModelLoader
 
     private static void ValidateDataOps(Model model, MachineDef m, ActionDef a, string where, List<string> problems)
     {
-        foreach (var mv in a.Moves)
+        foreach (var (own, on) in a.Moves.Select(mv => (mv.DataOps, $"on the move from '{mv.From}'")).Concat(a.Cases.Select(c => (c.DataOps, $"in {c}"))))
         {
-            var ops = a.DataOps.Concat(mv.DataOps).ToList();
-            foreach (var g in ops.GroupBy(o => o.Target).Where(g => g.Any(o => o.Kind == "keep") && g.Any(o => o.Kind != "keep")))
-                problems.Add($"{where}: '{g.Key}' is both kept and changed on the move from '{mv.From}'");
+            foreach (var g in a.DataOps.Concat(own).GroupBy(o => o.Target).Where(g => g.Any(o => o.Kind == "keep") && g.Any(o => o.Kind != "keep")))
+                problems.Add($"{where}: '{g.Key}' is both kept and changed {on}");
         }
         foreach (var op in a.AllDataOps)
         {
@@ -695,10 +817,10 @@ public static class ModelLoader
             if (op.Value == null) continue;
             CheckNames(model, op.Value, at, problems, m.Name, a);
             var vt = Values.TypeOf(op.Value, model, m.Name, a);
-            var ft = field.IsInt ? "int" : "string";
-            if (op.Kind == "add" && !field.IsInt) problems.Add($"{at}: add needs an int or minutes field, and '{op.Field}' is a string");
+            var ft = field.ValueType;
+            if (op.Kind == "add" && !field.IsInt) problems.Add($"{at}: add needs an int or minutes field, and '{op.Field}' is a {field.Type}");
             else if (vt != null && vt != ft) problems.Add($"{at}: the value '{op.ValueText}' is a {vt}, and the field is a {ft}");
-            if (op.Kind == "add" && op.Cap == null && field.Bound == null)
+            if (op.Kind == "add" && op.Cap == null && field.Bound == null && field.Max == null)
                 problems.Add($"{at}: the field grows without bound; declare bound= on the field or cap= on the add, so model checking ends");
         }
     }

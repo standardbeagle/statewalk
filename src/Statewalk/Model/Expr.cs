@@ -37,7 +37,7 @@ public sealed class Unknown
 /// <c>owner is Active</c>, <c>link1 in (Current, Expired)</c>, <c>count(Invitation, Current) &lt;= 1</c>,
 /// field reads (<c>minutes</c>, <c>entryP.notes</c>), literals (<c>30</c>, <c>'text'</c>),
 /// <c>param.NAME</c>, <c>reported.NAME</c>, <c>$instance</c> (the acting instance's name) and
-/// <c>a + b</c>, joined with <c>and</c>, <c>or</c>, <c>not</c>, <c>=&gt;</c> and parentheses.
+/// <c>a + b</c>, <c>if(condition, a, b)</c>, <c>saw in (calm, waits)</c>, joined with <c>and</c>, <c>or</c>, <c>not</c>, <c>=&gt;</c> and parentheses.
 /// An expression that reads something unknown evaluates to <see cref="Unknown.Value"/>: it neither holds
 /// nor is broken.
 /// </summary>
@@ -77,9 +77,9 @@ public sealed class WorldEnv(Model model, World world, DataValues? data, string?
     public object FieldOf(string? instance, string field)
     {
         var name = instance is null or "self" ? self : instance;
-        if (name == null || data == null) return Unknown.Value;
+        if (name == null || (data ?? world.Facts) is not { } values) return Unknown.Value;
         var slot = model.SlotOf(name, field);
-        return slot < 0 ? Unknown.Value : data[slot];
+        return slot < 0 ? Unknown.Value : values[slot];
     }
 
     public string? Self => self;
@@ -245,6 +245,22 @@ public sealed record Logic(string Op, Expr Left, Expr? Right) : Expr
     public override IEnumerable<(string, string, string?)> Names() => Right == null ? Left.Names() : Left.Names().Concat(Right.Names());
 }
 
+/// <summary><c>notice in (warning, error)</c>: whether a field or parameter has one of the values.</summary>
+public sealed record InSet(Expr Target, IReadOnlyList<object> Values) : Expr
+{
+    public override object Eval(IEnv env) => Target.Eval(env) is var v && v is Unknown ? v : Values.Contains(v);
+
+    public override IEnumerable<(string, string, string?)> Names() => Target.Names();
+}
+
+/// <summary><c>if(condition, a, b)</c>: one of two values.</summary>
+public sealed record If(Expr Condition, Expr Then, Expr Else) : Expr
+{
+    public override object Eval(IEnv env) => Condition.Eval(env) switch { true => Then.Eval(env), false => Else.Eval(env), _ => Unknown.Value };
+
+    public override IEnumerable<(string, string, string?)> Names() => Condition.Names().Concat(Then.Names()).Concat(Else.Names());
+}
+
 public sealed class ExprException(string message) : Exception(message);
 
 /// <summary>A recursive-descent parser for <see cref="Expr"/>.</summary>
@@ -264,11 +280,16 @@ public sealed class ExprParser
         return e;
     }
 
-    /// <summary>Parses a value: an int or string term, as a data op's value.</summary>
+    /// <summary>Parses a value: a term, or a condition for a field that is true or false, as a data op's value.</summary>
     public static Expr ParseValue(string text)
     {
         var p = new ExprParser(Tokenize(text));
-        var e = p.Term();
+        var e = p._tokens.FirstOrDefault() == "not" ? p.Implication() : p.Term();
+        if (p._i < p._tokens.Count && (Comparisons.Contains(p._tokens[p._i]) || p._tokens[p._i] is "is" or "in" or "and" or "or" or "=>"))
+        {
+            p._i = 0;
+            e = p.Implication();
+        }
         if (p._i < p._tokens.Count) throw new ExprException($"unexpected '{p._tokens[p._i]}' in '{text}'");
         return e;
     }
@@ -392,21 +413,20 @@ public sealed class ExprParser
             return e;
         }
         if (Peek is "true" or "false") return new BoolLit(Next() == "true");
+        // entry.notice in (warning, error): a field of an instance, which has no states of its own.
+        if (Peek is { } dotted && dotted.Contains('.') && PeekAt(1) == "in")
+        {
+            var target = Atom();
+            _i++;
+            return new InSet(target, [.. Names().Select(Literal)]);
+        }
         // instance is State / instance in (A, B)
         if (Peek != null && IsIdent(Peek) && PeekAt(1) is "is" or "in")
         {
             var instance = Next();
             var verb = Next();
             if (verb == "is") return new InState(instance, [Next()]);
-            Expect("(");
-            var states = new List<string> { Next() };
-            while (Peek == ",")
-            {
-                _i++;
-                states.Add(Next());
-            }
-            Expect(")");
-            return new InState(instance, states);
+            return new InState(instance, Names());
         }
         // self == pA / self != pA: which instance acts.
         if (Peek == "self" && PeekAt(1) is "==" or "!=" && PeekAt(2) is { } who && IsIdent(who))
@@ -416,6 +436,8 @@ public sealed class ExprParser
             return new SelfIs([Next()], negated);
         }
         var left = Term();
+        // A field or parameter that is true or false stands for itself: `not unread`. The loader holds it to its type.
+        if (left is FieldRef or ParamRef && (Peek == null || !Comparisons.Contains(Peek))) return left;
         var op = Peek == null ? throw new ExprException("the expression ends early") : Next();
         if (!Comparisons.Contains(op))
             throw new ExprException($"expected a comparison or 'is'/'in' after '{Describe(left)}', found '{op}'");
@@ -423,11 +445,30 @@ public sealed class ExprParser
         return new Compare(op, left, right);
     }
 
-    private static string Describe(Expr e) => e switch
+    private List<string> Names()
+    {
+        Expect("(");
+        var names = new List<string> { Next() };
+        while (Peek == ",")
+        {
+            _i++;
+            names.Add(Next());
+        }
+        Expect(")");
+        return names;
+    }
+
+    /// <summary>A value as a list writes it: a number, a quoted string or a bare word.</summary>
+    internal static object Literal(string token) =>
+        long.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) ? n
+        : token.Length > 1 && token[0] == '\'' ? token[1..^1] : token;
+
+    internal static string Describe(Expr e) => e switch
     {
         FieldRef f => f.Instance == null ? f.Field : $"{f.Instance}.{f.Field}",
         Count c => $"count({c.Machine}, ...)",
         IntLit i => i.Value.ToString(CultureInfo.InvariantCulture),
+        ParamRef p => p.Name,
         _ => e.GetType().Name,
     };
 
@@ -470,7 +511,19 @@ public sealed class ExprParser
             if (states.Count == 0) throw new ExprException($"count({machine}) names no state");
             return new Count(machine, states);
         }
+        if (t == "if" && PeekAt(1) == "(")
+        {
+            _i += 2;
+            var condition = Implication();
+            Expect(",");
+            var then = Term();
+            Expect(",");
+            var otherwise = Term();
+            Expect(")");
+            return new If(condition, then, otherwise);
+        }
         _i++;
+        if (t is "true" or "false") return new BoolLit(t == "true");
         if (t.StartsWith('\'')) return new StrLit(t[1..^1]);
         if (long.TryParse(t, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n)) return new IntLit(n);
         if (t == "$instance") return new SelfName();

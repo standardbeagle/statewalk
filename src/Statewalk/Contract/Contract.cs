@@ -49,7 +49,9 @@ public static class ContractView
                 if (a.Follows) head += " [follows by itself]";
                 if (a.Fault) head += " [fault]";
                 sb.AppendLine(head + (a.Description == null ? "" : $": {a.Description}"));
-                sb.AppendLine($"      moves: {string.Join("; ", a.Moves.Select(mv => $"{mv.From} -> {mv.To}"))}");
+                if (a.Cases.Count == 0) sb.AppendLine($"      moves: {string.Join("; ", a.Moves.Select(mv => $"{mv.From} -> {mv.To}"))}");
+                foreach (var c in a.Cases)
+                    sb.AppendLine($"      {CaseText(c)}");
                 if (a.RequiresText != null) sb.AppendLine($"      {(a.RequiresWaits ? "waits until" : "requires")}: {a.RequiresText}");
                 foreach (var p in a.Params) sb.AppendLine($"      param {p.Name}: {Domain(p)}{(p.Refusal == null ? "" : $"; outside it: refused {p.Refusal}")}");
                 foreach (var op in a.DataOps) sb.AppendLine($"      data: {op}");
@@ -93,6 +95,9 @@ public static class ContractView
     }
 
     private const string Missing = "(not stated in the model)";
+
+    private static string CaseText(CaseDef c) =>
+        $"{(c.WhenText == null ? "else" : $"case {c.WhenText}")}: {string.Join("; ", new[] { c.To == null ? null : $"to {c.To}" }.OfType<string>().Concat(c.DataOps.Select(o => o.ToString())).Concat(c.Effects.Select(EffectText)).DefaultIfEmpty("changes nothing"))}";
 
     private static string EffectText(Effect e) =>
         e.Instance != null ? $"{e.Instance} {e.From} -> {e.To}" : $"every other {e.Machine} in {e.From} -> {e.To}";
@@ -183,6 +188,7 @@ public static class ContractView
                         ["effects"] = Arr(mv.Effects.Select(EffectText)),
                         ["surface"] = mv.Surface == null ? null : Arr(mv.Surface),
                     }).ToArray()),
+                    ["cases"] = a.Cases.Count == 0 ? null : Arr(a.Cases.Select(CaseText)),
                     ["effects"] = Arr(a.Effects.Select(EffectText)),
                     ["clock"] = a.Clock == null ? null : new JsonObject { ["by"] = a.Clock.By, ["to"] = a.Clock.To },
                     ["requires"] = a.RequiresText,

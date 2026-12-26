@@ -373,7 +373,7 @@ public static class Program
     {
         void Seen(int states, string what) => _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{what} explored"));
         var space = StateSpace.Explore(model, seen: n => Seen(n, ""));
-        return (space, model.HasData ? DataSpace.Explore(model, seen: n => Seen(n, " with data")) : null);
+        return (space, model.HasData && !model.Decides ? DataSpace.Explore(model, seen: n => Seen(n, " with data")) : null);
     }
 
     private static int Check(string[] argv)
@@ -390,7 +390,7 @@ public static class Program
         var files = new[] { ".tla", ".cfg", ".mmd" }.Select(x => Path.Combine(outDir, name + x)).ToList();
         File.WriteAllText(files[0], TlaExport.Module(model));
         File.WriteAllText(files[1], TlaExport.Config(model));
-        File.WriteAllText(files[2], MermaidExport.Render(model));
+        File.WriteAllText(files[2], MermaidExport.Render(model, space));
         var (t, p, r) = Coverage.Targets(space);
         var pt = Coverage.ParamTargets(model);
         var warnings = space.UnreachableMoves().Select(u => $"no reachable state enables {u}").ToList();
@@ -402,6 +402,11 @@ public static class Program
         o.WriteLine($"explored {space.States.Count} reachable states, {space.Edges.Count} steps{(space.Truncated ? " (truncated at the state limit)" : "")}");
         if (data != null)
             o.WriteLine($"explored {data.States.Count} reachable states with data, {data.Steps} steps, {data.OutOfBound} past a field's bound{(data.Truncated ? " (truncated at the state limit)" : "")}");
+        if (model.Decides)
+        {
+            var unread = model.DataSlots.Where((_, i) => !model.IsFact(i)).Select(s => $"{s.Field.Machine}.{s.Field.Name}").Distinct().ToList();
+            o.WriteLine($"  a state holds the fields a guard or rule reads{(unread.Count > 0 ? $"; nothing reads {string.Join(", ", unread)}, which only a run compares" : "")}{(space.OutOfBound > 0 ? $"; {space.OutOfBound} states past a field's bound" : "")}");
+        }
         o.WriteLine($"coverage targets: {t.Count} transitions, {p.Count} transition pairs, {r.Count} refusal probes{(pt.Count > 0 ? $", {pt.Count} parameter values" : "")}");
         foreach (var w in warnings) o.WriteLine($"warning: {w}");
         foreach (var v in violations)
@@ -626,6 +631,7 @@ public static class Program
         var a = Args.Parse(argv, ["--variant", "--unseen", "--limit"]);
         if (a.Positional.Count < 2) throw new UsageException("explain takes a model and the traces (files, or folders of *.jsonl)");
         var model = LoadModel(a.Positional[0], a["--variant"]);
+        if (model.Decides) throw new UsageException($"explain does not read a model whose guards or cases read data yet ({model.Name})");
         int Number(string option, int least, int otherwise) => a[option] is not { } text ? otherwise
             : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n >= least ? n
             : throw new UsageException($"{option} takes a whole number, {least} or more");

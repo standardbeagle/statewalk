@@ -16,7 +16,7 @@ public sealed record Probe(Step Step, string Reason, string InstanceState, strin
     /// <summary>True when the model says the product waits here (a guard marked <c>waits=#true</c> does not hold).</summary>
     public bool Waits => Reason == Wait;
 
-    public string Key => $"{Step.Action.Machine}.{Step.Action.Name} {Step.Instance}@{InstanceState} by {Role} ({Reason})";
+    public string Key => $"{Step.Action.Machine}.{Step.Action.Name} {Step.Instance}{(Step.Action.Bound == null ? "" : $" with {Step.Action.Bound}")}@{InstanceState} by {Role} ({Reason})";
 
     /// <summary>True when the role has no route to attempt the action (<c>no-route</c>): the probe is listed not checked, never sent.</summary>
     public bool NoRoute => Reason == "role" && Step.Action.NoRoute.Contains(Role);
@@ -34,14 +34,16 @@ public static class Refusals
     /// <summary>Why the model forbids a step in a world: state, guard, role, param or wait; null when it allows it. An attempt waits only when all else allows it.</summary>
     public static string? ReasonFor(Model.Model model, World world, Step step, IReadOnlyDictionary<string, string>? args = null)
     {
-        var st = world[model.IndexOf(step.Instance)];
-        if (Semantics.MoveFor(step.Action, st) == null) return "state";
+        // A value outside its domain of a parameter that decides: there is no telling which case it would be.
+        if (model.Bind(step.Action, args) is not { } action) return "param";
+        step = step with { Action = action };
+        if (Semantics.MoveIn(model, world, action, step.Instance) == null) return "state";
         if (!step.Action.RequiresWaits && !GuardHolds()) return "guard";
         if (step.Actor != null && !Semantics.ActorAllowed(model, step.Action, step.Actor)) return "role";
         if (Params.FirstOutOfDomain(step.Action, args) != null) return "param";
         return step.Action.RequiresWaits && !GuardHolds() ? Probe.Wait : null;
 
-        bool GuardHolds() => step.Action.Requires == null || step.Action.Requires.Holds(model, world, step.Instance);
+        bool GuardHolds() => Semantics.Allowed(model, world, step.Action, step.Instance);
     }
 
     /// <summary>
@@ -59,14 +61,18 @@ public static class Refusals
     private static IEnumerable<Probe> Attempts(Model.Model model, World world)
     {
         foreach (var m in model.Machines)
-        foreach (var a in m.Actions)
+        foreach (var declared in m.Actions)
+        foreach (var a in model.Bindings(declared))
         {
             if (a.Environment || a.Follows) continue;
+            var first = ReferenceEquals(a, model.Bindings(declared)[0]);
+            // Who may is no matter of what is asked: a role is tried with the first values the model allows there.
+            bool First(string instance) => model.Bindings(declared).First(b => Semantics.Enabled(model, world, b, instance)) is var b && ReferenceEquals(a, b);
             var allowedActors = Semantics.ActorsFor(model, a).ToList();
             var forbiddenRoles = model.Actors.Where(x => !a.AllowsRole(x.Role)).GroupBy(x => x.Role).Select(g => g.First()).ToList();
             if (a.Creates)
             {
-                var fresh = m.Instances.FirstOrDefault(inst => m.State(world[model.IndexOf(inst.Name)]).Unborn && Semantics.MoveFor(a, world[model.IndexOf(inst.Name)]) != null);
+                var fresh = m.Instances.FirstOrDefault(inst => m.State(world[model.IndexOf(inst.Name)]).Unborn && Semantics.MoveIn(model, world, a, inst.Name) != null);
                 if (fresh == null) continue;
                 var st = world[model.IndexOf(fresh.Name)];
                 if (!Semantics.Enabled(model, world, a, fresh.Name))
@@ -74,7 +80,7 @@ public static class Refusals
                     if (allowedActors.Count > 0 && !a.RequiresIsBound) yield return new Probe(new Step(a, fresh.Name, allowedActors[0].Name), a.RequiresWaits ? Probe.Wait : "guard", st, allowedActors[0].Role);
                     continue;
                 }
-                foreach (var actor in forbiddenRoles) yield return new Probe(new Step(a, fresh.Name, actor.Name), "role", st, actor.Role);
+                foreach (var actor in First(fresh.Name) ? forbiddenRoles : []) yield return new Probe(new Step(a, fresh.Name, actor.Name), "role", st, actor.Role);
                 continue;
             }
             foreach (var inst in m.Instances)
@@ -84,12 +90,12 @@ public static class Refusals
                 if (!Semantics.Enabled(model, world, a, inst.Name))
                 {
                     if (allowedActors.Count == 0) continue;
-                    var reason = Semantics.MoveFor(a, st) == null ? "state" : a.RequiresWaits ? Probe.Wait : "guard";
-                    if (reason == "guard" && a.RequiresIsBound) continue;
+                    var reason = Semantics.MoveIn(model, world, a, inst.Name) == null ? "state" : a.RequiresWaits ? Probe.Wait : "guard";
+                    if (reason == "guard" && a.RequiresIsBound || reason == "state" && !first && a.Cases.Count == 0) continue;
                     yield return new Probe(new Step(a, inst.Name, allowedActors[0].Name), reason, st, allowedActors[0].Role);
                     continue;
                 }
-                foreach (var actor in forbiddenRoles) yield return new Probe(new Step(a, inst.Name, actor.Name), "role", st, actor.Role);
+                foreach (var actor in First(inst.Name) ? forbiddenRoles : []) yield return new Probe(new Step(a, inst.Name, actor.Name), "role", st, actor.Role);
             }
         }
     }

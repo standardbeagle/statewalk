@@ -1,0 +1,67 @@
+// Signing in, with the account locked after three wrong passwords in a row. The states are not set by anybody: each is a
+// view of the account's fields. Shows fields with named values (one-of), ranges and flags, guards that read them, an
+// action's cases, and states with when=.
+//
+//   statewalk check samples/sign-in/sign-in.kdl --variants
+//   statewalk tlc samples/sign-in/sign-in.kdl
+
+model "sign-in"
+actor "olive" role="owner"
+actor "sam" role="support"
+actor "clock" role="time"
+
+machine "Account" {
+    field "wrong" type="int" min=0 max=3 description="wrong passwords in a row"
+    field "lock" one-of="none timed manual"
+    field "told" type="bool" description="the owner was told that the account is locked"
+    field "last" one-of="nothing right wrong" description="what the audit line shows; no rule reads it, so it adds no state"
+
+    state "Open" when="lock == none and wrong == 0"
+    state "Warned" when="lock == none and wrong > 0"
+    state "Locked" when="lock != none"
+
+    instance "olive-account"
+
+    action "sign-in" {
+        roles "owner"
+        param "password" one-of="right wrong"
+        requires "lock == none"
+        set "last" "password"
+        case "password == right" { set "wrong" 0; }
+        case "wrong >= 2" { add "wrong" 1; set "lock" "timed"; set "told" #true; }
+        else { add "wrong" 1; }
+        refusal "locked" reason="guard"
+    }
+    action "wait-out" environment=#true {
+        roles "time"
+        requires "lock == timed"
+        set "lock" "none"
+        set "wrong" 0
+        set "told" #false
+    }
+    action "hold" {
+        roles "support"
+        requires "lock != manual"
+        set "lock" "manual"
+        set "told" #true
+        refusal "already-held" reason="guard"
+    }
+    action "release" {
+        roles "support"
+        requires "self is Locked"
+        set "lock" "none"
+        set "wrong" 0
+        set "told" #false
+        refusal "not-locked" reason="guard"
+    }
+
+    invariant "three-wrong-lock-it" "wrong == 3 => lock != none"
+    invariant "a-locked-out-owner-is-told" "lock in (timed, manual) => told"
+}
+
+variant "never-locks" expect="three-wrong-lock-it" description="The third wrong password is counted like the others." {
+    remove "Account.sign-in" "case" "wrong >= 2"
+}
+variant "locks-in-silence" expect="a-locked-out-owner-is-told" {
+    remove "Account.hold" "set" "told"
+}

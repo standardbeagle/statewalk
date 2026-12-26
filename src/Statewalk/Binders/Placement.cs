@@ -64,7 +64,7 @@ public sealed class BinderSpace
         Binder = binder;
         Model = binder.Narrow(model);
         // A move its adapter has no surface for stays in the model (it is allowed, so no refusal is asked), and leads nowhere here.
-        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.MoveFor(s.Action, w[Model.IndexOf(s.Instance)])!.HasSurface(binder.Adapter));
+        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.HasSurface(s.Action, w[Model.IndexOf(s.Instance)], binder.Adapter));
         var taken = new Dictionary<string, Edge>(StringComparer.Ordinal);
         var touches = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var edges = new List<(Edge Edge, string Key)>();
@@ -97,7 +97,7 @@ public sealed class BinderSpace
         }
         Transitions = taken.Where(t => touches[t.Key].All(binder.CanObserve)).ToDictionary(StringComparer.Ordinal);
         Refusals = Coverage.RefusalProbes(Space).Where(p => !p.NoRoute && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
-        Waits = Coverage.WaitProbes(Space).Where(p => Semantics.MoveFor(p.Step.Action, p.InstanceState)!.HasSurface(binder.Adapter) && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
+        Waits = Coverage.WaitProbes(Space).Where(p => Semantics.HasSurface(p.Step.Action, p.InstanceState, binder.Adapter) && Semantics.Touches(Model, p.Step.Action).All(binder.CanObserve)).ToDictionary(p => p.Key, StringComparer.Ordinal);
         var able = Transitions.Values.Select(e => e.Step.Action).ToHashSet();
         Params = able.Where(a => Semantics.Touches(Model, a).All(binder.CanObserve)).SelectMany(a => a.Params.SelectMany(p => Statewalk.Model.Params.Variants(p).Select(v => Coverage.ParamKey(a, p, v.Value)))).ToHashSet(StringComparer.Ordinal);
         var invariants = new Dictionary<string, IReadOnlyDictionary<string, Edge>>(StringComparer.Ordinal);

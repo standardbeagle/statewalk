@@ -5,11 +5,11 @@ namespace Statewalk.Engine;
 /// <summary>One step of a path: an action performed on an instance, by an actor when one is chosen.</summary>
 public sealed record Step(ActionDef Action, string Instance, string? Actor = null)
 {
-    public override string ToString() => Actor == null ? $"{Action.Name} on {Instance}" : $"{Action.Name} on {Instance} as {Actor}";
+    public override string ToString() => $"{Action.Name} on {Instance}{(Actor == null ? "" : $" as {Actor}")}{(Action.Bound == null ? "" : $" with {Action.Bound}")}";
 
     /// <summary>The local transition this step makes: the acting instance's machine-level move.</summary>
     public string Label(Model.Model model, World before) =>
-        $"{Action.Machine}.{Action.Name}({Instance}): {before[model.IndexOf(Instance)]} -> {Semantics.MoveFor(Action, before[model.IndexOf(Instance)])?.To}";
+        $"{Action.Machine}.{Action.Name}({Instance}): {before[model.IndexOf(Instance)]} -> {Semantics.MoveIn(model, before, Action, Instance)?.To}";
 }
 
 public sealed record Edge(World From, Step Step, World To);
@@ -20,16 +20,80 @@ public sealed record Taken(World Before, Step Step, World After);
 /// <summary>The transition rules of a model: which steps are enabled and what they produce.</summary>
 public static class Semantics
 {
+    /// <summary>The declared move from a state; null for an action with cases, which has none.</summary>
     public static Move? MoveFor(ActionDef action, string state) => action.Moves.FirstOrDefault(m => m.From == state);
+
+    /// <summary>False only when the move from the state declares its surfaces and the adapter is none of them.</summary>
+    public static bool HasSurface(ActionDef action, string state, string? adapter) => MoveFor(action, state)?.HasSurface(adapter) != false;
+
+    /// <summary>
+    /// What the action does to the instance in this world, whether its requires holds or not: the move from its state, or the
+    /// first case that holds. Null when there is none, or when a case before it depends on something nobody has said. With
+    /// cases, an instance that is not born yet takes only the action that creates it.
+    /// </summary>
+    public static Move? MoveIn(Model.Model model, World world, ActionDef action, string instance)
+    {
+        var state = world[model.IndexOf(instance)];
+        if (action.Cases.Count == 0) return MoveFor(action, state);
+        if (model.Machine(action.Machine).Unborn(state) != action.Creates) return null;
+        var env = Env(model, world, action, instance);
+        for (var i = 0; i < action.Cases.Count; i++)
+        {
+            var c = action.Cases[i];
+            switch (c.When?.Eval(env) ?? true)
+            {
+                case true: return new Move(state, c.To ?? state, c.DataOps) { Effects = c.Effects, Case = i + 1 };
+                case false: continue;
+                default: return null;
+            }
+        }
+        return null;
+    }
+
+    private static WorldEnv Env(Model.Model model, World world, ActionDef action, string instance) => new(model, world, null, instance, action.Bound);
+
+    /// <summary>The world with the state of each instance whose states are views of its fields: "?" where not exactly one holds.</summary>
+    public static World Viewed(Model.Model model, World world)
+    {
+        for (var i = 0; i < model.Instances.Count; i++)
+            if (model.Machine(model.Instances[i].Machine) is { IsView: true } m)
+                world = world.With(i, Holding(model, m, world, i) is [var only] ? only : "?");
+        return world;
+    }
+
+    private static List<string> Holding(Model.Model model, MachineDef m, World world, int i)
+    {
+        var env = new WorldEnv(model, world, null, model.Instances[i].Name);
+        return [.. m.States.Where(s => s.When!.Holds(env)).Select(s => s.Name)];
+    }
+
+    /// <summary>
+    /// What makes a world one the model cannot mean, so that nothing goes on from it: an instance in no state or in two, or a
+    /// field outside its range. Null when there is nothing.
+    /// </summary>
+    public static (string Kind, string Rule)? Unfit(Model.Model model, World world)
+    {
+        if (world.Facts == null) return null;
+        for (var i = 0; i < model.DataSlots.Count; i++)
+            if (world.Facts[i] is long n && model.DataSlots[i].Field is { Min: not null } f && (n < f.Min || n > f.Max))
+                return ("range", $"{f.Machine}.{f.Name} stays within {f.Min} to {f.Max}");
+        for (var i = 0; i < world.Count; i++)
+            if (world[i] == "?" && model.Machine(model.Instances[i].Machine) is { IsView: true } m)
+                return ("view", Holding(model, m, world, i) is { Count: > 1 } several ? $"{m.Name} is in one state, not in {string.Join(" and ", several)}" : $"{m.Name} is always in one of its states");
+        return null;
+    }
 
     /// <summary>True when the model lets this action act on the instance in this world (ignoring who acts).</summary>
     public static bool Enabled(Model.Model model, World world, ActionDef action, string instance)
     {
         var i = model.IndexOf(instance);
         if (i < 0 || model.Instances[i].Machine != action.Machine) return false;
-        if (MoveFor(action, world[i]) == null) return false;
-        return action.Requires == null || action.Requires.Holds(model, world, instance);
+        return MoveIn(model, world, action, instance) != null && Allowed(model, world, action, instance);
     }
+
+    /// <summary>Whether the action's requires holds.</summary>
+    public static bool Allowed(Model.Model model, World world, ActionDef action, string instance) =>
+        action.Requires == null || action.Requires.Holds(Env(model, world, action, instance));
 
     public static bool ActorAllowed(Model.Model model, ActionDef action, string actor) =>
         model.Actor(actor) is { } a && action.AllowsRole(a.Role);
@@ -55,7 +119,7 @@ public static class Semantics
         var taken = new List<Taken> { new(world, new Step(action, instance), Move(model, world, action, instance)) };
         if (!model.HasFollows) return taken;
         var been = new HashSet<World> { taken[0].After };
-        while (Following(model, taken[^1].After).FirstOrDefault() is { } next)
+        while (GoesOn(model, taken[^1].After) && Following(model, taken[^1].After).FirstOrDefault() is { } next)
         {
             var before = taken[^1].After;
             taken.Add(new Taken(before, next, Move(model, before, next.Action, next.Instance)));
@@ -63,6 +127,9 @@ public static class Semantics
         }
         return taken;
     }
+
+    /// <summary>False where the search ends: a field is past its range or its bound.</summary>
+    private static bool GoesOn(Model.Model model, World world) => world.Facts == null || Unfit(model, world) == null && DataSemantics.InBound(model, world.Facts);
 
     /// <summary>The actions that would follow in a world, in declaration order. None in a world a step ends in.</summary>
     public static IEnumerable<Step> Following(Model.Model model, World world)
@@ -105,8 +172,9 @@ public static class Semantics
     internal static World Move(Model.Model model, World world, ActionDef action, string instance)
     {
         var i = model.IndexOf(instance);
-        var next = world.With(i, MoveFor(action, world[i])!.To);
-        foreach (var e in action.EffectsFrom(world[i]))
+        var move = MoveIn(model, world, action, instance)!;
+        var next = world.With(i, move.To);
+        foreach (var e in action.Effects.Concat(move.Effects))
         {
             if (e.Instance != null)
             {
@@ -119,14 +187,15 @@ public static class Semantics
                     if (j != i && model.Instances[j].Machine == e.Machine && world[j] == e.From) next = next.With(j, e.To);
             }
         }
-        return next;
+        return world.Facts is { } facts ? Viewed(model, next.With(DataSemantics.Move(model, world, facts, action, instance, action.Bound, null))) : next;
     }
 
     /// <summary>Every step the model enables in a world, in declaration order (machines, actions, instances). What only follows is no step.</summary>
     public static IEnumerable<Step> EnabledSteps(Model.Model model, World world)
     {
         foreach (var m in model.Machines)
-        foreach (var a in m.Actions.Where(a => !a.Follows))
+        foreach (var declared in m.Actions.Where(a => !a.Follows))
+        foreach (var a in model.Bindings(declared))
         foreach (var inst in m.Instances)
             if (Enabled(model, world, a, inst.Name) && ActorsFor(model, a).Any())
                 yield return new Step(a, inst.Name);
@@ -175,7 +244,7 @@ public static class Semantics
 
     /// <summary>The machines an action may change, whichever of its moves is taken: those a refusal of it has to leave alone.</summary>
     public static HashSet<string> Touches(Model.Model model, ActionDef action) =>
-        action.Moves.SelectMany(m => Touches(model, action, m.From)).Append(action.Machine).ToHashSet(StringComparer.Ordinal);
+        action.Moves.Select(m => m.From).Concat(action.Cases.Count > 0 ? [""] : []).SelectMany(from => Touches(model, action, from)).Append(action.Machine).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>False when a machine's rule has no instance to hold for in this world: none exists yet.</summary>
     public static bool HasSubject(Model.Model model, InvariantDef inv, World world) =>
@@ -229,6 +298,9 @@ public sealed class StateSpace
     public List<Violation> Violations { get; } = [];
     public bool Truncated { get; private set; }
 
+    /// <summary>Worlds a field's <c>bound</c> ended the search at.</summary>
+    public int OutOfBound { get; private set; }
+
     private StateSpace(Model.Model model) => Model = model;
 
     /// <summary>Explores the model; with <paramref name="can"/>, only by the steps it lets through (what one binder is able to do).</summary>
@@ -247,8 +319,18 @@ public sealed class StateSpace
             var w = queue.Dequeue();
             space.States.Add(w);
             if (space.States.Count % 256 == 0) seen?.Invoke(space.States.Count);
+            if (Semantics.Unfit(model, w) is { } unfit)
+            {
+                if (brokenSeen.Add(unfit.Rule)) space.Violations.Add(new Violation(unfit.Kind, unfit.Rule, w, space.PathTo(w)));
+                continue;
+            }
             foreach (var inv in Semantics.Broken(model, w))
                 if (brokenSeen.Add(inv.Name)) space.Violations.Add(new Violation("invariant", inv.Name, w, space.PathTo(w)));
+            if (w.Facts != null && !DataSemantics.InBound(model, w.Facts))
+            {
+                space.OutOfBound++;
+                continue;
+            }
             var any = false;
             foreach (var step in Semantics.EnabledSteps(model, w))
             {
@@ -299,27 +381,45 @@ public sealed class StateSpace
     /// <summary>Declared moves no reachable world enables: dead model text worth a look.</summary>
     public IEnumerable<string> UnreachableMoves()
     {
-        var seen = LocalTransitions().Select(t => (t.Machine, t.Action, t.From)).ToHashSet();
+        var all = LocalTransitions();
+        var seen = all.Select(t => (t.Machine, t.Action, t.From)).ToHashSet();
+        var taken = all.Select(t => (t.Machine, t.Action, t.Case)).ToHashSet();
         foreach (var m in Model.Machines)
         foreach (var a in m.Actions)
         foreach (var mv in a.Moves)
             if (!seen.Contains((m.Name, a.Name, mv.From)))
                 yield return $"{m.Name}.{a.Name}: {mv.From} -> {mv.To}";
+        foreach (var m in Model.Machines)
+        foreach (var a in m.Actions)
+        for (var i = 0; i < a.Cases.Count; i++)
+            if (!taken.Contains((m.Name, a.Name, i + 1)))
+                yield return $"{m.Name}.{a.Name}: {a.Cases[i]}";
     }
 }
 
 /// <summary>A transition at the level a reader thinks in: an action taking one instance from a state to a state.</summary>
 public sealed record LocalTransition(string Machine, string Action, string Instance, string From, string To)
 {
+    /// <summary>What the action's deciding parameters were bound to; empty when none decides.</summary>
+    public string With { get; init; } = "";
+
+    /// <summary>The number of the case taken, from 1; 0 for a move.</summary>
+    public int Case { get; init; }
+
     public static LocalTransition Of(Model.Model model, World before, Step step)
     {
         var from = before[model.IndexOf(step.Instance)];
-        return new LocalTransition(step.Action.Machine, step.Action.Name, step.Instance, from, Semantics.MoveFor(step.Action, from)!.To);
+        if (!model.Decides) return new LocalTransition(step.Action.Machine, step.Action.Name, step.Instance, from, Semantics.MoveFor(step.Action, from)!.To);
+        return new LocalTransition(step.Action.Machine, step.Action.Name, step.Instance, from, Semantics.Move(model, before, step.Action, step.Instance)[model.IndexOf(step.Instance)])
+        {
+            With = step.Action.Bound?.ToString() ?? "",
+            Case = Semantics.MoveIn(model, before, step.Action, step.Instance)!.Case,
+        };
     }
 
     /// <summary>The step's own transition, then those that follow it.</summary>
     public static IReadOnlyList<LocalTransition> All(Model.Model model, World before, Step step) =>
         !model.HasFollows ? [Of(model, before, step)] : [.. Semantics.Take(model, before, step.Action, step.Instance).Select(t => Of(model, t.Before, t.Step))];
 
-    public override string ToString() => $"{Action} {Instance}: {From} -> {To}";
+    public override string ToString() => $"{Action} {Instance}{(With.Length == 0 ? "" : $" with {With}")}: {From} -> {To}{(Case == 0 ? "" : $" (case {Case})")}";
 }
