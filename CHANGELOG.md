@@ -7,6 +7,10 @@
   something reads into each state and leave the others out. Models that use none of this are read, checked and exported as before.
 - **Records can refer to each other.** `ref="Runner"` on a field or a param, reads through it (`on.used`), `any`, `all`, `count` and `sum` over
   records with `where`, `let` for an expression with a name, `change` for other records, starting values per instance, and `when=` on a refusal.
+- **A rule can read who acts.** `requires "actor != submitter"`, with `ref="actor"` for a field that holds a name.
+- **Models can share record types.** `record` is a machine that only holds data; `include "notice.kdl"` reads those of another file.
+- **Several binders can work as one: `configuration` in `binders.kdl`.** `bind` says what each step needs and gives (ids, sessions), and a flow that
+  lacks something is reported before a driver starts. `cast` and `data` run the scenarios for several people and rows, every two together once.
 
 ## 1.7.0 (2026-12-26)
 

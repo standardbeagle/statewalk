@@ -79,43 +79,66 @@ becomes the model: the product would be graded against itself. Traces are drawn 
 
 ## Shared record types
 
-Models share a record type: its fields, identity and references, with its binding. They do not share lifecycles: templates were
+Built. Models share a record type: its fields and references, with its binding. They do not share lifecycles: templates were
 [measured](binders.md#templates) and dropped.
+
+```kdl
+// notice.kdl
+record "Notice" { field "standing" type="int" min=0 max=2 observe="how many notices stand in the inbox" }
+// each model
+include "notice.kdl"
+```
+
+A `record` is a machine without states and actions, and an included file holds nothing else. Its binding is a binder that only looks at it, which every
+model's configuration can use.
+
+## Who acts
+
+Built. `actor` in a guard, a case or a value is the name of whoever performs the action, and `ref="actor"` is a field that holds one:
+`requires "actor != submitter"`. Without it, a rule such as "nobody approves their own week" needs an instance for each person that
+stands for nobody in the product.
 
 ## Node bindings
 
-A binding belongs to a node of the flow and says what it needs and what it gives. statewalk connects them, and `check` finds a flow that lacks
-something before anything runs.
+Built, in `binders.kdl`, since a model never names an implementation. A binding belongs to a step or to a look at a record and says what it needs and
+what it gives. statewalk connects them, and finds a flow that lacks something before a driver starts.
 
 ```kdl
-bind "Order.create"  { needs "as: Session" "tenant: Tenant"; gives "order: Order" }
-bind "Order.approve" { needs "as: Session" "order: Order" }
-
-run "order-life" {
-    cast "creator"  "owner" "colleague"
-    cast "approver" "owner" "colleague" "other-tenant" "anonymous"
-    data "orders.json"
+binder "api" driver="..." {
+    performs "Week.*"
+    observes "Week"
+    bind "reset" { gives "actor.session"; }
+    bind "Week.create" { needs "actor.session"; gives "self.id"; }
+    bind "Week" { needs "self.id"; }
 }
+cast "approver" "colleague" "team-lead"
+data "weeks.json"
 ```
 
 - Nodes pass on identities (ids, sessions, version tokens), never expected values. What a record should hold comes from the model, what it does
   hold is read fresh. Otherwise a wrong value from one node confirms itself in the next.
+- A value belongs to who acts, to the record acted on or to the one a parameter names. That is what a name says (`actor.session`, `self.id`), in place of a type.
 - A binding reports fields and statewalk derives the state name, so a renamed or split state does not touch the driver.
 - When a node fails, the nodes that need its result are not checked. One fault gives one failure.
-- The same diagram runs for each cast and data row, and the model says what each may do. Every role is tried on every arrow, every row runs once,
-  the rest is covered in pairs, and the report lists what was left out.
-- A row or a result changes the path only through a guard in the model, never in a driver.
+- The scenarios run for each cast and each row, every two of them together at least once, and the report says how many combinations it left out.
+  People whom the model treats differently are actors with roles of their own; a cast is for people it must treat alike.
+- A row or a result changes the path only through the model: a row gives starting values and parameters, never an expectation.
 
 ## Configurations
 
-A configuration says which binding serves each node and what stands behind it: domain code with a simulated database, a real server on one of its
+Built. A configuration says which binder serves each step and look: domain code with a simulated database, a real server on one of its
 databases, or a browser. One flow can mix them. The validations are written once.
 
+```kdl
+configuration "simulated" { use "domain"; use "inbox"; }
+configuration "server"    { use "browser" "Week.approve"; use "api"; use "inbox"; }
+```
+
 - A simulated part runs through the same model as the real one. Where the two differ, results from it do not count.
-- A pass counts for its configuration only. The report is a table of obligation by configuration.
-- **Choice by change** (testwalk's work; statewalk names the obligations and where each can be proven). Each run records which code an obligation
-  touched, per configuration. A change selects those, its kind picks the configuration, and an unclear reach (shared code, settings, migrations, a changed
-  model) runs more. The full set runs at merge and release and counts what the choice would have missed.
+- A pass counts for its configuration only. `place` lists every obligation once for each configuration.
+- **Choice by change** (testwalk's work, not approved yet; statewalk names the obligations and where each can be proven). Each run records which code an
+  obligation touched, per configuration. A change selects those, its kind picks the configuration, and an unclear reach (shared code, settings, migrations, a
+  changed model) runs more. The full set runs at merge and release and counts what the choice would have missed.
 
 ## Fast and honest
 

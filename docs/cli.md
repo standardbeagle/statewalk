@@ -85,6 +85,38 @@ place "refusal" reason="role" at="api"
 An action that follows others (`follows=#true`) is nobody's to perform: `performs "Machine.*"` leaves it out, and naming it is an input error.
 Its transitions go to a binder that performs the step it follows and observes everything that changes.
 
+#### Configurations
+
+```kdl
+binder "domain" driver="python3 weeks_driver.py domain" {
+    performs "Week.*"
+    observes "Week"
+    bind "reset" { gives "actor.session" "Week.store" "Notice.store"; }
+    bind "Week.*" { needs "actor.session"; }
+}
+binder "page" driver="python3 weeks_driver.py page" { performs "Week.approve"; observes "Week"; bind "Week.approve" { needs "actor.session" "self.store"; }; }
+binder "inbox" driver="python3 weeks_driver.py inbox" { observes "Notice"; bind "Notice" { needs "self.store"; }; }
+
+configuration "mixed" { use "page" "Week.approve"; use "domain"; use "inbox"; }
+
+cast "bob" "team-lead" "owner"
+data "weeks.json"
+```
+
+- **`configuration`** makes one binder of several. Each step goes to the first `use` that serves it, each look to the first that observes the machine.
+  `use` takes the actions it serves there; without any, all its binder performs. Run it by its name: `--binder mixed`.
+- What a configuration showed counts for it alone. `place` lists every obligation once for each configuration, and binders that are part of one are not
+  listed by themselves. `place` rules are for binders on their own.
+- **`bind`** says what a step, a look at a machine, or the reset needs and gives. A value belongs to who acts (`actor.session`), to the record acted
+  on (`self.id`) or to the one a param names (`on.id`). A reset gives values of `actor` or of a machine, one for each of its records.
+  Pass on ids, sessions and tokens only. What a record should hold comes from the model, and a look gives nothing.
+- A step that needs what nothing before it gave, on any path of the model, is an input error (exit 2) before a driver starts, with the path.
+- **`cast`** says who of the product's people play an actor. **`data`** names a JSON list of objects beside the binders file. Every player and every row
+  runs at least once, and so does every two of them together. The run says how many more combinations it leaves out.
+- In a row, `"w1.hours": 0` is what a record starts with and `"Week.submit.hours": 0` a param's default, so the model says what follows from them.
+  Any name without a dot is the driver's alone. A record of the model with a field it does not have is an input error.
+- `run --variants` takes the first player of each cast and no row. `serve` runs no casts and rows: with more than one pass it is a usage error.
+
 ### Testing a driver by variants
 
 `statewalk run <model.kdl> --variants` with `--driver` (and `--adapter`), or with `--binders` and `--binder`, asks whether the driver would
@@ -483,6 +515,11 @@ JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it
 `observe {machine, instance}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
 `refused` (`code`, `uncoded`), `waiting`, `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
+
+- **given** and **gives** carry what a binder's `bind` declares. `perform` and `observe` have `given`, by the declared names
+  (`{"actor.session": "..."}`). A `done`, and the `ok` to a reset, answer with `gives`; at a reset the names are the records' and actors' own
+  (`{"ann.session": "...", "w1.store": "..."}`). A value declared and not given, or given and not declared, is a fault. A later part's reset has `given` too.
+- **cast** and **row** come with a reset: `{"bob": "owner"}`, and the row as the file has it. Every part of a configuration gets them.
 
 - **reset** may answer `unsupported` when the build cannot set up the fixture: the scenario is
   `not_checked` (`fixture-unsupported`), not an error. A fault stays an error.

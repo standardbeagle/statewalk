@@ -191,6 +191,11 @@ Here is what the model language covers:
   - `let "used" "sum(Job.cores where runner == self)"` in a machine names an expression, which is then read like a field: `used`, `on.used`.
   - `change "on" { to "Down"; }` changes the record a reference names, and `change "Job" where="runner == self" { to "Waiting"; set "runner" "none"; }`
     every other record that fits. It stands in an action or a case. A value reads the acting record, or with `it.` the one changed.
+- **Who acts.** `actor` is the name of whoever performs the action: `requires "actor != submitter"`. `field "submitter" ref="actor"` holds such
+  a name, or `none`. `check` then tries the action as every actor whose role allows it, and `run --refusals` tries the one the guard stops.
+- **Records that models share.** `record "Notice" { field ... }` is a machine that only holds data: no states, no actions, and one instance with
+  its name in lower case (`notice`) unless it lists others. `include "notice.kdl"` reads the records of a file beside the model.
+  An included file holds nothing else: models share what a thing is, not what happens to it.
 - **`eventually "name" "expression" within=N`**, at the top level, says what comes true again in the end: from every reachable world, once
   nothing marked `fault=#true` happens any more, every way on gets there in at most N steps.
 
@@ -211,7 +216,7 @@ Here is what the model language covers:
   - field reads, literals, `+` and the value forms above. An expression that reads a value nobody knows
     (a field the driver did not report) neither holds nor breaks.
 
-`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, and records that refer to each other, in `samples/runners/runners.kdl`. `statewalk contract <model>` prints the parts a product builder
+`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, records that refer to each other, in `samples/runners/runners.kdl`, and who acts, in `samples/weeks/weeks.kdl`. `statewalk contract <model>` prints the parts a product builder
 or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
 controls, and the roles with no route.
 
@@ -307,7 +312,8 @@ for a state with a deadline.
 A model never says how the product is reached. A `binders.kdl` lists the ways, cheapest first, each with its driver, the actions it
 performs and the machines it observes. `statewalk place` sends every transition, refusal, parameter value and invariant to the first
 binder that can check it, and lists what no run has checked and what no binder can. `statewalk run --binder api` then
-runs only what is placed there, and each action once through that layer. `statewalk run --variants` tests the driver itself: on the path
+runs only what is placed there, and each action once through that layer. A `configuration` in that file joins several binders into one way in, and they hand
+each other ids and sessions; `cast` and `data` run the scenarios for several people and rows (`samples/weeks/binders.kdl`). `statewalk run --variants` tests the driver itself: on the path
 where a variant breaks its rule, a driver that looks at the product must report a mismatch. Try it with `samples/order/binders.kdl`; the details are in
 [docs/cli.md](docs/cli.md) and [docs/design/binders.md](docs/design/binders.md).
 
