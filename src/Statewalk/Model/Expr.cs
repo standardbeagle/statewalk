@@ -156,6 +156,9 @@ public sealed record Count(string Machine, IReadOnlyList<string> States) : Expr
 /// <summary>A field read: <c>minutes</c> (self's) or <c>entryP.minutes</c>.</summary>
 public sealed record FieldRef(string? Instance, string Field) : Expr
 {
+    /// <summary>Written with whose field it is (<c>it.size</c>, <c>on.size</c>): then it is a field and never a parameter with the same name.</summary>
+    public bool Named { get; init; }
+
     public override object Eval(IEnv env) => env.FieldOf(Instance, Field);
 
     public override IEnumerable<(string, string, string?)> Names() => [("field", Field, Instance)];
@@ -566,6 +569,8 @@ public sealed class ExprParser
         Count c => $"count({c.Machine}, ...)",
         IntLit i => i.Value.ToString(CultureInfo.InvariantCulture),
         ParamRef p => p.Name,
+        StrLit s => s.Value,
+        BoolLit b => b.Value ? "true" : "false",
         _ => e.GetType().Name,
     };
 
@@ -662,7 +667,7 @@ public sealed class ExprParser
             "param" => new ParamRef(tail),
             "reported" => new ReportedRef(tail),
             "self" => new FieldRef(null, tail),
-            _ => new FieldRef(head, tail),
+            _ => new FieldRef(head, tail) { Named = head == "it" },
         };
     }
 }

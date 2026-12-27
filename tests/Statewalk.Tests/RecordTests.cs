@@ -118,10 +118,11 @@ public class RecordTests
     [Fact]
     public void A_read_through_a_reference_that_is_none_is_a_fault_in_the_model()
     {
+        const string Read = " reads through a reference that is none", Change = Read + ", or changes through one that is none or names the acting record itself";
         Violation One(string from, string to) => Assert.Single(StateSpace.Explore(Models.Load(System.IO.File.ReadAllText(File).Split("variant \"books")[0].Replace(from, to))).Violations, v => v.Kind == "none");
-        Assert.Equal("invariant a-running-job-has-a-runner-that-is-up reads through a reference that is none", One("self is Running => runner != none and runner is Up", "runner is Up or self is not-running".Replace("self is not-running", "self is Waiting")).Rule);
-        Assert.Equal("Job.ends reads through a reference that is none", One("move from=\"Running\" to=\"Done\" { set \"runner\" \"none\"; }", "requires \"runner is Up\"\n case \"self is Running\" { to \"Done\"; }").Rule);
-        Assert.Equal("Job.ends reads through a reference that is none", One("move from=\"Running\" to=\"Done\" { set \"runner\" \"none\"; }", "case \"self is Waiting\" { change \"runner\" { set \"cores\" 1; }; }").Rule);
+        Assert.Equal("invariant a-running-job-has-a-runner-that-is-up" + Read, One("self is Running => runner != none and runner is Up", "runner is Up or self is not-running".Replace("self is not-running", "self is Waiting")).Rule);
+        Assert.Equal("Job.ends" + Read, One("move from=\"Running\" to=\"Done\" { set \"runner\" \"none\"; }", "requires \"runner is Up\"\n case \"self is Running\" { to \"Done\"; }").Rule);
+        Assert.Equal("Job.ends" + Change, One("move from=\"Running\" to=\"Done\" { set \"runner\" \"none\"; }", "case \"self is Waiting\" { change \"runner\" { set \"cores\" 1; }; }").Rule);
     }
 
     [Fact]

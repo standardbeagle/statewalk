@@ -3,7 +3,7 @@
 Status: accepted on 26 December 2026. The trial that could stop it is over (see "The trial"), and the language was kept. **It is new and may still
 change:** a later minor release can rename or alter a form, and the changelog will say so. Models that use none of it are not affected.
 Built: records, cases, references, sets, who acts, shared records, bindings and configurations. Not built, and only a sketch below: lists, taking one member out of
-a set, `flow`, any view but a state, and the comparison with product tables. The README's model section is the reference. It builds on
+a set, `flow`, any view but a state, finding states that behave the same, naming the field that costs most, and the comparison with product tables. The README's model section is the reference. It builds on
 [binders](binders.md) and [variants](variants.md).
 
 A model is a small world of typed records. An action is a guarded change to that world. States, diagrams, flows, tests and docs are views of it.
@@ -81,7 +81,7 @@ becomes the model: the product would be graded against itself. Traces are drawn 
 
 - **They look the same:** one view, or `observe-as`.
 - **They differ only in which copy is which:** interchangeable copies count once.
-- **They behave the same from here on:** `check` reports them and never merges them silently. A rule may tell them apart, or the product should
+- **They behave the same from here on** (not built): `check` reports them and never merges them silently. A rule may tell them apart, or the product should
   and the model forgot it. In the rewritten `runaway` model 17 worlds have 12 behaviours.
 
 ## Shared record types
@@ -150,7 +150,7 @@ configuration "server"    { use "browser" "Week.approve"; use "api"; use "inbox"
 ## Fast and honest
 
 - A field that no guard, rule or view reads adds no worlds; the runner still compares it.
-- `check` names the field that costs most. A search that was cut short never passes.
+- `check` names the field that costs most (not built). A search that was cut short never passes.
 - Scenarios cover every case, each condition true and false, and the edges of each range. They do not grow with the number of worlds.
 - Everything exports to TLA+ and TLC finds the same number of distinct worlds. That is why there is no embedded code and no clock type.
 - Existing models and drivers keep working unchanged.

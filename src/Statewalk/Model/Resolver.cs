@@ -72,8 +72,12 @@ internal sealed class Resolver(Model model, List<string> problems)
                     var when = reference != null
                         ? new If(Is(reference.Value.Expr, o.Name), new BoolLit(true), new If(Is(reference.Value.Expr, "none"), new NoneRead(c.Target), new BoolLit(false)))
                         : Exists(of, o, c.Where == null ? new BoolLit(true) : Condition(c.Where, here), "and");
-                    // The acting record changes itself with to and set.
-                    if (of.Name == scope.Machine!.Name) when = new Logic("and", new SelfIs([o.Name], Negated: true), when);
+                    // The acting record changes itself with to and set. A reference that names it is a fault of the model, as one that names none is: passed
+                    // over, what the change says would be lost without a word.
+                    if (of.Name == scope.Machine!.Name)
+                        when = reference == null
+                            ? new Logic("and", new SelfIs([o.Name], Negated: true), when)
+                            : new If(new SelfIs([o.Name]), new If(new InSet(reference.Value.Expr, [o.Name, "none"]), new NoneRead(c.Target), new BoolLit(false)), when);
                     if (c.To != null) effects.Add(new Effect(o.Name, null, "", c.To) { When = when });
                     foreach (var op in c.DataOps)
                     {
@@ -130,11 +134,22 @@ internal sealed class Resolver(Model model, List<string> problems)
             return e.Op switch
             {
                 "count" => new If(holds, new IntLit(1), new IntLit(0)),
-                "sum" => new If(holds, Names(new FieldRef("it", e.Field!), here), new IntLit(0)),
+                "sum" => new If(holds, Number(e, Names(new FieldRef("it", e.Field!) { Named = true }, here), here), new IntLit(0)),
                 _ => holds,
             };
         }).ToList();
         return each.Aggregate((l, r) => e.Op switch { "any" => new Logic("or", l, r), "all" => new Logic("and", l, r), _ => new Plus(l, r) });
+    }
+
+    private Expr Number(Over sum, Expr read, Scope scope)
+    {
+        if (KindOf(read, scope) is not (null or Kind.Number)) Once($"{scope.Where}: sum adds up numbers, and '{sum.Machine}.{sum.Field}' is none");
+        return read;
+    }
+
+    private void Once(string problem)
+    {
+        if (!problems.Contains(problem)) problems.Add(problem);
     }
 
     private Expr Value(MachineDef m, DataOp op, Scope scope)
@@ -193,9 +208,12 @@ internal sealed class Resolver(Model model, List<string> problems)
                 var looked = model.Machine(scope.It.Machine);
                 if (looked.Field(f.Field) != null) return new FieldRef(scope.It.Name, f.Field);
                 if (looked.Lets.FirstOrDefault(l => l.Name == f.Field) is { } itsLet) return Let(itsLet, looked, scope.It.Name, scope);
-                return Asked(f.Field, scope) ? new ParamRef(f.Field) : e;
+                if (!Asked(f.Field, scope)) return e;
+                if (!f.Named) return new ParamRef(f.Field);
+                Once($"{scope.Where}: a {looked.Name} has no field and no let '{f.Field}'; the param is written {f.Field}, without what stands before it");
+                return new NoneRead(f.Field);
             case FieldRef { Instance: { } through } f when through is not ("self" or "it") && Reference(through, scope) is { } reference:
-                return Through(reference, through, o => Names(new FieldRef("it", f.Field), scope with { It = o }));
+                return Through(reference, through, o => Names(new FieldRef("it", f.Field) { Named = true }, scope with { It = o }));
             case FieldRef { Instance: { } named } f when model.IndexOf(named) >= 0 && model.MachineOf(named) is var its && its.Field(f.Field) == null && its.Lets.FirstOrDefault(l => l.Name == f.Field) is { } namedLet:
                 return Let(namedLet, its, named, scope);
             case FieldRef { Instance: null } f when scope.Self != null && scope.Machine?.Field(f.Field) != null:
@@ -218,7 +236,8 @@ internal sealed class Resolver(Model model, List<string> problems)
             case Plus p:
                 return new Plus(Names(p.Left, scope), Names(p.Right, scope));
             case If i:
-                return new If(Condition(i.Condition, scope), Names(i.Then, scope), Names(i.Else, scope));
+                var (whenSo, whenNot) = Alike(i.Then, Names(i.Then, scope), i.Else, Names(i.Else, scope), scope);
+                return new If(Condition(i.Condition, scope), whenSo, whenNot);
             case Compare c:
                 var (left, right) = (Names(c.Left, scope), Names(c.Right, scope));
                 if ((SetOf(left, scope) ?? SetOf(right, scope)) is { } all)
@@ -227,6 +246,10 @@ internal sealed class Resolver(Model model, List<string> problems)
                     var of = ExprParser.Describe(SetOf(left, scope) == null ? right : left);
                     return c with { Left = Held(c.Left, all, of, scope), Right = Held(c.Right, all, of, scope) };
                 }
+                if (c.Op is not ("==" or "!="))
+                    foreach (var (side, said) in new[] { (left, c.Left), (right, c.Right) })
+                        if (KindOf(side, scope) is Kind.Word or Kind.Flag) Once($"{scope.Where}: '{ExprParser.Describe(said)}' is no number, and '{c.Op}' compares numbers");
+                (left, right) = Alike(c.Left, left, c.Right, right, scope);
                 if (ChoicesOf(left, scope) is { } ofLeft) return c with { Left = left, Right = Word(c.Right, ofLeft, ExprParser.Describe(left), scope) };
                 if (ChoicesOf(right, scope) is { } ofRight) return c with { Left = Word(c.Left, ofRight, ExprParser.Describe(right), scope), Right = right };
                 return c with { Left = Flag(left, right, scope), Right = Flag(right, left, scope) };
@@ -239,11 +262,67 @@ internal sealed class Resolver(Model model, List<string> problems)
     private Expr Flag(Expr e, Expr beside, Scope scope) =>
         e is BoolLit b && beside is ParamRef p && Param(p, scope)?.Type == "bool" ? new StrLit(b.Value ? "true" : "false") : e;
 
-    private InSet Set(Expr target, IReadOnlyList<object> values, Scope scope)
+    private enum Kind { Number, Flag, Word, Text }
+
+    /// <summary>What sort of value an expression has here, or null when that cannot be told (a word not read yet).</summary>
+    private Kind? KindOf(Expr e, Scope scope) =>
+        e is ParamRef p && Param(p, scope)?.Type == "bool" || e is If i && (KindOf(i.Then, scope) == Kind.Flag || KindOf(i.Else, scope) == Kind.Flag) ? Kind.Flag
+        : ChoicesOf(e, scope) != null ? Kind.Word
+        : Values.TypeOf(e, model, scope.Machine?.Name, scope.Action) switch { "int" => Kind.Number, "bool" => Kind.Flag, "string" => Kind.Text, _ => null };
+
+    /// <summary>What is true or false as just that: a parameter holds the word a scenario writes.</summary>
+    private Expr Truth(Expr e, Scope scope) => e switch
     {
+        ParamRef p when Param(p, scope)?.Type == "bool" => new Compare("==", p, new StrLit("true")),
+        If i => i with { Then = Truth(i.Then, scope), Else = Truth(i.Else, scope) },
+        _ => e,
+    };
+
+    /// <summary>
+    /// Two values that stand beside each other, brought to one form. Two of different sorts are never equal, so a rule that compares them says nothing:
+    /// that is a problem of the model, not a comparison that never holds.
+    /// </summary>
+    private (Expr Left, Expr Right) Alike(Expr saidLeft, Expr left, Expr saidRight, Expr right, Scope scope)
+    {
+        var (l, r) = (KindOf(left, scope), KindOf(right, scope));
+        if (l == null || r == null) return (left, right);
+        if (l == Kind.Flag && r == Kind.Flag) return left is ParamRef && right is ParamRef or BoolLit || right is ParamRef && left is BoolLit ? (left, right) : (Truth(left, scope), Truth(right, scope));
+        // A parameter compared with the word it holds.
+        static bool Written(Expr flag, Expr text) => flag is ParamRef && text is StrLit { Value: "true" or "false" };
+        if (Written(left, right) || Written(right, left)) return (left, right);
+        // What models before parameters and choices could say is read as it always was; Word tells of a number that is no value of a choice.
+        var isNew = left is ParamRef || right is ParamRef || l == Kind.Word || r == Kind.Word || l == Kind.Flag && left is not BoolLit || r == Kind.Flag && right is not BoolLit;
+        var same = l == r || (l, r) is (Kind.Word, Kind.Text) or (Kind.Text, Kind.Word) || left is IntLit && r == Kind.Word || right is IntLit && l == Kind.Word;
+        if (isNew && !same) Once($"{scope.Where}: '{ExprParser.Describe(saidLeft)}' is {Called(l.Value)} and '{ExprParser.Describe(saidRight)}' is {Called(r.Value)}, so they are never equal");
+        return (left, right);
+    }
+
+    private static string Called(Kind kind) => kind switch { Kind.Number => "a number", Kind.Flag => "true or false", Kind.Word => "a word", _ => "text" };
+
+    private Expr Set(Expr target, IReadOnlyList<object> values, Scope scope)
+    {
+        var said = ExprParser.Describe(target);
+        if (SetOf(target, scope) != null)
+        {
+            if (values is [var only] && Values.Text(only) == SetValue.Empty) return new Compare("==", target, new Only(new StrLit(SetValue.Empty)));
+            Once($"{scope.Where}: '{said}' is a set: ask for a member with '{Values.Text(values[0])} in {said}', or whether it is empty with '{said} is none'");
+            return new BoolLit(false);
+        }
         if (NamesActors(target, scope)) values = [.. values.SelectMany(v => WithRole(Values.Text(v), ExprParser.Describe(target), scope) ?? [v]).Distinct()];
         if (ChoicesOf(target, scope) is { } words)
             foreach (var v in values.Where(v => !words.Contains(Values.Text(v)))) Unknown(Values.Text(v), words, ExprParser.Describe(target), scope);
+        // A value counts only in the form the target has it in: the word '2' is not the number 2.
+        switch (KindOf(target, scope))
+        {
+            case Kind.Flag:
+                foreach (var v in values.Where(v => Values.Text(v) is not ("true" or "false"))) Once($"{scope.Where}: '{said}' is true or false, never '{Values.Text(v)}'");
+                return target is ParamRef ? new InSet(target, [.. values.Select(Values.Text)]) : new InSet(Truth(target, scope), [.. values.Select(v => (object)(Values.Text(v) == "true"))]);
+            case Kind.Number:
+                foreach (var v in values.Where(v => v is not long)) Once($"{scope.Where}: '{said}' is a number, never '{Values.Text(v)}'");
+                break;
+            case Kind.Word or Kind.Text:
+                return new InSet(target, [.. values.Select(Values.Text)]);
+        }
         return new InSet(target, values);
     }
 
@@ -268,6 +347,7 @@ internal sealed class Resolver(Model model, List<string> problems)
     /// <summary>What stands where a set is wanted: another one, or a value for the set of it alone.</summary>
     private Expr Held(Expr e, IReadOnlyList<string> members, string of, Scope scope)
     {
+        if (e is Only) return e; // Read before, in a let.
         if (e is If i) return new If(Condition(i.Condition, scope), Held(i.Then, members, of, scope), Held(i.Else, members, of, scope));
         var x = Names(e, scope);
         if (SetOf(x, scope) is not { } others) return new Only(Word(e, [SetValue.Empty, .. members], of, scope));

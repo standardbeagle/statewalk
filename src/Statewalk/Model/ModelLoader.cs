@@ -93,6 +93,7 @@ public static class ModelLoader
     {
         ModelException No(string message) => new([$"{file}:{n.Line}: {message}"]);
         if (n.Arg(0) is not { Length: > 0 } name || n.Args.Count > 1 || n.Props.Count > 0 || n.Children.Count > 0) throw No("an include takes one file: include \"notice.kdl\"");
+        if (Path.IsPathRooted(name) || name.Split('/', '\\').Contains("..")) throw No($"include: '{name}' is not beside the model or in a folder there");
         var path = Path.Combine(Path.GetDirectoryName(file) ?? "", name);
         if (!File.Exists(path)) throw No($"include: there is no file '{path}'");
         var nodes = KdlParser.Parse(File.ReadAllText(path), path);
@@ -215,6 +216,7 @@ public static class ModelLoader
         ParamDef Param(ActionDef a, ParamDef p)
         {
             if (p.Ref == null) return p;
+            if (p.Ref != ActionDef.Actor && machines.Any(x => x.Instances.Any(i => i.Name == p.Name))) problems.Add($"{file}: action '{m.Name}.{a.Name}': param '{p.Name}' names a record and has the name of an instance, so '{p.Name} is ...' could mean either; rename one");
             if (p.Ref == ActionDef.Actor) return p with { Ref = null, NamesActors = true, Choices = [.. actors.Select(a => a.Name)], Default = p.Default ?? actors.FirstOrDefault()?.Name };
             if (machines.FirstOrDefault(x => x.Name == p.Ref) is { } of) return p with { Choices = [.. of.Instances.Select(i => i.Name)], Default = p.Default ?? of.Instances.FirstOrDefault()?.Name };
             problems.Add($"{file}: action '{m.Name}.{a.Name}': param '{p.Name}' refers to machine '{p.Ref}', which the model does not declare");
@@ -764,6 +766,14 @@ public static class ModelLoader
     private static void Duplicates(IEnumerable<string> names, string kind, List<string> problems, string file)
     {
         foreach (var g in names.GroupBy(x => x).Where(g => g.Count() > 1)) problems.Add($"{file}: {kind} '{g.Key}' is declared {g.Count()} times");
+    }
+
+    /// <summary>What is wrong with a model made from one that was read (a row's starting values), as reading it would tell.</summary>
+    internal static IReadOnlyList<string> ProblemsOf(Model model)
+    {
+        var problems = new List<string>();
+        Validate(model, problems);
+        return [.. problems.Distinct()];
     }
 
     private static void Validate(Model model, List<string> problems)

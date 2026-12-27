@@ -69,7 +69,7 @@ public static class Semantics
 
     /// <summary>
     /// What makes a world one the model cannot mean, so that nothing goes on from it: an instance in no state or in two, or a
-    /// field outside its range. Null when there is nothing.
+    /// field outside its range or its words. Null when there is nothing.
     /// </summary>
     public static (string Kind, string Rule)? Unfit(Model.Model model, World world)
     {
@@ -77,6 +77,8 @@ public static class Semantics
         for (var i = 0; i < model.DataSlots.Count; i++)
             if (world.Facts[i] is long n && model.DataSlots[i].Field is { Min: not null } f && (n < f.Min || n > f.Max))
                 return ("range", $"{f.Machine}.{f.Name} stays within {f.Min} to {f.Max}");
+            else if (world.Facts[i] is string && model.DataSlots[i].Field is { Type: "choice" or "set" } of && !of.Takes(world.Facts[i]))
+                return ("range", $"{of.Machine}.{of.Name} {(of.Type == "set" ? "holds only" : "is one of")} {string.Join(", ", of.OneOf)}");
         for (var i = 0; i < world.Count; i++)
             if (world[i] == "?" && model.Machine(model.Instances[i].Machine) is { IsView: true } m)
                 return ("view", Holding(model, m, world, i) is { Count: > 1 } several ? $"{m.Name} is in one state, not in {string.Join(" and ", several)}" : $"{m.Name} is always in one of its states");
@@ -108,7 +110,7 @@ public static class Semantics
                     met = a.DataOps.Concat(move.DataOps).Any(o => None(o.When, env) || o.When?.Holds(env) != false && None(o.Value, env))
                           || a.Effects.Concat(move.Effects).Any(e => None(e.When, env));
             }
-            if (met) return $"{a.Machine}.{a.Name} reads through a reference that is none";
+            if (met) return $"{a.Machine}.{a.Name} reads through a reference that is none{(a.Changes.Concat(a.Cases.SelectMany(c => c.Changes)).Any() ? ", or changes through one that is none or names the acting record itself" : "")}";
         }
         return null;
     }
