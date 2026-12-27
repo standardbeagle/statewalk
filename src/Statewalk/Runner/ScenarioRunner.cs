@@ -114,11 +114,11 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                         break;
                     case DoStep d:
                         var action = model.MachineOf(d.Instance).Actions.First(a => a.Name == d.Action);
-                        var st = new Step(action, d.Instance, d.Actor);
+                        var st = new Step(model.Bind(action, d.Args, d.Actor) ?? action, d.Instance, d.Actor);
                         if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep r)
                         {
                             var reason = Refusals.ReasonFor(model, ctx.World, st, d.Args) ?? "scenario";
-                            await ProbeAsync(ctx, new Probe(st, reason, ctx.World[model.IndexOf(d.Instance)], model.Actor(d.Actor)!.Role), d.Args, r.Code, ct, fromScenario: true);
+                            await ProbeAsync(ctx, new Probe(st, reason, ctx.World[model.IndexOf(d.Instance)], model.Actor(d.Actor)!.Role).In(model, ctx.World), d.Args, r.Code, ct, fromScenario: true);
                             k++;
                         }
                         else if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectWaitingStep)
@@ -170,8 +170,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
 
     private Request PerformRequest(World world, Step step, IReadOnlyDictionary<string, string> args)
     {
-        var full = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var p in step.Action.Params) full[p.Name] = args.TryGetValue(p.Name, out var v) ? v : p.Default!;
+        var full = Params.Full(step.Action, args);
         var after = Semantics.Apply(model, world, step.Action, step.Instance);
         var expect = after == null
             ? null
@@ -196,7 +195,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private async Task PerformAsync(Ctx ctx, Step step, IReadOnlyDictionary<string, string> args, CancellationToken ct)
     {
         var before = ctx.World;
-        var move = Semantics.MoveFor(step.Action, before[model.IndexOf(step.Instance)])!;
+        var move = Semantics.MoveIn(model, before, step.Action, step.Instance)!;
         if (!move.HasSurface(options.Adapter))
         {
             // The model declares this move has no surface on this adapter (a no-op the ui offers no control for):
@@ -333,7 +332,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     {
         var world = ctx.World;
         var probe = new Probe(step, Probe.Wait, world[model.IndexOf(step.Instance)], model.Actor(step.Actor!)!.Role);
-        if (Semantics.MoveFor(step.Action, probe.InstanceState) is { } move && !move.HasSurface(options.Adapter))
+        if (Semantics.MoveIn(model, world, step.Action, step.Instance) is { } move && !move.HasSurface(options.Adapter))
             throw new Stop(Outcome.NotChecked, "no-surface", $"{step} has no surface on adapter '{options.Adapter}' (surface {string.Join(", ", move.Surface!)})", world, step, true);
         ctx.Waiting = true;
         ctx.Attempting = [Obligation.IdOf(ObligationKind.Wait, probe.Key)];
@@ -389,10 +388,11 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     }
 
     private static IEnumerable<string> ParamIds(Step step, IReadOnlyDictionary<string, string> args, Func<ParamDef, bool>? which = null) =>
-        step.Action.Params.Where(p => which?.Invoke(p) != false).Select(p => Obligation.IdOf(ObligationKind.Param, Coverage.ParamKey(step.Action, p, args.TryGetValue(p.Name, out var v) ? v : p.Default!)));
+        step.Action.Params.Where(p => which?.Invoke(p) != false).Select(p => Obligation.IdOf(ObligationKind.Param, Coverage.ParamKey(step.Action, p, Params.TextOf(step.Action, p, args))));
 
     private string Why(Probe probe, World world) => probe.Reason switch
     {
+        "state" when probe.Step.Action.Cases.Count > 0 => $"no case of {probe.Step.Action.Name} holds in {world.Describe(model)}",
         "state" => $"{probe.Step.Instance} is {probe.InstanceState} and {probe.Step.Action.Name} has no move from it",
         "guard" => $"requires '{probe.Step.Action.RequiresText}' does not hold in {world.Describe(model)}",
         "role" => $"role '{probe.Role}' may not {probe.Step.Action.Name}",
@@ -423,10 +423,12 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             }
             var reply = await driver.SendAsync(new Request { Op = "observe", Machine = inst.Machine, Instance = inst.Name }, ct);
             Collect(ctx, reply);
-            if (!reply.Is("ok") || reply.State == null)
-                throw new Stop(Outcome.Error, "driver-fault", $"observe {inst.Name}: {reply.Message ?? reply.Result}", before, step, probeCheck);
-            observed[i] = reply.State;
             var machine = model.Machine(inst.Machine);
+            // A driver that shows the fields a view is made of has shown the state: naming it is the model's work, not the driver's.
+            if (reply.Is("ok") && reply.State == null && machine.IsView) reply = reply with { State = ViewOf(machine, inst, reply) };
+            if (!reply.Is("ok") || reply.State == null)
+                throw new Stop(Outcome.Error, "driver-fault", $"observe {inst.Name}: {reply.Message ?? reply.Result}{(machine.IsView && reply.Is("ok") ? ": neither a state nor the fields its states are views of" : "")}", before, step, probeCheck);
+            observed[i] = reply.State;
             var state = machine.State(ctx.World[i]);
             if (reply.Probe is { } inside && !ctx.Replaying) CompareInside(ctx, inst, machine, reply, inside, what);
             if (reply.State != state.ObserveAs) mismatches.Add(new Mismatch(inst.Name, state.ObserveAs, reply.State));
@@ -535,6 +537,21 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         }
     }
 
+    /// <summary>The state the fields a driver showed make, by the name it is observed as; null when they leave it open.</summary>
+    private string? ViewOf(MachineDef machine, InstanceDef inst, Reply reply)
+    {
+        var shown = new DataValues([.. model.DataSlots.Select(s => s.Instance == inst && reply.Fields?.GetValueOrDefault(s.Field.Name) is { } node ? Values.FromJson(s.Field.Type, node) ?? Unknown.Value : Unknown.Value)]);
+        var env = new WorldEnv(model, model.Initial, shown, inst.Name);
+        var judged = machine.States.Select(s => (State: s, Holds: s.When!.Eval(env))).ToList();
+        if (judged.Any(j => j.Holds is Unknown)) return null;
+        return judged.Where(j => j.Holds is true).Select(j => j.State.ObserveAs).Distinct().ToList() switch
+        {
+            [var one] => one,
+            [] => "no state of the model",
+            var several => string.Join(" and ", several),
+        };
+    }
+
     private bool Observes(string machine) => options.Binder?.CanObserve(machine) ?? true;
 
     /// <summary>The model world the observation stands for: an observed name several states share resolves to the model's own when it is one of them.</summary>
@@ -571,10 +588,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private void RecordParams(Step step, IReadOnlyDictionary<string, string> args)
     {
         foreach (var p in step.Action.Params)
-        {
-            var value = args.TryGetValue(p.Name, out var v) ? v : p.Default!;
-            coverage.Params.Add(Coverage.ParamKey(step.Action, p, value));
-        }
+            coverage.Params.Add(Coverage.ParamKey(step.Action, p, Params.TextOf(step.Action, p, args)));
     }
 
     private async Task ProbeAllAsync(Ctx ctx, CancellationToken ct)
@@ -590,7 +604,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private bool IsNoOp(World world, Step step, Move move) =>
         move.From == move.To && step.Action.Reports.Count == 0 && Semantics.Take(model, world, step.Action, step.Instance).Count == 1 &&
         Equals(Semantics.Apply(model, world, step.Action, step.Instance), world) &&
-        step.Action.DataOpsFrom(move.From).All(o => o.Kind == "keep");
+        step.Action.DataOps.Concat(move.DataOps).All(o => o.Kind == "keep");
 
     private static void Collect(Ctx ctx, Reply reply)
     {

@@ -57,6 +57,12 @@ public sealed record Request
     public Dictionary<string, string>? Args { get; init; }
     /// <summary>The model's prediction for a perform: every instance it expects to change, for a driver that must name what an action creates.</summary>
     public List<PredictedChange>? Expect { get; init; }
+    /// <summary>The values this node needs, by the name its binder declares them (<c>self.id</c>); at a reset, all that the parts before gave.</summary>
+    public Dictionary<string, JsonNode>? Given { get; init; }
+    /// <summary>On reset: who of the product's people plays each actor, by the actor's name.</summary>
+    public Dictionary<string, string>? Cast { get; init; }
+    /// <summary>On reset: the row of data this pass runs with.</summary>
+    public JsonObject? Row { get; init; }
     /// <summary>On advance: how far to move the system's clock, an ISO 8601 duration such as <c>P7D</c>.</summary>
     public string? ClockBy { get; init; }
     /// <summary>On advance: the named instant to move the system's clock to (such as <c>deadline</c>), which the driver resolves for its fixture.</summary>
@@ -135,6 +141,8 @@ public sealed record Reply
     public string? Message { get; init; }
     public string? State { get; init; }
     public Dictionary<string, JsonNode?>? Fields { get; init; }
+    /// <summary>On done, and on a reset's ok: what the node gives to those after it, by the name its binder declares (<c>self.id</c>; at a reset <c>ann.session</c>).</summary>
+    public Dictionary<string, JsonNode>? Gives { get; init; }
     /// <summary>On an observe: the same instance read inside the product, at the same moment. A difference is reported as a finding and changes no verdict.</summary>
     public InsideReading? Probe { get; init; }
     public List<Artifact>? Artifacts { get; init; }

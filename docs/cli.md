@@ -85,6 +85,50 @@ place "refusal" reason="role" at="api"
 An action that follows others (`follows=#true`) is nobody's to perform: `performs "Machine.*"` leaves it out, and naming it is an input error.
 Its transitions go to a binder that performs the step it follows and observes everything that changes.
 
+#### Configurations
+
+New, and may still change in a minor release, like `given`, `gives`, `cast` and `row` in the driver protocol.
+
+```kdl
+binder "domain" driver="python3 weeks_driver.py domain" {
+    performs "Week.*"
+    observes "Week"
+    bind "reset" { gives "actor.session" "Week.store" "Notice.store"; }
+    bind "Week.*" { needs "actor.session"; }
+}
+binder "page" driver="python3 weeks_driver.py page" {
+    performs "Week.approve"
+    observes "Week"
+    bind "Week.approve" { needs "actor.session" "self.store"; }
+    bind "Week" { needs "self.store"; }
+}
+binder "inbox" driver="python3 weeks_driver.py inbox" { observes "Notice"; bind "Notice" { needs "self.store"; }; }
+
+configuration "mixed" { use "page" "Week.approve"; use "domain"; use "inbox"; }
+
+cast "bob" "team-lead" "owner"
+data "weeks.json"
+```
+
+- **`configuration`** makes one binder of several. Each step goes to the first `use` that serves it, each look to the first that observes the machine.
+  `use` takes the actions it serves there; without any, all its binder performs. An action named where a `use` before it serves it already is an
+  input error. Run it by its name: `--binder mixed`.
+- What a configuration showed counts for it alone. `place` lists every obligation once for each configuration, and binders that are part of one are not
+  listed by themselves. `place` rules are for binders on their own.
+- **`bind`** says what a step, a look at a machine, or the reset needs and gives. A value belongs to who acts (`actor.session`), to the record acted
+  on (`self.id`) or to the one a param names (`on.id`). A reset gives values of `actor` or of a machine, one for each of its records.
+  Pass on ids, sessions and tokens only. What a record should hold comes from the model, and a look gives nothing.
+- A step that needs what nothing before it gave, on any path of the model, is an input error (exit 2) before a driver starts, with the path.
+  A record that is not created yet is looked at without its values: `given` lacks them, and the driver answers with the unborn state. The
+  action that creates it gives them, or a later one does. `bind "Week.create"` stands in place of `bind "Week.*"` for that action; the two are not added up.
+- **`cast`** says who of the product's people play an actor. **`data`** names a JSON list of objects beside the binders file. Every player and every row
+  runs at least once, and so does every two of them together. The run says how many more combinations it leaves out.
+- In a row, `"w1.hours": 0` is what a record starts with and `"Week.submit.hours": 0` a param's default, so the model says what follows from them.
+  Any name without a dot is the driver's alone. One with a dot that is no field and no param of the model is an input error.
+- An obligation counts as checked when every pass that has it saw it come out. What the product did wrong in something only a row asks about is told
+  apart, and so is a pass that no scenario runs with.
+- `run --variants` takes the first player of each cast and no row. `serve` runs no casts and rows: a file with any is a usage error.
+
 ### Testing a driver by variants
 
 `statewalk run <model.kdl> --variants` with `--driver` (and `--adapter`), or with `--binders` and `--binder`, asks whether the driver would
@@ -264,7 +308,8 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 }
 ```
 
-`data` is `null` for a model with no fields. `violations[].kind` is `invariant`, `deadlock`, `eventually`, `endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
+`data` is `null` for a model with no fields, and for one whose guards or cases read them: its `states` hold them. `violations[].kind` is `invariant`, `deadlock`, `eventually`, `view` (an instance is in none or in several of the states that are views), `range` (a field left its `min` to `max`), `none` (something is read of the record a reference names, and it names none),
+`endless-follow` or `ambiguous-follow` (the model does not say how a step ends, see `follows=#true`);
 `instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
 path from the initial world. For `eventually`, `state` is a world from which the rule may not come true in time, `path` the way there, `way` the
 steps on from it that show it, and `why` says what is wrong with them. No other kind has `way` and `why`.
@@ -449,7 +494,7 @@ not in the trace. `ids` is empty when all ids were judged together.
     "invariants": [ { "name": "day-cap", "text": "minutes <= 1440" } ],
     "actions": [ {
       "name": "stop", "description": null, "roles": ["owner"], "environment": false, "creates": false,
-      "moves": [ { "from": "Running", "to": "Stopped", "effects": [], "surface": null } ], "requires": null,
+      "moves": [ { "from": "Running", "to": "Stopped", "effects": [], "surface": null } ], "cases": null, "requires": null,
       "effects": ["every other Entry in Running -> Stopped"], "clock": null,
       "params": [ { "name": "elapsed", "type": "minutes", "default": "25", "min": 0, "max": 2880, "minLength": null, "maxLength": null, "choices": null, "refusal": null } ],
       "data": ["add minutes param.elapsed (cap 1440)"],
@@ -482,6 +527,12 @@ JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it
 `observe {machine, instance}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
 `refused` (`code`, `uncoded`), `waiting`, `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
+
+- **given** and **gives** carry what a binder's `bind` declares. `perform` and `observe` have `given`, by the declared names
+  (`{"actor.session": "..."}`). A `done`, and the `ok` to a reset, answer with `gives`; at a reset the names are the records' and actors' own
+  (`{"ann.session": "...", "w1.store": "..."}`). A value declared and not given, or given and not declared, is a fault. A later part's reset has `given` too.
+- **fields** in an observe reply carries a `set-of` field as a JSON list of names, in any order: `{"voters": ["bob", "ann"]}`; `[]` is the empty set.
+- **cast** and **row** come with a reset: `{"bob": "owner"}`, and the row as the file has it. Every part of a configuration gets them.
 
 - **reset** may answer `unsupported` when the build cannot set up the fixture: the scenario is
   `not_checked` (`fixture-unsupported`), not an error. A fault stays an error.

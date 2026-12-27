@@ -24,9 +24,10 @@ public static class Variants
     private static readonly Dictionary<string, string[]> Properties = new()
     {
         ["machine"] = [],
-        ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe"],
+        ["record"] = [],
+        ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe", "when"],
         ["instance"] = ["initial"],
-        ["field"] = ["type", "initial", "tolerance", "bound", "observe"],
+        ["field"] = ["type", "initial", "tolerance", "bound", "observe", "one-of", "set-of", "ref", "min", "max"],
         ["action"] = ["creates", "environment", "follows", "fault"],
         ["actor"] = ["role"],
         ["invariant"] = [],
@@ -34,7 +35,7 @@ public static class Variants
         ["requires"] = ["bound", "waits"],
         ["move"] = ["from", "to", "surface"],
         ["effect"] = ["instance", "machine", "from", "to"],
-        ["param"] = ["type", "default", "min", "max", "min-length", "max-length", "refusal"],
+        ["param"] = ["type", "default", "min", "max", "min-length", "max-length", "refusal", "one-of"],
         ["report"] = ["type", "min", "max", "default"],
         ["refusal"] = ["from", "reason", "role", "text"],
         ["control"] = ["adapter", "from"],
@@ -126,7 +127,7 @@ public static class Variants
         var inner = new List<(int Machine, int Child)>();
         var dot = name.IndexOf('.');
         if (dot > 0)
-            foreach (var m in Matching(nodes, n => n.Name == "machine" && n.Arg(0) == name[..dot]))
+            foreach (var m in Matching(nodes, n => n.Name is "machine" or "record" && n.Arg(0) == name[..dot]))
                 inner.AddRange(Matching(nodes[m].Children, c => Is(c, name[(dot + 1)..])).Select(c => (m, c)));
         var found = top.Select(i => nodes[i]).Concat(inner.Select(x => nodes[x.Machine].Children[x.Child])).ToList();
         var what = kind == null ? $"'{name}'" : $"{kind} '{name}'";
@@ -175,8 +176,8 @@ public static class Variants
     /// <summary>Where a node keeps the text that <c>from=</c> and <c>to=</c> are about, or -1 when it has properties of those names itself, or no text.</summary>
     private static int TextAt(string node) => node switch
     {
-        "requires" or "fixture" => 0,
-        "invariant" or "eventually" or "set" or "add" => 1,
+        "requires" or "fixture" or "case" => 0,
+        "invariant" or "eventually" or "set" or "add" or "let" => 1,
         _ => -1,
     };
 
@@ -200,7 +201,7 @@ public static class Variants
             case "add":
                 if (edit.Children.Count == 0) throw new EditException("add takes a block with what it adds");
                 if (direct && edit.Props.Keys.Any(k => k != "kind")) throw new EditException("add takes no from= or to=");
-                if (node.Name is not ("machine" or "action" or "move" or "param")) throw new EditException($"add: a {node.Name} holds no nodes");
+                if (node.Name is not ("machine" or "record" or "action" or "move" or "param" or "case" or "else" or "instance")) throw new EditException($"add: a {node.Name} holds no nodes");
                 if (node.Name == "param" && edit.Children.FirstOrDefault(c => c.Name != "choice") is { } other) throw new EditException($"add: a param holds only choice, not '{other.Name}'");
                 return node with { Children = Added(node.Children, edit.Children, $"{node.Name} '{edit.Arg(0)}'") };
             default:
@@ -208,16 +209,19 @@ public static class Variants
         }
     }
 
-    /// <summary>The nodes with the new ones after them. One that is there already would add nothing, and the edit would have aged.</summary>
+    /// <summary>The nodes with the new ones after them, a case before the others. One that is there already would add nothing, and the edit would have aged.</summary>
     private static List<KdlNode> Added(IReadOnlyList<KdlNode> nodes, IReadOnlyList<KdlNode> more, string where)
     {
         var all = nodes.ToList();
+        var added = 0;
         foreach (var c in more)
         {
             if (all.Any(n => Equal(n, c))) throw new EditException($"add: {where} already has {KdlWriter.Line(c)}");
             if (c.Name == "effect" && all.FirstOrDefault(n => n.Name == "effect" && new[] { "instance", "machine", "from" }.All(p => n.Prop(p) == c.Prop(p))) is { } effect)
                 throw new EditException($"add: {where} already has {KdlWriter.Line(effect)}; change it");
-            all.Add(c);
+            // Cases are tried in order, and one after the others would seldom get its turn: what a variant adds is tried first.
+            if (c.Name == "case" && all.FindIndex(n => n.Name is "case" or "else") is >= 0 and var first) all.Insert(first + added++, c);
+            else all.Add(c);
         }
         return all;
     }

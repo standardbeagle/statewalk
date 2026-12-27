@@ -62,8 +62,8 @@ public static class Generator
         }
         count += WriteWaits(sb, b.Model, b.Space, Keys(ObligationKind.Wait).Contains, b.Binder.CanObserve);
         foreach (var a in b.Model.Actions.Where(a => a.Params.Count > 0))
-            if (b.Transitions.Values.FirstOrDefault(e => e.Step.Action == a) is { } edge)
-                count += WriteParams(sb, b.Model, a, edge, PathTo(b.Space, edge.From), values.Contains, b.Binder.CanObserve);
+            if (b.Transitions.Values.FirstOrDefault(e => e.Step.Action.SameAs(a)) is { } edge)
+                count += WriteParams(sb, b.Space, a, edge, values.Contains, b.Binder.CanObserve);
         return new Generated($"binder-{b.Binder.Name}.feature", sb.ToString(), count);
     }
 
@@ -85,24 +85,30 @@ public static class Generator
         var count = 0;
         foreach (var a in model.Actions.Where(a => a.Params.Count > 0))
         {
-            var edge = space.Edges.FirstOrDefault(e => e.Step.Action == a);
+            var edge = space.Edges.FirstOrDefault(e => e.Step.Action.SameAs(a));
             if (edge == null) continue;
-            count += WriteParams(sb, model, a, edge, PathTo(space, edge.From), _ => true);
+            count += WriteParams(sb, space, a, edge, _ => true);
         }
         return new Generated("params.feature", sb.ToString(), count);
     }
 
-    /// <summary>One scenario per wanted value of each of the action's parameters (<see cref="Coverage.ParamKey"/>), at the step's world.</summary>
-    private static int WriteParams(StringBuilder sb, Model.Model model, ActionDef a, Edge edge, IReadOnlyList<Step> prefix, Func<string, bool> wanted, Func<string, bool>? observes = null)
+    /// <summary>One scenario per wanted value of each of the action's parameters (<see cref="Coverage.ParamKey"/>), at the step's world, or at the first where the model allows it when the value decides that.</summary>
+    private static int WriteParams(StringBuilder sb, StateSpace space, ActionDef a, Edge first, Func<string, bool> wanted, Func<string, bool>? observes = null)
     {
+        var model = space.Model;
+        var deciding = model.DecidingParams(a);
         var count = 0;
         var names = new HashSet<string>(StringComparer.Ordinal);
-        var step = WithActor(model, edge.Step);
         foreach (var p in a.Params)
         foreach (var (value, cls, inDomain) in Params.Variants(p))
         {
             if (!wanted(Runner.Coverage.ParamKey(a, p, value))) continue;
-            var args = a.Params.Select(x => $"{x.Name}={(x == p ? value : x.Default)}");
+            var edge = !inDomain || !deciding.Contains(p) ? first : space.Edges.FirstOrDefault(e => e.Step.Action.SameAs(a) && Params.TextOf(e.Step.Action, p) == value);
+            // Allowed nowhere: its refusals are in refusals.feature.
+            if (edge == null) continue;
+            var step = WithActor(model, edge.Step);
+            var prefix = PathTo(space, edge.From);
+            var args = a.Params.Select(x => $"{x.Name}={(x == p ? value : Params.TextOf(step.Action, x))}");
             // Two long values can be cut to the same words; the second is told apart by its digest.
             var name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls})";
             if (!names.Add(name)) names.Add(name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls}, {Binders.Evidence.Sha(value)[..8]})");
@@ -111,7 +117,7 @@ public static class Generator
             sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", args)}");
             if (inDomain)
             {
-                var after = Semantics.Apply(model, edge.From, a, step.Instance)!;
+                var after = Semantics.Apply(model, edge.From, step.Action, step.Instance)!;
                 sb.AppendLine($"  Expect {step.Instance} is {after[model.IndexOf(step.Instance)]}");
             }
             else sb.AppendLine($"  Expect refused {p.Refusal}");
@@ -231,7 +237,7 @@ public static class Generator
         }
     }
 
-    private static string Args(ActionDef a) => a.Params.Count == 0 ? "" : " with " + string.Join(", ", a.Params.Select(p => $"{p.Name}={p.Default}"));
+    private static string Args(ActionDef a) => a.Params.Count == 0 ? "" : " with " + string.Join(", ", a.Params.Select(p => $"{p.Name}={Params.TextOf(a, p)}"));
 
     private static StringBuilder Header(Model.Model model, string what, string note)
     {

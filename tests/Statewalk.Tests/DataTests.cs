@@ -99,7 +99,7 @@ public class DataModelTests
     [InlineData("set \"minutes\" \"reported.nope\"", "declares no report 'nope'")]
     [InlineData("set \"ghost.minutes\" \"1\"", "unknown instance 'ghost'")]
     [InlineData("keep \"minutes\"\n set \"minutes\" \"1\"", "both kept and changed")]
-    [InlineData("requires \"minutes > 0\"", "requires reads data")]
+    [InlineData("requires \"reported.nope > 0\"", "known only after the step")]
     [InlineData("no-route \"owner\"", "which the action allows")]
     [InlineData("refusal \"x\" reason=\"mood\"", "has reason 'mood'")]
     [InlineData("param \"n\" type=\"int\" min=1 max=5 default=9", "outside its own domain")]

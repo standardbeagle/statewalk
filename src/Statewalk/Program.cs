@@ -373,7 +373,7 @@ public static class Program
     {
         void Seen(int states, string what) => _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{what} explored"));
         var space = StateSpace.Explore(model, seen: n => Seen(n, ""));
-        return (space, model.HasData ? DataSpace.Explore(model, seen: n => Seen(n, " with data")) : null);
+        return (space, model.HasData && !model.Decides ? DataSpace.Explore(model, seen: n => Seen(n, " with data")) : null);
     }
 
     private static int Check(string[] argv)
@@ -390,7 +390,7 @@ public static class Program
         var files = new[] { ".tla", ".cfg", ".mmd" }.Select(x => Path.Combine(outDir, name + x)).ToList();
         File.WriteAllText(files[0], TlaExport.Module(model));
         File.WriteAllText(files[1], TlaExport.Config(model));
-        File.WriteAllText(files[2], MermaidExport.Render(model));
+        File.WriteAllText(files[2], MermaidExport.Render(model, space));
         var (t, p, r) = Coverage.Targets(space);
         var pt = Coverage.ParamTargets(model);
         var warnings = space.UnreachableMoves().Select(u => $"no reachable state enables {u}").ToList();
@@ -402,6 +402,11 @@ public static class Program
         o.WriteLine($"explored {space.States.Count} reachable states, {space.Edges.Count} steps{(space.Truncated ? " (truncated at the state limit)" : "")}");
         if (data != null)
             o.WriteLine($"explored {data.States.Count} reachable states with data, {data.Steps} steps, {data.OutOfBound} past a field's bound{(data.Truncated ? " (truncated at the state limit)" : "")}");
+        if (model.Decides)
+        {
+            var unread = model.DataSlots.Where((_, i) => !model.IsFact(i)).Select(s => $"{s.Field.Machine}.{s.Field.Name}").Distinct().ToList();
+            o.WriteLine($"  a state holds the fields a guard or rule reads{(unread.Count > 0 ? $"; nothing reads {string.Join(", ", unread)}, which only a run compares" : "")}{(space.OutOfBound > 0 ? $"; {space.OutOfBound} states past a field's bound" : "")}");
+        }
         o.WriteLine($"coverage targets: {t.Count} transitions, {p.Count} transition pairs, {r.Count} refusal probes{(pt.Count > 0 ? $", {pt.Count} parameter values" : "")}");
         foreach (var w in warnings) o.WriteLine($"warning: {w}");
         foreach (var v in violations)
@@ -532,8 +537,15 @@ public static class Program
         if (a["--binders"] is not { } path || a["--binder"] is not { } name) throw new UsageException("--binder NAME and --binders FILE go together");
         var file = LoadBinders(path, model);
         var binder = Named(file, name, path);
-        var placement = new Placement(model, file);
-        return (placement, placement.Binder(binder.Name));
+        return Placed(model, file.GroupOf(binder), binder.Name);
+    }
+
+    /// <summary>Where the binder's obligations are, once it is known that no step of its flow lacks something another has to give.</summary>
+    private static (Placement Placement, BinderSpace Binder) Placed(Model.Model model, BinderFile group, string name)
+    {
+        var placement = new Placement(model, group);
+        var at = placement.Binder(name);
+        return Handed.Lacks(at) is { Count: > 0 } lacks ? throw new ModelException(lacks) : (placement, at);
     }
 
     private static BinderDef Named(BinderFile file, string name, string path) =>
@@ -551,7 +563,9 @@ public static class Program
         var a = Args.Parse(argv, ["--binders", "--variant"]);
         if (a.Positional.Count < 1 || a["--binders"] is not { } path) throw new UsageException("place takes a model, --binders FILE and any coverage files of binder runs");
         var (model, digest) = LoadWithDigest(a.Positional[0], a["--variant"]);
-        var placement = new Placement(model, LoadBinders(path, model));
+        var file = LoadBinders(path, model);
+        var placements = file.Groups.Select(g => new Placement(model, g)).ToList();
+        var spaces = placements.SelectMany(p => p.Binders).ToList();
         var evidence = new Dictionary<string, Evidence>(StringComparer.Ordinal);
         var warnings = new List<string>();
         foreach (var p in a.Positional.Skip(1))
@@ -566,24 +580,29 @@ public static class Program
                     warnings.Add($"{f} is not the coverage of a binder's run: left out");
                 }
                 else if (e.Digest != digest) warnings.Add($"{f} is from another version of the model: left out");
-                else if (placement.Binders.All(b => b.Binder.Name != e.Binder)) warnings.Add($"{f} is of binder '{e.Binder}', which {path} does not have: left out");
-                else if (placement.Binder(e.Binder).Binder.Digest != e.BinderDigest) warnings.Add($"{f} is of binder '{e.Binder}' as it was declared before {path} changed: left out");
+                else if (spaces.All(b => b.Binder.Name != e.Binder)) warnings.Add($"{f} is of binder '{e.Binder}', which {path} does not have: left out");
+                else if (file.DigestOf(spaces.First(b => b.Binder.Name == e.Binder).Binder) != e.BinderDigest) warnings.Add($"{f} is of binder '{e.Binder}' as it was declared before {path} changed: left out");
                 else if (evidence.TryGetValue(e.Binder, out var before)) before.Add(e);
                 else evidence[e.Binder] = e;
             }
         }
-        warnings.AddRange(placement.IdleRules.Select(r => $"{r} decides nothing: no obligation is like that, or an earlier rule takes it"));
-        if (placement.Truncated) warnings.Add("the exploration stopped at the state limit: what lies past it is not listed");
-        var rows = PlaceReport.Rows(placement, evidence);
+        warnings.AddRange(spaces.SelectMany(Handed.Lacks));
+        if (file.Rows.Count > 0) warnings.AddRange(evidence.Values.SelectMany(e => e.BesideTheModel(placements)));
+        warnings.AddRange(placements.SelectMany(p => p.IdleRules).Select(r => $"{r} decides nothing: no obligation is like that, or an earlier rule takes it"));
+        var truncated = placements.Any(p => p.Truncated);
+        if (truncated) warnings.Add("the exploration stopped at the state limit: what lies past it is not listed");
+        // A configuration answers for itself: what it cannot reach is not another's to check.
+        var rows = placements.SelectMany(p => PlaceReport.Rows(p, evidence).Select(r => r.Binder == null && p.Binders is [{ Binder: { IsConfiguration: true } alone }] ? r with { Binder = alone.Name } : r)).ToList();
+        var obligations = placements.Sum(p => p.Obligations.Count);
         var o = Out;
-        var wide = Math.Max("binder".Length, placement.Binders.Max(b => b.Binder.Name.Length));
+        var wide = Math.Max("binder".Length, spaces.Max(b => b.Binder.Name.Length));
         o.WriteLine($"{"status",-12}  {"binder".PadRight(wide)}  {"kind",-10}  obligation");
         foreach (var r in rows)
             o.WriteLine($"{r.Status,-12}  {(r.Binder ?? "-").PadRight(wide)}  {r.Kind,-10}  {r.What}{(r.Note == null ? "" : $"  ({r.Note})")}");
         o.WriteLine();
         int Count(string status, bool wiring) => rows.Count(r => r.Status == status && r.Wiring == wiring);
-        o.WriteLine($"model {model.Name}: {placement.Obligations.Count} obligations: {Count(PlaceReport.Checked, false)} checked, {Count(PlaceReport.NotChecked, false)} not checked, {Count(PlaceReport.NotBindable, false)} not bindable");
-        foreach (var b in placement.Binders)
+        o.WriteLine($"model {model.Name}: {obligations} obligations: {Count(PlaceReport.Checked, false)} checked, {Count(PlaceReport.NotChecked, false)} not checked, {Count(PlaceReport.NotBindable, false)} not bindable");
+        foreach (var b in spaces)
         {
             var here = rows.Where(r => r.Binder == b.Binder.Name).ToList();
             var wiring = here.Where(r => r.Wiring).ToList();
@@ -591,7 +610,7 @@ public static class Program
                         (wiring.Count > 0 ? $", wiring {wiring.Count(r => r.Status == PlaceReport.Checked)}/{wiring.Count}" : ""));
         }
         foreach (var w in warnings) o.WriteLine($"warning: {w}");
-        var exit = placement.Truncated ? ExitFailures : ExitPass;
+        var exit = truncated ? ExitFailures : ExitPass;
         if (_json)
             Emit(new JsonObject
             {
@@ -600,10 +619,10 @@ public static class Program
                 ["exitCode"] = exit,
                 ["model"] = model.Name,
                 ["modelDigest"] = digest,
-                ["binders"] = Strings(placement.Binders.Select(b => b.Binder.Name)),
+                ["binders"] = Strings(spaces.Select(b => b.Binder.Name)),
                 ["counts"] = new JsonObject
                 {
-                    ["obligations"] = placement.Obligations.Count,
+                    ["obligations"] = obligations,
                     ["checked"] = Count(PlaceReport.Checked, false),
                     ["notChecked"] = Count(PlaceReport.NotChecked, false),
                     ["notBindable"] = Count(PlaceReport.NotBindable, false),
@@ -626,6 +645,7 @@ public static class Program
         var a = Args.Parse(argv, ["--variant", "--unseen", "--limit"]);
         if (a.Positional.Count < 2) throw new UsageException("explain takes a model and the traces (files, or folders of *.jsonl)");
         var model = LoadModel(a.Positional[0], a["--variant"]);
+        if (model.Decides) throw new UsageException($"explain does not read a model whose guards or cases read data yet ({model.Name})");
         int Number(string option, int least, int otherwise) => a[option] is not { } text ? otherwise
             : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n >= least ? n
             : throw new UsageException($"{option} takes a whole number, {least} or more");
@@ -727,7 +747,6 @@ public static class Program
         var (model, digest) = LoadWithDigest(a.Positional[0], a["--variant"]);
         var placed = PlacementFor(a, model);
         var binder = placed?.Binder.Binder;
-        var command = binder?.Driver ?? a["--driver"]!;
         var adapter = binder?.Adapter ?? a["--adapter"];
         var files = new List<string>();
         foreach (var p in a.Positional.Skip(1))
@@ -737,50 +756,67 @@ public static class Program
             else throw new UsageException($"no scenario file or directory '{p}'");
         }
         var scenarioFiles = files.Select(ScenarioParser.Load).ToList();
-        if (placed is { } toRun && files.Count == 0 && a.Positional.Count == 1)
-        {
-            var g = Generator.ForBinder(toRun.Placement, toRun.Binder);
-            scenarioFiles.Add(ScenarioParser.Parse(g.Text, g.FileName));
-        }
+        var (passes, passesLeftOut) = placed is { } castFor ? Passes.Of(castFor.Placement.File) : ([Pass.Only], 0);
         // Every scenario is checked against the model before the driver starts: an invalid one is an input error (2).
-        var problems = scenarioFiles.SelectMany(f => f.Scenarios).SelectMany(s => ScenarioParser.Validate(model, s)).ToList();
-        if (problems.Count > 0) throw new ScenarioException(problems);
+        var problems = new List<string>();
+        var leftOut = new List<string>();
+        var rounds = passes.Select(pass =>
+        {
+            var on = pass.Of(model);
+            var at = pass.Data == null || placed is not { } p ? placed : Placed(on, p.Placement.File, p.Binder.Binder.Name);
+            var toRun = scenarioFiles;
+            if (at is { } to && files.Count == 0 && a.Positional.Count == 1)
+            {
+                var g = Generator.ForBinder(to.Placement, to.Binder);
+                toRun = [ScenarioParser.Parse(g.Text, g.FileName)];
+            }
+            var those = toRun.SelectMany(f => f.Scenarios).ToList();
+            problems.AddRange(those.SelectMany(s => ScenarioParser.Validate(on, s)).Select(x => pass.Data == null ? x : $"{x} (with row {pass.Row})"));
+            if (at is not { } narrow) return (Pass: pass, Model: on, Scenarios: those, At: at, Seen: new Coverage());
+            // From here on the model is the binder's: its actions are all there is to plan with and to probe.
+            var split = those.ToLookup(narrow.Binder.Takes);
+            leftOut.AddRange(split[false].Select(s => s.Name).Where(n => !leftOut.Contains(n)));
+            return (Pass: pass, narrow.Binder.Model, Scenarios: [.. split[true]], At: at, Seen: new Coverage());
+        }).ToList();
+        if (problems.Count > 0) throw new ScenarioException([.. problems.Distinct()]);
         var deadline = Deadline(a);
         if (!int.TryParse(a["--jobs"] ?? "1", NumberStyles.None, CultureInfo.InvariantCulture, out var jobs) || jobs is < 1 or > ScenarioScheduler.MaxJobs)
             throw new UsageException($"--jobs takes a whole number of drivers from 1 to {ScenarioScheduler.MaxJobs}");
-        var scenarios = scenarioFiles.SelectMany(f => f.Scenarios).ToList();
+        var total = rounds.Sum(r => r.Scenarios.Count);
         var o = Out;
-        var leftOut = new List<string>();
-        if (placed is { } narrow)
-        {
-            // From here on the model is the binder's: its actions are all there is to plan with and to probe.
-            model = narrow.Binder.Model;
-            var split = scenarios.ToLookup(narrow.Binder.Takes);
-            scenarios = [.. split[true]];
-            leftOut = [.. split[false].Select(s => s.Name)];
-            foreach (var name in leftOut) o.WriteLine($"not for binder {binder!.Name}: {name}");
-        }
+        foreach (var name in leftOut) o.WriteLine($"not for binder {binder!.Name}: {name}");
+        if (passes.Count > 1) o.WriteLine($"{passes.Count} passes over the casts and rows{(passesLeftOut == 0 ? ": each with each" : $": every value, and every two together, at least once; {passesLeftOut} more combinations are left out")}");
+        model = placed?.Binder.Model ?? model;
         // No more drivers than scenarios: a driver with nothing to run would only start and stop.
-        var workers = Math.Clamp(scenarios.Count, 1, jobs);
+        var workers = Math.Clamp(rounds.Max(r => r.Scenarios.Count), 1, jobs);
         var options = new RunOptions { Refusals = a.Has("--refusals"), ConfirmRepro = !a.Has("--no-confirm"), Binder = binder };
-        Coverage coverage;
-        IReadOnlyList<ScenarioResult> results;
+        var coverage = new Coverage { Adapter = adapter };
+        var results = new List<ScenarioResult>();
         string? driverName;
-        var drivers = new List<ProcessDriver>();
-        void Progress(int over) => _status.Working($"{model.Name}: {over} of {scenarios.Count} scenarios", over * 100 / Math.Max(1, scenarios.Count));
+        var drivers = new List<IDriver>();
+        void Progress(int over) => _status.Working($"{model.Name}: {results.Count + over} of {total} scenarios", (results.Count + over) * 100 / Math.Max(1, total));
         _status = ProgramStatus.Begin($"{model.Name}: starting the driver");
         try
         {
             for (var k = 0; k < workers; k++)
-                drivers.Add(ProcessDriver.Start(command, deadline, Console.Error, name: workers == 1 ? "driver" : $"driver {k + 1}", stop: stop.Token));
+            {
+                var number = workers == 1 ? "" : $" {k + 1}";
+                IDriver Start(string command, string name) => ProcessDriver.Start(command, deadline, Console.Error, name: $"{name}{number}", stop: stop.Token);
+                drivers.Add(binder is { IsConfiguration: true } or { HasBinds: true } ? binder.Start(model, Start) : Start(binder?.Driver ?? a["--driver"]!, "driver"));
+            }
             var hello = await GreetAsync(drivers, model.Name, adapter, ct: stop.Token);
             Progress(0);
             driverName = hello.Driver;
             if (workers > 1) o.WriteLine($"{workers} drivers, one scenario each at a time; reported in scenario order");
             options = options with { Adapter = adapter, Clock = hello.Capabilities?.Contains("clock") == true };
-            var run = await new ScenarioScheduler(model, options, o, Console.Error, Progress).RunAsync(scenarios, drivers, adapter, stop.Token);
-            results = run.Results;
-            coverage = run.Coverage;
+            foreach (var (pass, on, scenarios, _, seen) in rounds)
+            {
+                if (passes.Count > 1) o.WriteLine($"pass: {pass}{(scenarios.Count == 0 ? ": no scenario runs with it, so nothing was checked" : "")}");
+                var run = await new ScenarioScheduler(on, options, o, Console.Error, Progress).RunAsync(scenarios, [.. drivers.Select(pass.On)], adapter, stop.Token);
+                results.AddRange(passes.Count == 1 ? run.Results : run.Results.Select(r => r with { Name = $"{r.Name} [{pass}]" }));
+                coverage.Add(run.Coverage);
+                seen.Add(run.Coverage);
+            }
         }
         finally
         {
@@ -797,12 +833,15 @@ public static class Program
         if (results.Sum(r => r.Disagreements.Count) is > 0 and var differ)
             o.WriteLine($"{differ} finding{(differ == 1 ? "" : "s")} ({Disagreement.Kind}) in {results.Count(r => r.Disagreements.Count > 0)} scenarios: what the product shows is not what it holds inside. No verdict changes by it.");
         o.WriteLine(coverage.Summary(space));
-        var evidence = binder == null ? null : Evidence.Of(binder, digest, coverage);
+        var evidence = binder == null ? null
+            : passes.Count == 1 ? Evidence.Of(binder, digest, coverage, placed!.Value.Placement.File.DigestOf(binder))
+            : Evidence.Of(binder, digest, placed!.Value.Placement.File.DigestOf(binder), [.. rounds.Select(r => (r.Pass, r.At!.Value.Placement, r.At.Value.Binder, r.Seen))]);
         if (evidence != null)
         {
             var here = PlaceReport.Rows(placed!.Value.Placement, new Dictionary<string, Evidence> { [binder!.Name] = evidence }).Where(r => r.Binder == binder.Name).ToList();
             o.WriteLine($"binder {binder.Name}: {here.Count(r => r.Status == PlaceReport.Checked)} of the {here.Count} obligations and wiring placed here checked");
             foreach (var r in here.Where(r => r.Status != PlaceReport.Checked)) o.WriteLine($"  {r.Status}: {r.Kind} {r.What} ({r.Note})");
+            if (placed.Value.Placement.File.Rows.Count > 0) foreach (var x in evidence.BesideTheModel([placed!.Value.Placement])) o.WriteLine($"  {x}");
         }
         JsonObject CoverageJson()
         {
@@ -819,6 +858,11 @@ public static class Program
             report["coverage"] = CoverageJson();
             // Only in a binder's run: the report of any other stays as it was.
             if (binder != null) report["leftOut"] = Strings(leftOut);
+            if (passes.Count > 1)
+            {
+                report["passes"] = new JsonArray(rounds.Select(r => (JsonNode?)new JsonObject { ["name"] = r.Pass.ToString(), ["scenarios"] = r.Scenarios.Count }).ToArray());
+                report["combinationsLeftOut"] = passesLeftOut;
+            }
             Emit(report);
         }
         Ended(model.Name, results, "scenarios");
@@ -842,11 +886,15 @@ public static class Program
             if (a.Has(no)) throw new UsageException($"{no} does not go with run --variants");
         var model = LoadModel(a.Positional[0]);
         BinderDef? binder = null;
+        var cast = new Dictionary<string, string>(StringComparer.Ordinal);
         if (a.Has("--binders") || a.Has("--binder"))
         {
             if (a["--binders"] is not { } path || a["--binder"] is not { } name) throw new UsageException("--binder NAME and --binders FILE go together");
             if (a.Has("--driver") || a.Has("--adapter")) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
-            binder = Named(LoadBinders(path, model), name, path);
+            var file = LoadBinders(path, model);
+            foreach (var (actor, players) in file.Casts) cast[actor] = players[0];
+            binder = Named(file, name, path);
+            if (binder.HasBinds) Placed(model, file.GroupOf(binder), name);
         }
         var command = binder?.Driver ?? a["--driver"] ?? throw new UsageException("run --variants takes --driver \"<command>\", or --binders FILE and --binder NAME");
         var adapter = binder?.Adapter ?? a["--adapter"];
@@ -859,13 +907,16 @@ public static class Program
         else
         {
             _status = ProgramStatus.Begin($"{model.Name}: testing the driver with {test.Cases.Count} broken rules");
-            await using var driver = ProcessDriver.Start(command, deadline, Console.Error, stop: stop.Token);
+            IDriver Start(string line, string name) => ProcessDriver.Start(line, deadline, Console.Error, name: name, stop: stop.Token);
+            await using var driver = binder is { IsConfiguration: true } or { HasBinds: true } ? binder.Start(model, Start) : Start(command, "driver");
+            // Somebody has to play each actor here too: the first who is cast.
+            var played = new Pass(cast, 0, null).On(driver);
             var hello = await GreetAsync([driver], model.Name, adapter, ct: stop.Token);
             driverName = hello.Driver;
             var options = new RunOptions { Clock = hello.Capabilities?.Contains("clock") == true };
             foreach (var c in test.Cases)
             {
-                var r = await test.RunAsync(c, driver, options, stop.Token);
+                var r = await test.RunAsync(c, played, options, stop.Token);
                 results.Add(r);
                 _status.Working($"{model.Name}: {results.Count} of {test.Cases.Count} broken rules", results.Count * 100 / test.Cases.Count);
                 o.WriteLine(r.Outcome == Outcome.Passed ? $"{r.Name}: {r.Performed[^1]}" : $"{r.Label} {r.Name}: {r.Failure!.Message}");
@@ -908,13 +959,16 @@ public static class Program
         foreach (var path in paths)
         {
             var (model, digest) = LoadWithDigest(path, null);
-            var served = new ServedModel(model, digest, a["--driver"] ?? "", a["--adapter"], PlacementFor(a, model), scenarios, () => rest.Value);
+            var placed = PlacementFor(a, model);
+            if (placed is { } p && (p.Placement.File.Casts.Count > 0 || p.Placement.File.Rows.Count > 0)) throw new UsageException($"serve runs each scenario once, and {a["--binders"]} has casts or rows to run them with: use run");
+            var served = new ServedModel(model, digest, a["--driver"] ?? "", a["--adapter"], placed, scenarios, () => rest.Value);
             if (models.Any(m => m.Name == served.Name)) throw new UsageException($"two of the models are called '{served.Name}', the second in {path}: their scenarios would have the same ids");
             models.Add(served);
         }
         async Task<StartedDriver> Start(ServedModel m)
         {
-            var driver = ProcessDriver.Start(m.Command, deadline, Console.Error, stop: stop.Token);
+            IDriver Run(string command, string name) => ProcessDriver.Start(command, deadline, Console.Error, name: name, stop: stop.Token);
+            var driver = m.Binder is { IsConfiguration: true } or { HasBinds: true } ? m.Binder.Start(m.Model, Run) : Run(m.Command, "driver");
             try
             {
                 var hello = await GreetAsync([driver], m.Model.Name, m.Adapter, Console.Error, stop.Token);

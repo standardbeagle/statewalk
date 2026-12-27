@@ -1,0 +1,64 @@
+// Jobs are started on runners. Which runner has a job, how much of it is taken and what happens to the jobs of one that dies is
+// all data about other records: a reference, a sum and one change to every job that refers to the runner.
+model "runners"
+fixture "two-runners-three-jobs"
+
+actor "sched" role="scheduler"
+
+machine "Runner" {
+    state "Up" initial=#true observe="listed as up"
+    state "Down" observe="listed as down"
+
+    field "cores" type="int" min=1 max=3 observe="how many cores it has"
+
+    instance "big" { set "cores" 3; }
+    instance "small" { set "cores" 1; }
+
+    let "used" "sum(Job.cores where state is Running and runner == self)"
+
+    action "dies" environment=#true description="it stops answering: its jobs wait again" {
+        move from="Up" to="Down"
+        change "Job" where="runner == self" { to "Waiting"; set "runner" "none"; }
+    }
+    action "returns" environment=#true {
+        move from="Down" to="Up"
+    }
+
+    invariant "never-overbooked" "used <= cores"
+}
+
+machine "Job" {
+    state "Waiting" initial=#true observe="in the queue"
+    state "Running" observe="its runner shows it"
+    state "Done" terminal=#true observe="in the history"
+
+    field "runner" ref="Runner" observe="the runner it is on, or none"
+    field "cores" type="int" min=1 max=2 observe="how many cores it asked for"
+
+    instance "build" { set "cores" 2; }
+    instance "suite" { set "cores" 2; }
+    instance "lint"
+
+    action "start" description="the scheduler puts it on a runner" {
+        roles "scheduler"
+        param "on" ref="Runner"
+        requires "on is Up and on.used + cores <= on.cores"
+        move from="Waiting" to="Running" { set "runner" "on"; }
+        refusal "runner-down" when="on is Down" reason="guard"
+        refusal "no-room" reason="guard"
+        refusal "not-waiting" reason="state"
+    }
+    action "ends" environment=#true {
+        move from="Running" to="Done" { set "runner" "none"; }
+    }
+
+    invariant "a-running-job-has-a-runner-that-is-up" "self is Running => runner != none and runner is Up"
+}
+
+variant "books-by-count" expect="never-overbooked" description="two jobs to a runner, whatever they ask for" {
+    change "Job.start" "requires" from="on is Up and on.used + cores <= on.cores" to="on is Up and count(Job where runner == on) < 2"
+}
+
+variant "forgets-jobs" expect="a-running-job-has-a-runner-that-is-up" description="a runner that dies keeps its jobs" {
+    remove "Runner.dies" "change" "Job"
+}

@@ -116,7 +116,7 @@ public sealed class Coverage
     /// <summary>True when the model declares the transition's move has no surface on <see cref="Adapter"/>.</summary>
     public bool NoSurface(Model.Model model, LocalTransition t) =>
         Adapter != null && model.Machine(t.Machine).Actions.FirstOrDefault(a => a.Name == t.Action) is { } a &&
-        Semantics.MoveFor(a, t.From) is { } mv && !mv.HasSurface(Adapter);
+        !Semantics.HasSurface(a, t.From, Adapter);
 
     /// <summary>
     /// The transitions with no surface on <see cref="Adapter"/>: those whose move has none, and what follows only steps that have none.

@@ -96,10 +96,14 @@ Here is what the model language covers:
   - `unborn`, for an instance the product has not created yet;
   - `observe-as`, for two model states the product shows the same way;
   - `observe="..."`, the contract's sentence for how a person or client sees the state;
+  - `when="lock == none and wrong > 0"`, for a state that is a view of the machine's own fields. Then all its states are, no step sets
+    one, and `check` proves that every reachable world is in exactly one. A driver may leave the state out of its reply: the fields say it;
   - `description`.
 - **Fields** (`field "minutes" type="minutes" initial=0 tolerance=1 bound=1500 observe="..."`) are typed
   values every instance of the machine carries: `int`, `minutes` (an int the product may show as `H:MM`)
-  or `string`. `tolerance` is how far an observed int may be from the model's and still agree (values that
+  `string`, `bool`, or one of a few words (`field "lock" one-of="none timed manual"`; without `initial` it starts as the first). `field "voters" set-of="actor"`
+  holds any of the model's actors, of a machine's instances (`set-of="Runner"`) or of the words given, and starts empty: `none`. An int
+  with `min=` and `max=` never leaves that range: a step that takes it out is reported. `tolerance` is how far an observed int may be from the model's and still agree (values that
   depend on real time); `bound` limits model checking: a world past it is checked, never explored further.
   A string field's `initial` is the value as written (`initial="inbox"`); quotes inside it (`initial="'inbox'"`) are
   refused, since they would be compared as part of the value. Quotes mark a string only inside an expression.
@@ -115,6 +119,20 @@ Here is what the model language covers:
     adapter it is never sent (a move that changes nothing is passed over, any other is not checked) and
     coverage counts it as satisfied (`no_surface`). Mark a no-op self-loop the ui offers no control for
     (resume while Running) this way;
+  - or, in place of moves, `case "<expression>" { ... }` lines and an `else { ... }`. They are tried in order and the first that holds is
+    taken. A case holds `to "State"`, data ops and `effect`s, or nothing. When none holds, the action is refused as from a state it has no
+    move from. An action with data ops or effects and neither moves nor cases does them in every state:
+
+    ```kdl
+    action "sign-in" {
+        param "password" one-of="right wrong"
+        requires "lock == none"
+        case "password == right" { set "wrong" 0; }
+        case "wrong >= 2" { add "wrong" 1; set "lock" "timed"; }
+        else { add "wrong" 1; }
+    }
+    ```
+
   - `roles`;
   - `requires "<expression>"`, or `requires "<expression>" bound=#true` when it states the model's own
     limit rather than a product rule, so that it is never probed. `self` is the acting instance
@@ -142,13 +160,13 @@ Here is what the model language covers:
   - `effect instance=` or `effect machine=`, which change other instances (the machine form changes the
     machine's other instances);
   - `param "name" type= default=` with a typed domain: `int`/`minutes` take `min=`/`max=`, `string` takes
-    `min-length=`/`max-length=`, `choice` lists `choice "a"` children, `bool` is true or false.
+    `min-length=`/`max-length=`, `choice` lists `choice "a"` children or has `one-of="a b"`, `bool` is true or false.
     `refusal="code"` is the code the product answers a value outside the domain with. Generation tries
     each parameter's boundaries and one value of each class (`params.feature`);
   - `report "name" type= min= max= default=`: a value the driver reports in its `done` reply's `fields`
     (for example the minutes a timer really ran), read as `reported.name`;
-  - `refusal "code" from="S1,S2" reason="state|guard|role|param" role="r" text="..."`: the code the spec
-    names for a refusal and when. A probe the model expects refused is then expected to carry it;
+  - `refusal "code" from="S1,S2" reason="state|guard|role|param" role="r" when="<expression>" text="..."`: the code the spec
+    names for a refusal and when; the first that fits is meant. A probe the model expects refused is then expected to carry it;
   - `control "Name" "Then name" adapter="ui" from="S"`: the accessible names of the controls a person
     uses for the action, in order;
   - `no-route "role"...`: roles that have no route to even attempt the action (no control, no page). Their
@@ -160,7 +178,28 @@ Here is what the model language covers:
     passing: the runner sends it as `advance`, and the driver moves the system's clock.
 - **Invariants** go at the top level, or inside a `machine` block, where they hold for each instance that
   exists and bare field names (and `self`) mean that instance: `invariant "day-cap" "minutes <= 1440"`.
-  A guard (`requires`) reads states only.
+- **New, and may still change:** the next four points, `case`/`else`, `one-of`, `set-of` and `when=` above, and `configuration`, `cast` and `data` in `binders.kdl`. A later
+  minor release can alter a form of them, and the changelog will say so ([docs/design/data.md](docs/design/data.md)).
+- **Data that decides.** A guard or a case may read fields and the action's parameters. The fields that a guard, a case, a view or a rule
+  reads are then part of each state `check` explores, with everything their values are made from. A field nothing reads adds no state; a run
+  still compares it, and `check` names it. Each value of a parameter that decides is tried, so such an int needs `min=` and `max=` and a
+  string needs `one-of=`. What the driver reports, and a field with a `tolerance`, cannot decide. `explain` does not read such a model yet.
+- **Records that refer to each other.** An instance is a record of its machine, and it can start with values of its own:
+  `instance "big" { set "cores" 3; }`.
+  - `field "runner" ref="Runner"` holds the name of one record of that machine, or `none`, which it starts as. `param "on" ref="Runner"` asks
+    for one. `runner is Up` and `runner.cores` read the record it names. `check` reports a world where such a read finds `none` and something that
+    decides depends on it, or a `change` goes through it, unless what stands before it settles the matter: `runner != none and runner is Up`.
+  - `any(Job where runner == self)`, `all(...)`, `count(...)` and `sum(Job.cores where state is Running)` look at every record that exists.
+    After `where` a bare name is a field of the record looked at, `state` is its state and `it` is the record itself; `self.cores` is the acting one's.
+  - `let "used" "sum(Job.cores where runner == self)"` in a machine names an expression, which is then read like a field: `used`, `on.used`.
+  - `change "on" { to "Down"; }` changes the record a reference names, which has to be another than the acting one (`requires "on != self"`), and `change "Job" where="runner == self" { to "Waiting"; set "runner" "none"; }`
+    every other record that fits. It stands in an action or a case, and is made after every `set` and `add` there. A value reads the acting record, or with `it.` the one changed.
+- **Who acts.** `actor` is the name of whoever performs the action: `requires "actor != submitter"`. `field "submitter" ref="actor"` holds such
+  a name, or `none`. `submitter is lead` and `actor in (lead, guest)` ask for a role: everybody who has it.
+  `check` then tries the action as every actor whose role allows it, and `run --refusals` tries the one the guard stops.
+- **Records that models share.** `record "Notice" { field ... }` is a machine that only holds data: no states, no actions, and one instance with
+  its name in lower case (`notice`) unless it lists others. `include "notice.kdl"` reads the records of a file beside the model.
+  An included file holds nothing else: models share what a thing is, not what happens to it.
 - **`eventually "name" "expression" within=N`**, at the top level, says what comes true again in the end: from every reachable world, once
   nothing marked `fault=#true` happens any more, every way on gets there in at most N steps.
 
@@ -170,16 +209,19 @@ Here is what the model language covers:
   ```
 
   `check` looks at every way on, so a circle that never gets there breaks the rule, however unlikely it is in the product. It prints the way.
-  A step that changes no state does not count. The expression reads states only.
+  A step that changes no state does not count. The expression reads states and fields (`entryP.lock`).
 - **Expressions** can use these forms:
   - `inst is State` and `inst in (A, B)`;
   - `count(Machine, State...)`;
   - the comparisons `== != < <= > >=`;
   - `and`, `or`, `not` and `=>`;
+  - `lock in (timed, manual)` and `if(<condition>, a, b)`. A bare name is a field, else a parameter of the action, else a word of the
+    `one-of` it is compared with or set to; a word that is a field's name too goes in single quotes. A `bool` is a condition by itself (`not told`);
+  - `actor in voters`, for a set, and `voters == none`. `add "voters" "actor"` puts a member in, `set "voters" "none"` empties it. A driver reports a list;
   - field reads, literals, `+` and the value forms above. An expression that reads a value nobody knows
     (a field the driver did not report) neither holds nor breaks.
 
-`samples/timer/timer.kdl` uses all of it. `statewalk contract <model>` prints the parts a product builder
+`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, records that refer to each other, in `samples/runners/runners.kdl`, who acts, in `samples/weeks/weeks.kdl`, and sets, in `samples/poll/poll.kdl`. `statewalk contract <model>` prints the parts a product builder
 or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
 controls, and the roles with no route.
 
@@ -275,7 +317,8 @@ for a state with a deadline.
 A model never says how the product is reached. A `binders.kdl` lists the ways, cheapest first, each with its driver, the actions it
 performs and the machines it observes. `statewalk place` sends every transition, refusal, parameter value and invariant to the first
 binder that can check it, and lists what no run has checked and what no binder can. `statewalk run --binder api` then
-runs only what is placed there, and each action once through that layer. `statewalk run --variants` tests the driver itself: on the path
+runs only what is placed there, and each action once through that layer. A `configuration` in that file joins several binders into one way in, and they hand
+each other ids and sessions; `cast` and `data` run the scenarios for several people and rows (`samples/weeks/binders.kdl`). `statewalk run --variants` tests the driver itself: on the path
 where a variant breaks its rule, a driver that looks at the product must report a mismatch. Try it with `samples/order/binders.kdl`; the details are in
 [docs/cli.md](docs/cli.md) and [docs/design/binders.md](docs/design/binders.md).
 

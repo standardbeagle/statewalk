@@ -7,36 +7,47 @@ namespace Statewalk.Export;
 /// <summary>A Mermaid statechart per machine: the reader's view of each lifecycle.</summary>
 public static class MermaidExport
 {
-    public static string Render(Model.Model model)
+    public static string Render(Model.Model model, StateSpace? space = null)
     {
         var sb = new StringBuilder();
+        // Cases name no states to draw an arrow between: the arrows are those the search found.
+        if (space == null && model.Actions.Any(a => a.Cases.Count > 0)) space = StateSpace.Explore(model);
         foreach (var m in model.Machines)
         {
-            sb.AppendLine(Render(model, m));
+            sb.AppendLine(Render(model, m, space));
             sb.AppendLine();
         }
         return sb.ToString().TrimEnd() + "\n";
     }
 
-    public static string Render(Model.Model model, MachineDef m)
+    private static string Render(Model.Model model, MachineDef m, StateSpace? space)
     {
         var sb = new StringBuilder();
         sb.AppendLine("stateDiagram-v2");
         sb.AppendLine($"    %% {model.Name}: machine {m.Name}");
-        foreach (var s in m.States.Where(s => s.Unborn || s.ObserveAs != s.Name || s.Description != null))
+        foreach (var s in m.States.Where(s => s.Unborn || s.ObserveAs != s.Name || s.Description != null || s.When != null))
         {
             var notes = new List<string>();
             if (s.Unborn && s.Description == null) notes.Add("not yet created");
             if (s.ObserveAs != s.Name) notes.Add($"observed as {s.ObserveAs}");
+            if (s.WhenText != null) notes.Add($"when {s.WhenText}");
             if (s.Description != null) notes.Add(s.Description);
             sb.AppendLine($"    {Id(s.Name)} : {s.Name}");
             sb.AppendLine($"    note right of {Id(s.Name)} : {Clean(string.Join("; ", notes))}");
         }
-        foreach (var initial in m.Instances.Select(i => i.Initial).Distinct())
+        foreach (var initial in m.Instances.Select(i => m.IsView ? model.Initial[model.IndexOf(i.Name)] : i.Initial).Distinct())
             sb.AppendLine($"    [*] --> {Id(initial)}");
         foreach (var a in m.Actions)
         foreach (var mv in a.Moves)
             sb.AppendLine($"    {Id(mv.From)} --> {Id(mv.To)} : {Clean(Label(a) + string.Concat(mv.Effects.Select(e => EffectLabel(a, e))))}");
+        var arrows = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var t in space?.LocalTransitions().Where(t => t.Machine == m.Name && t.Case > 0) ?? [])
+        {
+            var a = m.Actions.First(a => a.Name == t.Action);
+            var c = a.Cases[t.Case - 1];
+            var arrow = $"    {Id(t.From)} --> {Id(t.To)} : {Clean($"{Label(a)}{(c.WhenText == null ? "" : $" when {c.WhenText}")}{string.Concat(c.Effects.Select(e => EffectLabel(a, e)))}")}";
+            if (arrows.Add(arrow)) sb.AppendLine(arrow);
+        }
         foreach (var s in m.States.Where(s => s.Terminal))
             sb.AppendLine($"    {Id(s.Name)} --> [*]");
         return sb.ToString().TrimEnd();
@@ -75,6 +86,7 @@ public static class TlaExport
 
     public static string Module(Model.Model model)
     {
+        if (model.Decides) return TlaCases.Module(model);
         var sb = new StringBuilder();
         var vars = model.Instances.Select(i => V(i.Name)).Concat(model.DataSlots.Select(d => F(d.Instance.Name, d.Field.Name))).ToList();
         sb.AppendLine($"---- MODULE {ModuleName(model)} ----");
@@ -241,7 +253,7 @@ public static class TlaExport
         sb.AppendLine();
     }
 
-    private static string InvariantExpr(InvariantDef inv, Model.Model model)
+    internal static string InvariantExpr(InvariantDef inv, Model.Model model)
     {
         if (inv.Machine == null) return Expr(inv.Expr, model);
         var m = model.Machine(inv.Machine);
@@ -249,7 +261,9 @@ public static class TlaExport
         var parts = m.Instances.Select(i =>
         {
             var body = Expr(inv.Expr, model, i.Name);
-            return unborn.Count == 0 ? body : $"({V(i.Name)} \\notin {{{string.Join(", ", unborn)}}} => {body})";
+            return unborn.Count == 0 ? body
+                : m.IsView ? $"(~{StateIn(model, i.Name, m.States.Where(s => s.Unborn).Select(s => s.Name))} => {body})"
+                : $"({V(i.Name)} \\notin {{{string.Join(", ", unborn)}}} => {body})";
         });
         return "(" + string.Join(" /\\ ", parts) + ")";
     }
@@ -269,18 +283,21 @@ public static class TlaExport
         }
     }
 
-    private static string Compose(Model.Model model, ActionDef a, string self, IEnumerable<DataOp> ops, string inst, string field, string world = "")
+    internal static string Compose(Model.Model model, ActionDef a, string self, IEnumerable<DataOp> ops, string inst, string field, string world = "")
     {
         var value = world + F(inst, field);
         foreach (var op in ops.Where(o => o.Kind != "keep" && (o.Instance ?? self) == inst && o.Field == field))
         {
-            var v = Expr(op.Value!, model, self, a, world);
+            var v = Side(op.Value!, x => Expr(x, model, self, a, world));
+            var before = value;
             if (op.Kind == "set") value = v;
+            else if (model.DataSlots[model.SlotOf(inst, field)].Field.Type == "set") value = $"({value} \\cup {v})";
             else
             {
                 var sum = $"({value} + {v})";
                 value = op.Cap is { } cap ? $"(IF {sum} > {cap} THEN {cap} ELSE {sum})" : sum;
             }
+            if (op.When != null) value = $"(IF {Expr(op.When, model, self, a, world)} THEN {value} ELSE {before})";
         }
         return value;
     }
@@ -291,6 +308,7 @@ public static class TlaExport
         sb.AppendLine("INIT Init");
         sb.AppendLine("NEXT Next");
         sb.AppendLine("INVARIANT TypeOK");
+        if (model.Decides && model.Machines.Any(m => m.IsView)) sb.AppendLine("INVARIANT OneState");
         foreach (var inv in model.Invariants) sb.AppendLine($"INVARIANT {InvariantName(inv)}");
         sb.AppendLine("CHECK_DEADLOCK TRUE");
         return sb.ToString();
@@ -309,27 +327,49 @@ public static class TlaExport
             IntLit i => i.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
             StrLit s => Q(s.Value),
             SelfName => Q(self ?? ""),
+            // TLC stops where it is evaluated, as check does.
+            NoneRead => "(CHOOSE none \\in {} : TRUE)",
             // Each instance's action gets its own copy of the guard, so which instance acts is known here.
             SelfIs w => (self is not null && w.Instances.Contains(self)) != w.Negated ? "TRUE" : "FALSE",
             FieldRef f => world + F(f.Instance is null or "self" ? Inst("self") : f.Instance, f.Field),
             ParamRef p => "p_" + Ident(p.Name),
             ReportedRef r => "r_" + Ident(r.Name),
             Plus p => Values.TypeOf(p, model, self == null ? null : model.MachineOf(self).Name, action) == "int" ? $"({X(p.Left)} + {X(p.Right)})" : $"({X(p.Left)} \\o {X(p.Right)})",
+            InState s when model.MachineOf(Inst(s.Instance)).IsView => StateIn(model, Inst(s.Instance), s.States, world),
+            InSet s => $"({X(s.Target)} \\in {{{string.Join(", ", s.Values.Select(Lit))}}})",
+            Member m => $"({X(m.Who)} \\in {X(m.Set)})",
+            Only o => $"({{{X(o.Value)}}} \\ {{{Q(SetValue.Empty)}}})",
+            If i => $"(IF {X(i.Condition)} THEN {X(i.Then)} ELSE {X(i.Else)})",
             InState s => s.States.Count == 1 ? $"{world}{V(Inst(s.Instance))} = {Q(s.States[0])}" : $"{world}{V(Inst(s.Instance))} \\in {{{string.Join(", ", s.States.Select(Q))}}}",
+            Count c when model.Machine(c.Machine).IsView => "(" + string.Join(" + ", model.Machine(c.Machine).Instances
+                .Select(i => $"(IF {StateIn(model, i.Name, c.States, world)} THEN 1 ELSE 0)")) + ")",
             Count c => "(" + string.Join(" + ", model.Instances.Where(i => i.Machine == c.Machine)
                 .Select(i => $"(IF {world}{V(i.Name)} \\in {{{string.Join(", ", c.States.Select(Q))}}} THEN 1 ELSE 0)")) + ")",
-            Compare c => $"({X(c.Left)} {c.Op switch { "==" => "=", "!=" => "#", "<=" => "=<", var o => o }} {X(c.Right)})",
+            Compare c => $"({Side(c.Left, X)} {c.Op switch { "==" => "=", "!=" => "#", "<=" => "=<", var o => o }} {Side(c.Right, X)})",
             Logic { Op: "not" } l => $"~({X(l.Left)})",
             Logic l => $"({X(l.Left)} {l.Op switch { "and" => "/\\", "or" => "\\/", _ => "=>" }} {X(l.Right!)})",
             _ => throw new InvalidOperationException(e.GetType().Name),
         };
     }
 
+    /// <summary>One side of an <c>=</c>: whether a record is in a state is one itself, and two do not stand in a row in TLA+.</summary>
+    private static string Side(Model.Expr e, Func<Model.Expr, string> text) => e is InState ? $"({text(e)})" : text(e);
+
+    /// <summary>Whether an instance is in one of the states; for states that are views, whether one of their conditions holds.</summary>
+    internal static string StateIn(Model.Model model, string instance, IEnumerable<string> states, string world = "")
+    {
+        var m = model.MachineOf(instance);
+        if (!m.IsView) return $"({world}{V(instance)} \\in {{{string.Join(", ", states.Select(Q))}}})";
+        var views = states.Select(s => Expr(m.State(s).When!, model, instance, null, world)).ToList();
+        return views.Count == 0 ? "FALSE" : $"({string.Join(" \\/ ", views)})";
+    }
+
     /// <summary>The TLA+ variable of an instance's field.</summary>
     public static string F(string instance, string field) => $"f_{Ident(instance)}_{Ident(field)}";
 
-    private static string Lit(object v) => v switch
+    internal static string Lit(object v) => v switch
     {
+        bool b => b ? "TRUE" : "FALSE",
         long n => n.ToString(System.Globalization.CultureInfo.InvariantCulture),
         string s => Q(s),
         _ => throw new InvalidOperationException($"no TLA+ literal for {v}"),
@@ -338,7 +378,7 @@ public static class TlaExport
     /// <summary>The TLA+ variable of an instance.</summary>
     public static string V(string instance) => "st_" + Ident(instance);
 
-    private static string Q(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    internal static string Q(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
     public static string Ident(string s)
     {

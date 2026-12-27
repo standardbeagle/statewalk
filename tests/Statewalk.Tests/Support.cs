@@ -132,6 +132,9 @@ public sealed class ModelFake(Model.Model model) : IDriver
     /// <summary>What an observe of this instance says it read inside the product; null for a driver without a probe.</summary>
     public Func<string, InsideReading?>? Inside { get; set; }
 
+    /// <summary>Shows the fields of an instance and not its state.</summary>
+    public bool HideStates { get; set; }
+
     public List<Request> Requests { get; } = [];
     public int Resets { get; private set; }
 
@@ -148,7 +151,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
                 _overriding = false;
                 return Ok();
             case "observe":
-                return Task.FromResult(new Reply { Result = "ok", State = model.MachineOf(r.Instance!).State(_world[model.IndexOf(r.Instance!)]).ObserveAs, Fields = FieldsOf(r.Instance!), Probe = Inside?.Invoke(r.Instance!) });
+                return Task.FromResult(new Reply { Result = "ok", State = HideStates ? null : model.MachineOf(r.Instance!).State(_world[model.IndexOf(r.Instance!)]).ObserveAs, Fields = FieldsOf(r.Instance!), Probe = Inside?.Invoke(r.Instance!) });
             case "perform" or "advance":
                 return Task.FromResult(Perform(r));
             default:
@@ -178,6 +181,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
     {
         if (Unsupported.Contains($"{r.Action}:{r.Actor}")) return new Reply { Result = "unsupported", Message = "no surface" };
         var action = model.MachineOf(r.Instance!).Actions.First(a => a.Name == r.Action);
+        action = model.Bind(action, r.Args, r.Actor) ?? action;
         if (action.Name == OverrideAfter) _overriding = true;
         var step = new Step(action, r.Instance!, r.Actor);
         var reason = Refusals.ReasonFor(model, _world, step, r.Args);
@@ -201,7 +205,7 @@ public sealed class ModelFake(Model.Model model) : IDriver
                 }
             if (reason == Probe.Wait && !RefuseInsteadOfWaiting.Contains(action.Name)) return new Reply { Result = "waiting" };
             var role = model.Actor(r.Actor!)!.Role;
-            return Refuse(new Probe(step, reason!, _world[model.IndexOf(r.Instance!)], role).ExpectedCode(r.Args), "the fake refuses");
+            return Refuse(new Probe(step, reason!, _world[model.IndexOf(r.Instance!)], role).In(model, _world).ExpectedCode(r.Args), "the fake refuses");
         }
         if (RefuseAllowed.Contains(action.Name)) return new Reply { Result = "refused", Code = "bug", Message = "the fake refuses an allowed action" };
         if (DropEffects.Contains(action.Name))

@@ -1,0 +1,5 @@
+[
+    { "w1.hours": 40 },
+    { "w1.hours": 60, "note": "Überstunden, siehe E-Mail" },
+    { "w1.hours": 0 }
+]

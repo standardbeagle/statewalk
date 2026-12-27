@@ -6,7 +6,27 @@ namespace Statewalk.Model;
 /// (for example "the row shows the Running badge"); <paramref name="ObserveAs"/> is the name the driver
 /// answers with, shared by states the product shows the same way.
 /// </summary>
-public sealed record StateDef(string Name, bool Terminal, bool Unborn, string ObserveAs, string? Description, string? Observe = null);
+public sealed record StateDef(string Name, bool Terminal, bool Unborn, string ObserveAs, string? Description, string? Observe = null)
+{
+    /// <summary>For a state that is a view of its machine's fields (<c>when="notice == closed"</c>): when an instance is in it.</summary>
+    public Expr? When { get; init; }
+
+    public string? WhenText { get; init; }
+}
+
+/// <summary>
+/// A change to other records, <c>change "item" { to "Held"; set "holder" "self"; }</c>: the one a reference field names, or every other
+/// record of a machine for which <see cref="Where"/> holds. <see cref="Resolver"/> writes it out as effects and data ops with a
+/// condition each; this is what the model's author wrote.
+/// </summary>
+public sealed record ChangeDef(string Target, Expr? Where, string? WhereText, string? To, IReadOnlyList<DataOp> DataOps, int Line)
+{
+    public override string ToString() =>
+        $"change {Target}{(WhereText == null ? "" : $" where {WhereText}")}: {string.Join("; ", (To == null ? [] : new[] { $"to {To}" }).Concat(DataOps.Select(o => o.ToString())))}";
+}
+
+/// <summary>A name for an expression over a machine's records (<c>let "fits" "have + units &lt;= 3"</c>), read as if it were a field.</summary>
+public sealed record LetDef(string Name, string Text, Expr Expr, int Line);
 
 /// <summary>
 /// One move of an action: the acting instance goes from <see cref="From"/> to <see cref="To"/>. Its
@@ -21,11 +41,41 @@ public sealed record Move(string From, string To, IReadOnlyList<DataOp>? Data = 
 
     public IReadOnlyList<Effect> Effects { get; init; } = [];
 
+    /// <summary>Which of the action's cases this is, from 1; 0 for a declared move.</summary>
+    public int Case { get; init; }
+
     /// <summary>The adapters with a way to perform the move; null: every adapter.</summary>
     public IReadOnlyList<string>? Surface { get; init; }
 
     /// <summary>False only when the move declares a surface and the adapter is not in it (a null adapter has every surface).</summary>
     public bool HasSurface(string? adapter) => Surface == null || adapter == null || Surface.Contains(adapter);
+}
+
+/// <summary>
+/// One of an action's cases, tried in order: the first whose <see cref="When"/> holds is taken (null: <c>else</c>). It moves
+/// the instance to <see cref="To"/>, or leaves it where it is, and makes its own changes after the action's.
+/// </summary>
+public sealed record CaseDef(Expr? When, string? WhenText, string? To, IReadOnlyList<DataOp> DataOps, IReadOnlyList<Effect> Effects)
+{
+    public IReadOnlyList<ChangeDef> Changes { get; init; } = [];
+
+    public override string ToString() => WhenText == null ? "else" : $"case \"{WhenText}\"";
+}
+
+/// <summary>Values by name, compared by value: what an action's deciding parameters are bound to.</summary>
+public sealed class ArgValues(IReadOnlyList<(string Name, object Value)> values) : Dictionary<string, object>(values.Select(v => KeyValuePair.Create(v.Name, v.Value)), StringComparer.Ordinal), IEquatable<ArgValues>
+{
+    private readonly IReadOnlyList<(string Name, object Value)> _values = values;
+
+    public new object? this[string name] => TryGetValue(name, out var v) ? v : null;
+
+    public bool Equals(ArgValues? other) => other != null && _values.SequenceEqual(other._values);
+
+    public override bool Equals(object? obj) => obj is ArgValues a && Equals(a);
+
+    public override int GetHashCode() => _values.Aggregate(0, (h, v) => HashCode.Combine(h, v.Name, v.Value));
+
+    public override string ToString() => string.Join(", ", _values.Select(v => $"{v.Name}={Statewalk.Model.Values.Text(v.Value)}"));
 }
 
 /// <summary>
@@ -41,7 +91,11 @@ public sealed record ClockDef(string? By, string? To);
 /// changes that instance; with <see cref="Machine"/> it changes every other instance of the machine that
 /// is in <see cref="From"/>. An instance not in <see cref="From"/> is left as it is.
 /// </summary>
-public sealed record Effect(string? Instance, string? Machine, string From, string To);
+public sealed record Effect(string? Instance, string? Machine, string From, string To)
+{
+    /// <summary>For one written out from a <see cref="ChangeDef"/>: when it applies, whatever state the instance is in.</summary>
+    public Expr? When { get; init; }
+}
 
 /// <summary>
 /// A parameter an action takes. Its domain is typed: <c>int</c> and <c>minutes</c> may declare
@@ -64,6 +118,12 @@ public sealed record ParamDef(
     string? Description = null)
 {
     public bool IsInt => Type is "int" or "minutes";
+
+    /// <summary>The machine one of whose records is asked for; the choices are then their names.</summary>
+    public string? Ref { get; init; }
+
+    /// <summary>Whether its values are the actors, so that a role stands for those who have it.</summary>
+    public bool NamesActors { get; init; }
 }
 
 /// <summary>
@@ -75,13 +135,38 @@ public sealed record ReportDef(string Name, string Type, long? Min, long? Max, s
 
 /// <summary>
 /// A typed value every instance of a machine carries: <c>int</c>, <c>minutes</c> (an int the product may
-/// show as <c>H:MM</c>) or <c>string</c>. <see cref="Tolerance"/> is how far an observed int may be from
+/// show as <c>H:MM</c>), <c>string</c>, <c>bool</c>, <c>choice</c> (one of <see cref="OneOf"/>) or <c>set</c> (any of them, see <see cref="SetValue"/>). An int between
+/// <see cref="Min"/> and <see cref="Max"/> never leaves that range: a step that takes it out is a fault in the model. <see cref="Tolerance"/> is how far an observed int may be from
 /// the model's and still agree (for values that depend on real time). <see cref="Bound"/> limits model
 /// checking: no step is explored from a world where the value exceeds it.
 /// </summary>
 public sealed record FieldDef(string Name, string Machine, string Type, object Initial, long Tolerance, long? Bound, string? Observe, string? Description)
 {
+    public IReadOnlyList<string> OneOf { get; init; } = [];
+
+    /// <summary>The machine whose records the field refers to; its values are then their names, or none.</summary>
+    public string? Ref { get; init; }
+
+    /// <summary>Whether its values are the actors, so that a role stands for those who have it.</summary>
+    public bool NamesActors { get; init; }
+
+    public long? Min { get; init; }
+
+    public long? Max { get; init; }
+
     public bool IsInt => Type is "int" or "minutes";
+
+    /// <summary>The type an expression sees: int, string, bool or set.</summary>
+    public string ValueType => IsInt ? "int" : Type is "bool" or "set" ? Type : "string";
+
+    /// <summary>Whether a value of the type is one the field takes: in its range, one of its words, or a set of them.</summary>
+    public bool Takes(object value) => value switch
+    {
+        long n => !(n < Min || n > Max),
+        string s when Type == "choice" => OneOf.Contains(s),
+        string s when Type == "set" => SetValue.Members(s).All(OneOf.Contains),
+        _ => true,
+    };
 }
 
 /// <summary>
@@ -92,6 +177,9 @@ public sealed record FieldDef(string Name, string Machine, string Type, object I
 /// </summary>
 public sealed record DataOp(string Kind, string? Instance, string Field, Expr? Value, string? ValueText, long? Cap, int Line)
 {
+    /// <summary>For one written out from a <see cref="ChangeDef"/>: when it applies.</summary>
+    public Expr? When { get; init; }
+
     public string Target => Instance == null ? Field : $"{Instance}.{Field}";
 
     public override string ToString() => Kind switch
@@ -109,6 +197,11 @@ public sealed record DataOp(string Kind, string? Instance, string Field, Expr? V
 /// </summary>
 public sealed record RefusalDef(string Code, IReadOnlyList<string> From, string? Reason, string? Role, string? Text, string? Description)
 {
+    /// <summary>What must be so for this to be the answer (<c>when="not owned"</c>); null: anything.</summary>
+    public Expr? When { get; init; }
+
+    public string? WhenText { get; init; }
+
     public bool Matches(string fromState, string reason, string role) =>
         (From.Count == 0 || From.Contains(fromState)) && (Reason == null || Reason == reason) && (Role == null || Role == role);
 }
@@ -143,8 +236,29 @@ public sealed record ActionDef(
     bool RequiresIsBound = false,
     bool RequiresWaits = false)
 {
+    /// <summary>What the action does in order of trying, in place of moves; empty when it has moves.</summary>
+    public IReadOnlyList<CaseDef> Cases { get; init; } = [];
+
+    /// <summary>
+    /// The values of the parameters that decide something (<see cref="Model.Bindings"/>); null on the action as it is declared.
+    /// A step carries its action bound, so whoever takes or repeats it needs no more than the step.
+    /// </summary>
+    public ArgValues? Bound { get; init; }
+
+    /// <summary>What a guard, a case or a value calls whoever performs the action: <c>requires "actor != submitter"</c>.</summary>
+    public const string Actor = "actor";
+
+    /// <summary>Who performs the action, where it reads that; null when it does not, or on the action as it is declared.</summary>
+    public string? BoundActor => Params.Any(p => p.Name == Actor) ? null : Bound?[Actor] as string;
+
+    /// <summary>The same declared action, whatever either is bound to.</summary>
+    public bool SameAs(ActionDef other) => Name == other.Name && Machine == other.Machine;
+
     /// <summary>Data ops that apply whichever move is taken.</summary>
     public IReadOnlyList<DataOp> DataOps { get; init; } = [];
+
+    /// <summary>Changes to other records that apply whichever move is taken, as written.</summary>
+    public IReadOnlyList<ChangeDef> Changes { get; init; } = [];
 
     /// <summary>
     /// Nobody performs the action: it is taken in the same step as whatever makes its guard true (a commit frees the
@@ -167,31 +281,46 @@ public sealed record ActionDef(
     /// <summary>For an environment action that is time passing: how the driver moves the clock (sent as <c>advance</c>).</summary>
     public ClockDef? Clock { get; init; }
 
-    /// <summary>The effects of the move taken from a state: the action's, then the move's own.</summary>
+    /// <summary>The effects the action may have on an instance in a state: its own, then the move's, or those of every case.</summary>
     public IEnumerable<Effect> EffectsFrom(string state) =>
-        Moves.FirstOrDefault(m => m.From == state) is { } mv ? Effects.Concat(mv.Effects) : Effects;
+        Cases.Count > 0 ? AllEffects : Moves.FirstOrDefault(m => m.From == state) is { } mv ? Effects.Concat(mv.Effects) : Effects;
 
     /// <summary>Every effect the action may make, whichever move is taken.</summary>
-    public IEnumerable<Effect> AllEffects => Effects.Concat(Moves.SelectMany(m => m.Effects));
+    public IEnumerable<Effect> AllEffects => Effects.Concat(Moves.SelectMany(m => m.Effects)).Concat(Cases.SelectMany(c => c.Effects));
 
     public bool AllowsRole(string role) => Roles.Count == 0 || Roles.Contains(role);
 
-    /// <summary>The data ops that apply when the acting instance leaves <paramref name="from"/>: the action's, then the move's.</summary>
+    /// <summary>The data ops that may apply when the acting instance leaves <paramref name="from"/>: the action's, then the move's, or those of every case.</summary>
     public IEnumerable<DataOp> DataOpsFrom(string from) =>
-        DataOps.Concat(Moves.FirstOrDefault(m => m.From == from)?.DataOps ?? []);
+        Cases.Count > 0 ? AllDataOps : DataOps.Concat(Moves.FirstOrDefault(m => m.From == from)?.DataOps ?? []);
 
-    public IEnumerable<DataOp> AllDataOps => DataOps.Concat(Moves.SelectMany(m => m.DataOps));
+    public IEnumerable<DataOp> AllDataOps => DataOps.Concat(Moves.SelectMany(m => m.DataOps)).Concat(Cases.SelectMany(c => c.DataOps));
 
     /// <summary>The spec's code for a refusal of this action, or null when the model names none.</summary>
-    public string? RefusalCodeFor(string fromState, string reason, string role) =>
-        RefusalCodes.FirstOrDefault(r => r.Matches(fromState, reason, role))?.Code;
+    /// <param name="holding">Which of the codes with a condition have it met there, by position.</param>
+    public string? RefusalCodeFor(string fromState, string reason, string role, string holding = "") =>
+        RefusalCodes.Where((r, i) => r.When == null || holding.Split(',').Contains(i.ToString(System.Globalization.CultureInfo.InvariantCulture))).FirstOrDefault(r => r.Matches(fromState, reason, role))?.Code;
 }
 
-public sealed record InstanceDef(string Name, string Machine, string Initial);
+public sealed record InstanceDef(string Name, string Machine, string Initial)
+{
+    /// <summary>The fields it starts with other than its machine's: <c>instance "d" { set "units" 2; }</c>.</summary>
+    public IReadOnlyDictionary<string, object> Initials { get; init; } = new Dictionary<string, object>();
+
+    public object InitialOf(FieldDef field) => Initials.GetValueOrDefault(field.Name) ?? field.Initial;
+}
 
 public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IReadOnlyList<InstanceDef> Instances, IReadOnlyList<ActionDef> Actions)
 {
     public IReadOnlyList<FieldDef> Fields { get; init; } = [];
+
+    public IReadOnlyList<LetDef> Lets { get; init; } = [];
+
+    /// <summary>Its states are views of its fields: no step sets one, and each instance is in the one whose condition holds.</summary>
+    public bool IsView => States.Any(s => s.When != null);
+
+    /// <summary>False for a name no state has, as when no view or more than one holds.</summary>
+    public bool Unborn(string state) => States.Any(s => s.Name == state && s.Unborn);
 
     public StateDef State(string name) => States.First(s => s.Name == name);
 
@@ -285,6 +414,38 @@ public sealed record Model(
     }
 
     private Tuple<IReadOnlyList<MachineDef>, bool>? _follows;
+    private Deciding? _deciding;
+
+    /// <summary>
+    /// Settled when the model is read, and kept by every copy of it with fewer actions or rules (what one binder performs):
+    /// a step means the same in all of them.
+    /// </summary>
+    private Deciding Deciding => _deciding ??= new Deciding(this);
+
+    /// <summary>
+    /// Whether data decides what happens: a guard, a case, a view or an eventually reads a field or a parameter, or a field
+    /// says which values it may have. Then the fields the rules read are part of each <see cref="World"/>, and one search
+    /// judges everything.
+    /// </summary>
+    public bool Decides => Deciding.Any;
+
+    /// <summary>Whether the slot of <see cref="DataSlots"/> is part of the worlds: some guard, case, view or rule depends on it.</summary>
+    public bool IsFact(int slot) => Deciding.Facts[slot];
+
+    /// <summary>Whether some expression reads through a reference, which can be none.</summary>
+    public bool ReadsThrough => Deciding.ReadsThrough;
+
+    /// <summary>The action once for each combination of the parameters that decide something: itself when none does.</summary>
+    public IReadOnlyList<ActionDef> Bindings(ActionDef action) => action.Bound == null && Deciding.Any ? Deciding.Bindings(action) : [action];
+
+    /// <summary>The action with its deciding parameters, and who performs it where it reads that, bound to what a step gives; null when one of them is outside its domain.</summary>
+    public ActionDef? Bind(ActionDef action, IReadOnlyDictionary<string, string>? args, string? actor) => Deciding.Any ? Deciding.Bind(action, args, actor) : action;
+
+    /// <summary>Whether the action reads who performs it.</summary>
+    public bool ReadsActor(ActionDef action) => Deciding.Any && Deciding.ReadsActor(action);
+
+    /// <summary>The parameters of an action that decide something.</summary>
+    public IReadOnlyList<ParamDef> DecidingParams(ActionDef action) => Deciding.Any ? Deciding.ParamsOf(action) : [];
 
     public MachineDef Machine(string name) => Machines.First(m => m.Name == name);
 
@@ -307,7 +468,14 @@ public sealed record Model(
 
     public ActionDef? Action(string name) => Actions.FirstOrDefault(a => a.Name == name);
 
-    public World Initial => new(Instances.Select(i => i.Initial).ToArray());
+    public World Initial
+    {
+        get
+        {
+            var world = new World(Instances.Select(i => i.Initial).ToArray());
+            return Decides ? Engine.Semantics.Viewed(this, world.With(new DataValues([.. DataSlots.Select((s, i) => IsFact(i) ? s.Instance.InitialOf(s.Field) : Unknown.Value)]))) : world;
+        }
+    }
 
-    public DataValues InitialData => new(DataSlots.Select(s => s.Field.Initial).ToArray());
+    public DataValues InitialData => new(DataSlots.Select(s => s.Instance.InitialOf(s.Field)).ToArray());
 }

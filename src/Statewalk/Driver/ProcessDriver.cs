@@ -93,7 +93,8 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
                     }
                     catch (JsonException e)
                     {
-                        return Reply.Fault($"the driver wrote a line that is not a reply: {Trim(text)} ({e.Message})");
+                        // What a step gives on can be a session: it goes into no report.
+                        return Reply.Fault($"the driver wrote a line that is not a reply: {(text.Contains("\"gives\"") ? "not shown, since it holds values for other steps" : Trim(text))} ({e.Message})");
                     }
                     if (reply == null) return Reply.Fault("the driver wrote an empty reply");
                     if (reply.Id != id) return Reply.Fault($"the driver answered id {reply.Id} to request {id}");

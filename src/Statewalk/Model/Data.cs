@@ -43,8 +43,25 @@ public sealed class DataValues : IEquatable<DataValues>
 
     public override int GetHashCode() => _hash;
 
+    public override string ToString() => string.Join("|", _values.Select(Values.Text));
+
     public string Describe(Model model) =>
         string.Join(", ", model.DataSlots.Select((s, i) => $"{s.Instance.Name}.{s.Field.Name}={Values.Format(_values[i])}"));
+}
+
+/// <summary>
+/// The value of a <c>set-of</c> field: its members in one order with a comma between, or <c>none</c>. Two sets with the same members are the same text,
+/// which is also what a scenario shows.
+/// </summary>
+public static class SetValue
+{
+    public const string Empty = "none";
+
+    public static string Of(IEnumerable<string> members) =>
+        string.Join(", ", members.Distinct().Order(StringComparer.Ordinal)) is { Length: > 0 } text ? text : Empty;
+
+    public static IReadOnlyList<string> Members(string text) =>
+        text.Trim() == Empty ? [] : text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 }
 
 /// <summary>Typed values: parsing what a scenario or a driver says, formatting, and comparing with a field's tolerance.</summary>
@@ -52,7 +69,7 @@ public static class Values
 {
     /// <summary>
     /// Reads a value of a type: an <c>int</c> is a whole number; <c>minutes</c> is a whole number of minutes
-    /// or <c>H:MM</c>; <c>string</c> is the text itself; <c>bool</c> is true or false. Null when it is not one.
+    /// or <c>H:MM</c>; <c>string</c> and <c>choice</c> are the text itself; <c>bool</c> is true or false. Null when it is not one.
     /// </summary>
     public static object? Parse(string type, string? text)
     {
@@ -70,22 +87,26 @@ public static class Values
                     return h < 0 || t.StartsWith('-') ? -(Math.Abs(h) * 60 + mm) : h * 60 + mm;
                 return null;
             case "bool":
-                return text is "true" or "false" ? text : null;
+                return text is "true" or "false" ? text == "true" : null;
+            case "set":
+                return SetValue.Of(SetValue.Members(text));
             default:
                 return text;
         }
     }
 
-    /// <summary>Reads a value a driver reported as JSON: a number or a string of the field's type. Null when it is absent or not one.</summary>
+    /// <summary>Reads a value a driver reported as JSON: a number or a string of the field's type, or a list of strings for a set. Null when it is absent or not one.</summary>
     public static object? FromJson(string type, JsonNode? node)
     {
         if (node == null) return null;
+        if (type == "set" && node is JsonArray list)
+            return list.All(m => m is JsonValue s && s.GetValueKind() == JsonValueKind.String) ? SetValue.Of(list.Select(m => m!.GetValue<string>())) : null;
         if (node is JsonValue v)
         {
             if (v.GetValueKind() == JsonValueKind.Number)
                 return type is "int" or "minutes" && v.TryGetValue<long>(out var n) ? n : type == "string" ? node.ToJsonString() : null;
             if (v.GetValueKind() == JsonValueKind.String) return Parse(type, v.GetValue<string>());
-            if (v.GetValueKind() is JsonValueKind.True or JsonValueKind.False) return type is "bool" or "string" ? (v.GetValue<bool>() ? "true" : "false") : null;
+            if (v.GetValueKind() is JsonValueKind.True or JsonValueKind.False) return type == "bool" ? v.GetValue<bool>() : type == "string" ? (v.GetValue<bool>() ? "true" : "false") : null;
         }
         return null;
     }
@@ -96,13 +117,18 @@ public static class Values
         Unknown => "?",
         long n => n.ToString(CultureInfo.InvariantCulture),
         string s => "'" + s + "'",
+        bool b => b ? "true" : "false",
         _ => v.ToString() ?? "",
     };
+
+    /// <summary>The value as a scenario writes it.</summary>
+    public static string Text(object v) => v is string s ? s : Format(v);
 
     public static JsonNode? ToJson(object? v) => v switch
     {
         long n => JsonValue.Create(n),
         string s => JsonValue.Create(s),
+        bool b => JsonValue.Create(b),
         _ => null,
     };
 
@@ -114,14 +140,17 @@ public static class Values
         return Equals(expected, observed);
     }
 
-    /// <summary>The value type an expression has in a model, or null when it cannot be told: "int", "string" or "bool".</summary>
+    /// <summary>The value type an expression has in a model, or null when it cannot be told: "int", "string", "bool" or "set".</summary>
     public static string? TypeOf(Expr e, Model model, string? selfMachine, ActionDef? action) => e switch
     {
         IntLit or Count => "int",
+        NoneRead => null,
         StrLit or SelfName => "string",
-        BoolLit or InState or SelfIs or Compare or Logic => "bool",
-        FieldRef f => FieldOf(model, f, selfMachine)?.IsInt switch { true => "int", false => "string", null => null },
-        ParamRef p => action?.Params.FirstOrDefault(x => x.Name == p.Name) is { } pd ? pd.IsInt ? "int" : "string" : null,
+        Only => "set",
+        BoolLit or InState or InSet or Member or SelfIs or Compare or Logic => "bool",
+        If i => TypeOf(i.Then, model, selfMachine, action) ?? TypeOf(i.Else, model, selfMachine, action),
+        FieldRef f => FieldOf(model, f, selfMachine)?.ValueType,
+        ParamRef p => action?.Params.FirstOrDefault(x => x.Name == p.Name) is { } pd ? pd.IsInt ? "int" : "string" : p.Name == ActionDef.Actor ? "string" : null,
         ReportedRef r => action?.Reports.FirstOrDefault(x => x.Name == r.Name) is { } rd ? rd.Type is "int" or "minutes" ? "int" : "string" : null,
         Plus p => TypeOf(p.Left, model, selfMachine, action) == "int" && TypeOf(p.Right, model, selfMachine, action) == "int" ? "int" : "string",
         _ => null,
@@ -164,17 +193,21 @@ public static class Params
         }
     }
 
-    /// <summary>The full arguments of a step: each parameter's given text or its default.</summary>
+    /// <summary>The text of a parameter in a step: the one given, else the one the action is bound to (<see cref="ActionDef.Bound"/>), else its default.</summary>
+    public static string TextOf(ActionDef a, ParamDef p, IReadOnlyDictionary<string, string>? args = null) =>
+        args != null && args.TryGetValue(p.Name, out var v) ? v : a.Bound?[p.Name] is { } bound ? Values.Text(bound) : p.Default!;
+
+    /// <summary>The full arguments of a step (<see cref="TextOf"/>).</summary>
     public static Dictionary<string, string> Full(ActionDef a, IReadOnlyDictionary<string, string>? args)
     {
         var full = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var p in a.Params) full[p.Name] = args != null && args.TryGetValue(p.Name, out var v) ? v : p.Default!;
+        foreach (var p in a.Params) full[p.Name] = TextOf(a, p, args);
         return full;
     }
 
     /// <summary>The first parameter whose given value is outside its domain, or null when all are in it.</summary>
     public static ParamDef? FirstOutOfDomain(ActionDef a, IReadOnlyDictionary<string, string>? args) =>
-        a.Params.FirstOrDefault(p => !InDomain(p, args != null && args.TryGetValue(p.Name, out var v) ? v : p.Default!));
+        a.Params.FirstOrDefault(p => !InDomain(p, TextOf(a, p, args)));
 
     /// <summary>The typed values of the full arguments, for data ops.</summary>
     public static Dictionary<string, object> Typed(ActionDef a, IReadOnlyDictionary<string, string>? args)
@@ -182,6 +215,7 @@ public static class Params
         var d = new Dictionary<string, object>(StringComparer.Ordinal);
         foreach (var (k, text) in Full(a, args))
             if (a.Params.First(p => p.Name == k) is var p && Value(p, text) is { } v) d[k] = v;
+        if (a.BoundActor is { } actor) d[ActionDef.Actor] = actor;
         return d;
     }
 
@@ -268,13 +302,14 @@ public static class DataSemantics
     internal static DataValues Move(Model model, World before, DataValues data, ActionDef action, string instance,
         IReadOnlyDictionary<string, object>? args, IReadOnlyDictionary<string, object>? reported)
     {
-        var i = model.IndexOf(instance);
-        var env = new WorldEnv(model, before, data, instance, args, reported);
+        var env = new WorldEnv(model, before, data, instance, args ?? action.Bound, reported);
         var next = data;
-        foreach (var op in action.DataOpsFrom(before[i]))
+        foreach (var op in action.DataOps.Concat(Semantics.MoveIn(model, before, action, instance)?.DataOps ?? []))
         {
-            if (op.Kind == "keep") continue;
+            if (op.Kind == "keep" || op.When != null && !op.When.Holds(env)) continue;
             var slot = model.SlotOf(op.Instance ?? instance, op.Field);
+            // In the search, a field nothing reads has no value to change.
+            if (ReferenceEquals(data, before.Facts) && !model.IsFact(slot)) continue;
             var v = op.Value!.Eval(env);
             if (op.Kind == "set")
             {
@@ -282,6 +317,11 @@ public static class DataSemantics
                 continue;
             }
             var cur = next[slot];
+            if (model.DataSlots[slot].Field.Type == "set")
+            {
+                next = next.With(slot, cur is string held && v is string more ? SetValue.Of([.. SetValue.Members(held), .. SetValue.Members(more)]) : Unknown.Value);
+                continue;
+            }
             if (cur is long a && v is long b)
             {
                 var sum = a + b;

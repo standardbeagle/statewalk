@@ -1,7 +1,10 @@
 # Data in models: records, flows, views and node bindings
 
-Status: accepted on 26 December 2026, not built. It starts with a trial that can stop it (see "The trial"). It builds on
-[binders](binders.md) and [variants](variants.md). The syntax below is a sketch.
+Status: accepted on 26 December 2026. The trial that could stop it is over (see "The trial"), and the language was kept. **It is new and may still
+change:** a later minor release can rename or alter a form, and the changelog will say so. Models that use none of it are not affected.
+Built: records, cases, references, sets, who acts, shared records, bindings and configurations. Not built, and only a sketch below: lists, taking one member out of
+a set, `flow`, any view but a state, finding states that behave the same, naming the field that costs most, and the comparison with product tables. The README's model section is the reference. It builds on
+[binders](binders.md) and [variants](variants.md).
 
 A model is a small world of typed records. An action is a guarded change to that world. States, diagrams, flows, tests and docs are views of it.
 
@@ -35,6 +38,8 @@ something else, and `check` and the docs say so early.
 A machine is a record. Its fields are a choice, a flag, an int with a range, a reference to a record or none, a set or a list with a maximum
 length, and text and minutes as today. A table row is a record and a foreign key is a reference.
 
+Built: all but the list, and taking a single member out of a set. No model of the trial needs them.
+
 ## Actions with cases
 
 Guards read data. An action lists its cases in order and the first that holds is taken, so every step has one result. One form changes other
@@ -52,6 +57,8 @@ invariant "fits" "sum(Job.cores where state is Admitted) <= 32"
 ```
 
 ## Flows
+
+Not built. No model of the trial needed them.
 
 Work in several steps is written as steps. statewalk interleaves the copies and can stop one after any step, as a crash would.
 
@@ -74,53 +81,76 @@ becomes the model: the product would be graded against itself. Traces are drawn 
 
 - **They look the same:** one view, or `observe-as`.
 - **They differ only in which copy is which:** interchangeable copies count once.
-- **They behave the same from here on:** `check` reports them and never merges them silently. A rule may tell them apart, or the product should
+- **They behave the same from here on** (not built): `check` reports them and never merges them silently. A rule may tell them apart, or the product should
   and the model forgot it. In the rewritten `runaway` model 17 worlds have 12 behaviours.
 
 ## Shared record types
 
-Models share a record type: its fields, identity and references, with its binding. They do not share lifecycles: templates were
+Built. Models share a record type: its fields and references, with its binding. They do not share lifecycles: templates were
 [measured](binders.md#templates) and dropped.
+
+```kdl
+// notice.kdl
+record "Notice" { field "standing" type="int" min=0 max=2 observe="how many notices stand in the inbox" }
+// each model
+include "notice.kdl"
+```
+
+A `record` is a machine without states and actions, and an included file holds nothing else. Its binding is a binder that only looks at it, which every
+model's configuration can use.
+
+## Who acts
+
+Built. `actor` in a guard, a case or a value is the name of whoever performs the action, and `ref="actor"` is a field that holds one:
+`requires "actor != submitter"`. Without it, a rule such as "nobody approves their own week" needs an instance for each person that
+stands for nobody in the product. A role stands for everybody who has it: `approver is lead`, `actor in (lead, guest)`.
 
 ## Node bindings
 
-A binding belongs to a node of the flow and says what it needs and what it gives. statewalk connects them, and `check` finds a flow that lacks
-something before anything runs.
+Built, in `binders.kdl`, since a model never names an implementation. A binding belongs to a step or to a look at a record and says what it needs and
+what it gives. statewalk connects them, and finds a flow that lacks something before a driver starts.
 
 ```kdl
-bind "Order.create"  { needs "as: Session" "tenant: Tenant"; gives "order: Order" }
-bind "Order.approve" { needs "as: Session" "order: Order" }
-
-run "order-life" {
-    cast "creator"  "owner" "colleague"
-    cast "approver" "owner" "colleague" "other-tenant" "anonymous"
-    data "orders.json"
+binder "api" driver="..." {
+    performs "Week.*"
+    observes "Week"
+    bind "reset" { gives "actor.session"; }
+    bind "Week.create" { needs "actor.session"; gives "self.id"; }
+    bind "Week" { needs "self.id"; }
 }
+cast "approver" "colleague" "team-lead"
+data "weeks.json"
 ```
 
 - Nodes pass on identities (ids, sessions, version tokens), never expected values. What a record should hold comes from the model, what it does
   hold is read fresh. Otherwise a wrong value from one node confirms itself in the next.
+- A value belongs to who acts, to the record acted on or to the one a parameter names. That is what a name says (`actor.session`, `self.id`), in place of a type.
 - A binding reports fields and statewalk derives the state name, so a renamed or split state does not touch the driver.
 - When a node fails, the nodes that need its result are not checked. One fault gives one failure.
-- The same diagram runs for each cast and data row, and the model says what each may do. Every role is tried on every arrow, every row runs once,
-  the rest is covered in pairs, and the report lists what was left out.
-- A row or a result changes the path only through a guard in the model, never in a driver.
+- The scenarios run for each cast and each row, every two of them together at least once, and the report says how many combinations it left out.
+  People whom the model treats differently are actors with roles of their own; a cast is for people it must treat alike.
+- A row or a result changes the path only through the model: a row gives starting values and parameters, never an expectation.
 
 ## Configurations
 
-A configuration says which binding serves each node and what stands behind it: domain code with a simulated database, a real server on one of its
+Built. A configuration says which binder serves each step and look: domain code with a simulated database, a real server on one of its
 databases, or a browser. One flow can mix them. The validations are written once.
 
+```kdl
+configuration "simulated" { use "domain"; use "inbox"; }
+configuration "server"    { use "browser" "Week.approve"; use "api"; use "inbox"; }
+```
+
 - A simulated part runs through the same model as the real one. Where the two differ, results from it do not count.
-- A pass counts for its configuration only. The report is a table of obligation by configuration.
-- **Choice by change** (testwalk's work; statewalk names the obligations and where each can be proven). Each run records which code an obligation
-  touched, per configuration. A change selects those, its kind picks the configuration, and an unclear reach (shared code, settings, migrations, a changed
-  model) runs more. The full set runs at merge and release and counts what the choice would have missed.
+- A pass counts for its configuration only. `place` lists every obligation once for each configuration.
+- **Choice by change** (testwalk's work, not approved yet; statewalk names the obligations and where each can be proven). Each run records which code an
+  obligation touched, per configuration. A change selects those, its kind picks the configuration, and an unclear reach (shared code, settings, migrations, a
+  changed model) runs more. The full set runs at merge and release and counts what the choice would have missed.
 
 ## Fast and honest
 
 - A field that no guard, rule or view reads adds no worlds; the runner still compares it.
-- `check` names the field that costs most. A search that was cut short never passes.
+- `check` names the field that costs most (not built). A search that was cut short never passes.
 - Scenarios cover every case, each condition true and false, and the edges of each range. They do not grow with the number of worlds.
 - Everything exports to TLA+ and TLC finds the same number of distinct worlds. That is why there is no embedded code and no clock type.
 - Existing models and drivers keep working unchanged.
@@ -136,4 +166,81 @@ roles that runs in two configurations. It goes on only if, together:
 
 Driver lines before and after are counted and published too. If it fails, the work stops and the figures are published here.
 
-Then, in this order: views and diagrams, comparison with product tables, choice by change.
+### The six models, before
+
+Written down on 26 December 2026, before any of the language was built. Lines and characters leave out blank lines, comment lines and indentation,
+and count the variants. "Code" leaves out descriptions and observe sentences too.
+
+| Model | Repository | Lines | Characters | Code | States | Moves | Effects | Data ops | Machines | Variants | Faults caught | Driver lines |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `overuse` | BeagleTerm | 337 | 17745 | 13318 | 23 | 184 | 0 | 57 | 1 | 2 | 2 | 311 |
+| `backlog-rehost` | BeagleTerm | 352 | 15897 | 9809 | 41 | 58 | 24 | 0 | 8 | 9 | 9 | none, checked only |
+| `runaway` | fleet tools (private) | 214 | 10625 | 8119 | 12 | 69 | 0 | 84 | 1 | 1 | 4 rules by 1 variant | 141 |
+| `fix-queue` | fleet tools (private) | 169 | 7947 | 4846 | 13 | 53 | 0 | 20 | 1 | 1 | 5 rules by 1 variant | 219 |
+| `class-ceiling-passes` | tman | 159 | 7038 | 4887 | 19 | 23 | 0 | 0 | 7 | 0 | 3, by text edits in a script | none, checked only |
+| `week-approval` | BifrostQL | 134 | 6348 | 4910 | 9 | 31 | 10 | 10 | 2 | 10 | 10 | 200 |
+
+- `runaway` and `fix-queue` share a record type and its binding: the notice that stands in the user's inbox. Their drivers share 105 more lines for it.
+- `class-ceiling-passes` keeps its three faults in a shell script that five models share; about 16 of its 119 lines are this model's, and are not counted above.
+- `week-approval` is the BifrostQL flow with several roles: a week is submitted, sent back, approved or opened again, and nobody approves a week they
+  created or submitted. There was no model of it: two C# test files (591 lines) held its rules. The people who keep those tests wrote one in today's language first,
+  and its row is that model.
+
+**How limit 1 is measured.** Over the six models together, both the lines and the characters fall by at least a third, so that packing two statements into one
+line gains nothing. Descriptions and observe sentences are carried over word for word. **Limit 2:** each fault above is a variant of the rewritten model that breaks
+the rule it broke before. **Limit 3:** a workaround is a machine, state or field that stands for no thing in the product, or a guard that names one instance
+where it means any.
+
+### The six models, after
+
+Counted the same way. "Worlds" is what `check` explores, and TLC finds the same number for each.
+
+| Model | Lines | Characters | Code | States | Moves | Machines | Worlds | Driver lines |
+|---|---|---|---|---|---|---|---|---|
+| `overuse` | 115 | 6902 | 4132 | 9 | 0 | 1 | 325 | 300 |
+| `backlog-rehost` | 176 | 8991 | 5513 | 15 | 16 | 2 | 6356 | none |
+| `runaway` | 59 | 4510 | 2554 | 5 | 0 | 1 | 17 | with `fix-queue`: 368, was 360 |
+| `fix-queue` | 110 | 6633 | 3918 | 8 | 4 | 1 | 13 | |
+| `class-ceiling-passes` | 100 | 5387 | 3542 | 9 | 4 | 2 | 448 | none |
+| `week-approval` | 96 | 5526 | 4311 | 3 | 0 | 1 | 58 | 217, was 200; it now runs PostgreSQL too |
+| `notice.kdl`, shared by two | 3 | 119 | 59 | 0 | 0 | 0 | | |
+| **All, before** | 1365 | 65600 | 45889 | 117 | 418 | 20 | | |
+| **All, after** | 659 | 38068 | 24029 | 49 | 24 | 8 | | |
+
+**Limit 1: met.** 52% fewer lines and 42% fewer characters. `week-approval`'s binders file (4 lines, 405 characters) is not
+counted; with it the characters fall by 41%. It is not met by each model alone: `fix-queue` saves 17% of its characters, `week-approval` 13%.
+The drivers did not get shorter.
+
+**Limit 2: met.** Every variant breaks the rule it broke before. The same faults were also put into the products, and the original and the rewritten model each asked:
+
+| Model | Faults | Caught by both | By neither | By the original only |
+|---|---|---|---|---|
+| `fix-queue` (generated) | 100 | 61 | 39 | 0 |
+| `runaway` (generated) | 81 | 41 | 40 | 0 |
+| `overuse` (by hand) | 24 | 20 | 4 | 0 |
+| `week-approval` (by hand, on two databases) | 15 | 15 | 0 | 0 |
+
+`backlog-rehost` and `class-ceiling-passes` have no driver, so only their variants count. The rewritten models have fewer states and so fewer scenarios:
+1779 became 1291 for `overuse`, 446 became 194 for `runaway`, 278 became 226 for `fix-queue`, 543 became 166 for `week-approval`.
+
+**Limit 3: judged by the maintainer on 26 December 2026, who kept the language.** No machine or state stands for nothing any more, and no guard or rule names a person where it means a role. That took two
+additions during the trial, sets and roles in expressions, both because of `week-approval`. What is left:
+
+- `week-approval` has two fields the product does not hold: `submitters`, everybody who ever submitted the week, and `offeredTo`. Its rules compare the product's own
+  record with them, and the original had both. By the letter they are workarounds; they are also the only way to say what the record should have held.
+- Because the driver cannot report them, `run --binder` calls 44 of the 53 obligations of `week-approval` not checked, though the scenarios run and catch the faults.
+- No word says that a binder cannot ask for refusals. `run --binder` tries them and fails, for the originals too.
+
+### What speaks against it
+
+- Sets and roles in expressions were added during the trial, because `week-approval` needed them. The language was fitted to one of its own six tests.
+- The rewritten models run fewer scenarios (figures above). The faults say nothing was lost by it, but only for those faults: 220 in four models, of which 83 were
+  caught by neither side.
+- Two of the six models have no driver. Nothing but their variants compares the rewrite with the original.
+- Some of what the originals caught is gone. The shared binding of the notice counts notices by key, so a second post of the same notice is no longer seen. The driver of
+  `runaway` leaves the field `spun` out while the finding is major. One rule of `overuse` was dropped, since it follows from the states.
+- An action cannot have a guard marked `bound` and a product rule in `requires` together. `week-approval` writes its rule as a `case` for that reason.
+- `serve` runs no casts or rows, and `explain` does not read a model whose data decides.
+- The drivers did not get shorter, and the language is more to learn: `case`, `ref`, `change`, `let`, `where`, `record` and `include`.
+
+Next, in this order, and only when a model needs it: views and diagrams, comparison with product tables, choice by change.

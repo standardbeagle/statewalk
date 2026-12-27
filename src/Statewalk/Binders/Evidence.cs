@@ -40,17 +40,41 @@ public sealed class Evidence
 
     internal static string Sha(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
-    public static Evidence Of(BinderDef binder, string digest, Coverage c) => new()
+    public static Evidence Of(BinderDef binder, string digest, Coverage c, string? binderDigest = null) => new()
     {
         Binder = binder.Name,
         Digest = digest,
-        BinderDigest = binder.Digest,
+        BinderDigest = binderDigest ?? binder.Digest,
         Checked = [.. c.Held],
         Failed = [.. c.Disagreed],
         Unsupported = [.. c.Unsupported.Select(k => Obligation.IdOf(ObligationKind.Refusal, k)), .. c.WaitsUnsupported.Select(k => Obligation.IdOf(ObligationKind.Wait, k))],
         HalfSeen = new(c.HalfSeen, StringComparer.Ordinal),
         Judged = c.Judged.ToDictionary(kv => kv.Key, kv => kv.Value.ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal),
     };
+
+    /// <summary>
+    /// What a run in several passes showed. An obligation counts only when each pass that has it saw it come out: with one player the product was right, and
+    /// with another nobody could tell.
+    /// </summary>
+    public static Evidence Of(BinderDef binder, string digest, string binderDigest, IReadOnlyList<(Pass Pass, Placement Placement, BinderSpace At, Coverage Seen)> passes)
+    {
+        var each = passes.Select(p => (p.Pass, p.At, Has: p.Placement.For(p.At).Select(o => o.Id).ToHashSet(StringComparer.Ordinal), Shown: Of(binder, digest, p.Seen))).ToList();
+        var all = Of(binder, digest, new Coverage(), binderDigest);
+        foreach (var e in each) all.Add(e.Shown);
+        foreach (var id in all.Checked.ToList())
+            if (each.Where(e => e.Has.Contains(id) && !e.Shown.Checked.Contains(id)).Select(e => e.Pass.ToString()).ToList() is { Count: > 0 } without)
+            {
+                all.Checked.Remove(id);
+                all.HalfSeen[id] = $"not seen in {(without.Count == 1 ? "the pass" : $"{without.Count} of the {each.Count} passes, first")} where {without[0]}";
+            }
+        foreach (var (rule, after) in all.Judged)
+            after.RemoveWhere(t => each.Any(e => e.At.Invariants.GetValueOrDefault(rule)?.ContainsKey(t) == true && e.Shown.Judged.GetValueOrDefault(rule)?.Contains(t) != true));
+        return all;
+    }
+
+    /// <summary>Where the product disagreed on something only a row of data asks about, which no list of the model's own obligations has.</summary>
+    public IEnumerable<string> BesideTheModel(IEnumerable<Placement> placements) =>
+        Failed.Except(placements.SelectMany(p => p.Obligations).Select(o => o.Obligation.Id)).Order(StringComparer.Ordinal).Select(id => $"binder {Binder}: the product disagreed on what only a row of data asks: {id}");
 
     public void Add(Evidence other)
     {

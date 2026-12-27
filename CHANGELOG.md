@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+**New, and may still change: data in models.** The first six entries below are a new part of the model language. A later minor release can rename or alter a form of
+it, and this file will say so. What was there before stays as it is. What speaks for and against it is in [docs/design/data.md](docs/design/data.md).
+
+- **Guards read data, and an action can have ordered cases.** `requires` and the new `case`/`else` read fields and parameters. Fields can be
+  `one-of="a b c"`, `bool` or an int from `min=` to `max=`, and a state can be a view of them (`when="..."`). `check` and `tlc` put the fields
+  something reads into each state and leave the others out. Models that use none of this are read, checked and exported as before.
+- **Records can refer to each other.** `ref="Runner"` on a field or a param, reads through it (`on.used`), `any`, `all`, `count` and `sum` over
+  records with `where`, `let` for an expression with a name, `change` for other records, starting values per instance, and `when=` on a refusal.
+- **A field can hold a set.** `field "voters" set-of="actor"`, `requires "not actor in voters"`, `add "voters" "actor"`. Members are actors, the instances
+  of a machine or words.
+- **A rule can read who acts.** `requires "actor != submitter"`, with `ref="actor"` for a field that holds a name. `approver is lead` is true of everybody with that role.
+- **Models can share record types.** `record` is a machine that only holds data; `include "notice.kdl"` reads those of another file.
+- **Several binders can work as one: `configuration` in `binders.kdl`.** `bind` says what each step needs and gives (ids, sessions), and a flow that
+  lacks something is reported before a driver starts. `cast` and `data` run the scenarios for several people and rows, every two together once.
+
 ## 1.7.0 (2026-12-26)
 
 - **`tlc` limits TLC's memory: 1024 MB by default, half of it Java's heap; `--memory 2g` gives it more.** Java took up to a quarter of
