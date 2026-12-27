@@ -35,6 +35,8 @@ something else, and `check` and the docs say so early.
 A machine is a record. Its fields are a choice, a flag, an int with a range, a reference to a record or none, a set or a list with a maximum
 length, and text and minutes as today. A table row is a record and a foreign key is a reference.
 
+Built: all but the list, and taking a single member out of a set. No model of the trial needs them.
+
 ## Actions with cases
 
 Guards read data. An action lists its cases in order and the first that holds is taken, so every step has one result. One form changes other

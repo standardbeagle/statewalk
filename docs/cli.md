@@ -519,6 +519,7 @@ README's "A driver" section has the semantics.
 - **given** and **gives** carry what a binder's `bind` declares. `perform` and `observe` have `given`, by the declared names
   (`{"actor.session": "..."}`). A `done`, and the `ok` to a reset, answer with `gives`; at a reset the names are the records' and actors' own
   (`{"ann.session": "...", "w1.store": "..."}`). A value declared and not given, or given and not declared, is a fault. A later part's reset has `given` too.
+- **fields** in an observe reply carries a `set-of` field as a JSON list of names, in any order: `{"voters": ["bob", "ann"]}`; `[]` is the empty set.
 - **cast** and **row** come with a reset: `{"bob": "owner"}`, and the row as the file has it. Every part of a configuration gets them.
 
 - **reset** may answer `unsupported` when the build cannot set up the fixture: the scenario is

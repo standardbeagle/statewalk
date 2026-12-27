@@ -101,7 +101,8 @@ Here is what the model language covers:
   - `description`.
 - **Fields** (`field "minutes" type="minutes" initial=0 tolerance=1 bound=1500 observe="..."`) are typed
   values every instance of the machine carries: `int`, `minutes` (an int the product may show as `H:MM`)
-  `string`, `bool`, or one of a few words (`field "lock" one-of="none timed manual"`; without `initial` it starts as the first). An int
+  `string`, `bool`, or one of a few words (`field "lock" one-of="none timed manual"`; without `initial` it starts as the first). `field "voters" set-of="actor"`
+  holds any of the model's actors, of a machine's instances (`set-of="Runner"`) or of the words given, and starts empty: `none`. An int
   with `min=` and `max=` never leaves that range: a step that takes it out is reported. `tolerance` is how far an observed int may be from the model's and still agree (values that
   depend on real time); `bound` limits model checking: a world past it is checked, never explored further.
   A string field's `initial` is the value as written (`initial="inbox"`); quotes inside it (`initial="'inbox'"`) are
@@ -213,10 +214,11 @@ Here is what the model language covers:
   - `and`, `or`, `not` and `=>`;
   - `lock in (timed, manual)` and `if(<condition>, a, b)`. A bare name is a field, else a parameter of the action, else a word of the
     `one-of` it is compared with or set to; a word that is a field's name too goes in single quotes. A `bool` is a condition by itself (`not told`);
+  - `actor in voters`, for a set, and `voters == none`. `add "voters" "actor"` puts a member in, `set "voters" "none"` empties it. A driver reports a list;
   - field reads, literals, `+` and the value forms above. An expression that reads a value nobody knows
     (a field the driver did not report) neither holds nor breaks.
 
-`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, records that refer to each other, in `samples/runners/runners.kdl`, and who acts, in `samples/weeks/weeks.kdl`. `statewalk contract <model>` prints the parts a product builder
+`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, records that refer to each other, in `samples/runners/runners.kdl`, who acts, in `samples/weeks/weeks.kdl`, and sets, in `samples/poll/poll.kdl`. `statewalk contract <model>` prints the parts a product builder
 or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
 controls, and the roles with no route.
 
