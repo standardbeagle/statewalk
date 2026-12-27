@@ -316,9 +316,15 @@ public class ProtocolTests
 {
     private static string Sh(string script) => $"/bin/sh -c '{script}'";
 
+    // findstr reads its input to the end and writes only lines that hold the word.
+    private static string Silent => OperatingSystem.IsWindows() ? "findstr no-such-word" : Sh("cat >/dev/null");
+    private static string Garbage => OperatingSystem.IsWindows() ? "echo not-json& findstr no-such-word" : Sh("read l; echo not-json");
+    private static string Exiting => OperatingSystem.IsWindows() ? "exit 3" : Sh("read l; exit 3");
+
     [Fact]
     public async Task A_process_driver_round_trips_one_json_line_each_way()
     {
+        if (OperatingSystem.IsWindows()) return; // a shell script; BinderCliTests run a .NET driver there
         const string echo = "while IFS= read -r l; do id=$(printf %s \"$l\" | sed -E \"s/.*\\\"id\\\":([0-9]+).*/\\1/\"); printf \"{\\\"id\\\":%s,\\\"result\\\":\\\"ok\\\",\\\"state\\\":\\\"Current\\\"}\\n\" \"$id\"; done";
         await using var d = ProcessDriver.Start(Sh(echo), TimeSpan.FromSeconds(20));
         var r1 = await d.SendAsync(new Request { Op = "observe", Machine = "Invitation", Instance = "link1" });
@@ -328,9 +334,18 @@ public class ProtocolTests
     }
 
     [Fact]
+    public async Task A_driver_command_may_quote_its_program_and_its_arguments()
+    {
+        var built = Path.Combine(Models.RepoRoot, "samples", "order", "Order.Driver", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Order.Driver.dll");
+        await using var d = ProcessDriver.Start($"\"dotnet\" \"{built}\" \"api\"", TimeSpan.FromSeconds(60));
+        var hello = await d.SendAsync(new Request { Op = "hello", Protocol = 1 });
+        Assert.True(hello.Result == "ok", hello.Message);
+    }
+
+    [Fact]
     public async Task A_silent_driver_is_a_fault_at_the_deadline()
     {
-        await using var d = ProcessDriver.Start(Sh("cat >/dev/null"), TimeSpan.FromMilliseconds(300));
+        await using var d = ProcessDriver.Start(Silent, TimeSpan.FromMilliseconds(300));
         var r = await d.SendAsync(new Request { Op = "reset" });
         Assert.Equal("fault", r.Result);
         Assert.Contains("did not answer", r.Message);
@@ -339,9 +354,9 @@ public class ProtocolTests
     [Fact]
     public async Task A_driver_that_exits_or_writes_garbage_is_a_fault()
     {
-        await using (var d = ProcessDriver.Start(Sh("read l; echo not-json"), TimeSpan.FromSeconds(20)))
+        await using (var d = ProcessDriver.Start(Garbage, TimeSpan.FromSeconds(20)))
             Assert.Contains("not a reply", (await d.SendAsync(new Request { Op = "reset" })).Message);
-        await using (var d = ProcessDriver.Start(Sh("read l; exit 3"), TimeSpan.FromSeconds(20)))
+        await using (var d = ProcessDriver.Start(Exiting, TimeSpan.FromSeconds(20)))
             Assert.Equal("fault", (await d.SendAsync(new Request { Op = "reset" })).Result);
     }
 

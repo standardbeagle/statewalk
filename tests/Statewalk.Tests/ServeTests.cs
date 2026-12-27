@@ -332,7 +332,11 @@ public class ServeTests
             var link = dir + "-link";
             Directory.CreateSymbolicLink(link, dir);
             try { Assert.Equal(whole, ServedModel.DigestOfPath(link)); }
-            finally { File.Delete(link); }
+            finally
+            {
+                if (OperatingSystem.IsWindows()) Directory.Delete(link);
+                else File.Delete(link);
+            }
         }
         finally { Directory.Delete(dir, recursive: true); }
     }

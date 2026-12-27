@@ -17,7 +17,7 @@ public static class MermaidExport
             sb.AppendLine(Render(model, m, space));
             sb.AppendLine();
         }
-        return sb.ToString().TrimEnd() + "\n";
+        return sb.ToString().TrimEnd().ReplaceLineEndings("\n") + "\n";
     }
 
     private static string Render(Model.Model model, MachineDef m, StateSpace? space)
@@ -216,7 +216,7 @@ public static class TlaExport
             sb.AppendLine($"{InvariantName(inv)} == {InvariantExpr(inv, model)}");
         }
         sb.AppendLine("====");
-        return sb.ToString();
+        return sb.ToString().ReplaceLineEndings("\n");
     }
 
     /// <summary>
@@ -311,7 +311,7 @@ public static class TlaExport
         if (model.Decides && model.Machines.Any(m => m.IsView)) sb.AppendLine("INVARIANT OneState");
         foreach (var inv in model.Invariants) sb.AppendLine($"INVARIANT {InvariantName(inv)}");
         sb.AppendLine("CHECK_DEADLOCK TRUE");
-        return sb.ToString();
+        return sb.ToString().ReplaceLineEndings("\n");
     }
 
     public static string InvariantName(InvariantDef inv) => "Inv_" + Ident(inv.Name);

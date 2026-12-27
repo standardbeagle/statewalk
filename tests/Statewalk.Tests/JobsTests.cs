@@ -63,7 +63,7 @@ public class JobsTests
         Assert.Equal(3, fast.Resets);
         Assert.True(slow.HeldFirst, "the slow driver never held a scenario back, so nothing finished out of order");
         // Each scenario's lines stay together: its result line comes before the next scenario opens.
-        var lines = log.Split('\n');
+        var lines = log.ReplaceLineEndings("\n").Split('\n');
         for (var i = 0; i < scenarios.Count; i++)
         {
             var open = Array.IndexOf(lines, $"scenario: {scenarios[i].Name}");

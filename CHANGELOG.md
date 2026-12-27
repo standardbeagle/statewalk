@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Drivers start on Windows without WSL.** `run`, `serve` and binders started every driver through `/bin/sh`, so there none could. The command
+  is now run by `cmd.exe` there, which finds `npx.cmd` as it finds `python.exe`. Every test runs on macOS and Windows too.
+- **The files `check` and `gen` write are the same on every system:** lines end in LF on Windows as well, so scenarios committed there show no change here.
+- **`serve --build` on Windows no longer ends with "Access to the path is denied"** for a folder with a file link that names a folder. The link counts as its text.
+
 ## 1.8.0 (2026-12-26)
 
 **New, and may still change: data in models.** The first six entries below are a new part of the model language. A later minor release can rename or alter a form of

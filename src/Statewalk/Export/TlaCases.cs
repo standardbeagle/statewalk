@@ -94,7 +94,7 @@ internal static class TlaCases
             sb.AppendLine($"{InvariantName(inv)} == {InvariantExpr(inv, model)}");
         }
         sb.AppendLine("====");
-        return sb.ToString();
+        return sb.ToString().ReplaceLineEndings("\n");
     }
 
     private static bool ReadsNone(Model.Expr e) => e.Names().Any(n => n.Kind == "none");

@@ -95,10 +95,10 @@ public sealed class ServedModel
             if (x.LinkTarget is { } to)
             {
                 Text("link " + to);
-                // A link that leads nowhere, or in a circle, is its text alone.
+                // A link that leads nowhere, or in a circle, is its text alone; so is one Windows does not follow, a file's link that names a folder.
                 FileSystemInfo? there;
                 try { there = x.ResolveLinkTarget(returnFinalTarget: true); }
-                catch (IOException) { there = null; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { there = null; }
                 if (there is not { Exists: true }) return;
                 x = there;
             }

@@ -38,12 +38,13 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
     /// <summary>The exit code once <see cref="HasExited"/>, else null.</summary>
     public int? ExitCode => _process.HasExited ? _process.ExitCode : null;
 
+    /// <param name="command">A command line for the system's shell: <c>/bin/sh</c>, and <c>cmd.exe</c> on Windows.</param>
     /// <param name="name">Prefixes each line the driver writes to stderr (<c>[driver]</c> by default; <c>run --jobs</c> numbers them).</param>
     /// <param name="stop">Cancelled when statewalk itself is told to stop: the driver then has seconds to end, not half a minute.</param>
     public static ProcessDriver Start(string command, TimeSpan deadline, TextWriter? log = null, string? workingDirectory = null, string name = "driver", CancellationToken stop = default)
     {
         stop.ThrowIfCancellationRequested();
-        var psi = new ProcessStartInfo("/bin/sh")
+        var psi = new ProcessStartInfo(OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh")
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -53,8 +54,16 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
             StandardInputEncoding = new UTF8Encoding(false),
             WorkingDirectory = workingDirectory ?? Environment.CurrentDirectory,
         };
-        psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add("exec " + command);
+        if (OperatingSystem.IsWindows())
+        {
+            // As one string: cmd reads the rest of its line itself, and /s takes off the outer quotes alone. It finds npx.cmd as well as python.exe.
+            psi.Arguments = $"/d /s /c \"{command}\"";
+        }
+        else
+        {
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("exec " + command);
+        }
         var p = Process.Start(psi) ?? throw new InvalidOperationException($"the driver did not start: {command}");
         return new ProcessDriver(p, deadline, log, name, stop);
     }
