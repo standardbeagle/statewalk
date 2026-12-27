@@ -288,7 +288,7 @@ public static class TlaExport
         var value = world + F(inst, field);
         foreach (var op in ops.Where(o => o.Kind != "keep" && (o.Instance ?? self) == inst && o.Field == field))
         {
-            var v = Expr(op.Value!, model, self, a, world);
+            var v = Side(op.Value!, x => Expr(x, model, self, a, world));
             var before = value;
             if (op.Kind == "set") value = v;
             else if (model.DataSlots[model.SlotOf(inst, field)].Field.Type == "set") value = $"({value} \\cup {v})";
@@ -345,12 +345,15 @@ public static class TlaExport
                 .Select(i => $"(IF {StateIn(model, i.Name, c.States, world)} THEN 1 ELSE 0)")) + ")",
             Count c => "(" + string.Join(" + ", model.Instances.Where(i => i.Machine == c.Machine)
                 .Select(i => $"(IF {world}{V(i.Name)} \\in {{{string.Join(", ", c.States.Select(Q))}}} THEN 1 ELSE 0)")) + ")",
-            Compare c => $"({X(c.Left)} {c.Op switch { "==" => "=", "!=" => "#", "<=" => "=<", var o => o }} {X(c.Right)})",
+            Compare c => $"({Side(c.Left, X)} {c.Op switch { "==" => "=", "!=" => "#", "<=" => "=<", var o => o }} {Side(c.Right, X)})",
             Logic { Op: "not" } l => $"~({X(l.Left)})",
             Logic l => $"({X(l.Left)} {l.Op switch { "and" => "/\\", "or" => "\\/", _ => "=>" }} {X(l.Right!)})",
             _ => throw new InvalidOperationException(e.GetType().Name),
         };
     }
+
+    /// <summary>One side of an <c>=</c>: whether a record is in a state is one itself, and two do not stand in a row in TLA+.</summary>
+    private static string Side(Model.Expr e, Func<Model.Expr, string> text) => e is InState ? $"({text(e)})" : text(e);
 
     /// <summary>Whether an instance is in one of the states; for states that are views, whether one of their conditions holds.</summary>
     internal static string StateIn(Model.Model model, string instance, IEnumerable<string> states, string world = "")

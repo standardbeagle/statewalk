@@ -111,7 +111,10 @@ internal static class TlaCases
         var m = model.Machine(a.Machine);
         var all = new List<string>();
         if (a.Cases.Count > 0 && m.States.Where(s => s.Unborn).Select(s => s.Name).ToList() is { Count: > 0 } unborn) all.Add($"{(a.Creates ? "" : "~")}{StateIn(model, instance, unborn, world)}");
-        if (a.Requires != null) all.Add($"({Expr(a.Requires, model, instance, a, world)})");
+        // The guard is read only where the action has a move, as the search does, and as a value: TLC takes the sides of an or that stands as a step of its own
+        // one by one, and would read through a reference the other side has settled is none.
+        if (a.Requires != null && a.Moves.Count > 0) all.Add($"{world}{V(instance)} \\in {Set(a.Moves.Select(mv => mv.From))}");
+        if (a.Requires != null) all.Add($"(IF {Expr(a.Requires, model, instance, a, world)} THEN TRUE ELSE FALSE)");
         return string.Join(" /\\ ", all);
     }
 
