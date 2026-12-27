@@ -63,6 +63,28 @@ public class ConfigurationTests
     }
 
     [Fact]
+    public void A_step_has_the_surfaces_of_the_part_that_serves_it()
+    {
+        var model = ModelLoader.Parse("""
+            model "doors"
+            actor "ann" role="user"
+            machine "Door" {
+                state "Shut" initial=#true
+                state "Wide" terminal=#true
+                instance "d1"
+                action "open" { roles "user"; move from="Shut" to="Wide" surface="api"; }
+            }
+            """, "m.kdl");
+        IReadOnlyDictionary<string, Edge> Reached(string first) => new BinderSpace(BinderFile.Parse($$"""
+            binder "ui" driver="u" adapter="ui" { performs "Door.*"; observes "Door"; }
+            binder "api" driver="a" adapter="api" { performs "Door.*"; observes "Door"; }
+            configuration "both" { use "{{first}}"; }
+            """, "binders.kdl", model).Binders.First(b => b.Name == "both"), model).Transitions;
+        Assert.Empty(Reached("ui"));
+        Assert.Single(Reached("api"));
+    }
+
+    [Fact]
     public void A_flow_that_lacks_something_is_found_before_anything_runs()
     {
         IReadOnlyList<string> Lacks(BinderFile f, string name) => Handed.Lacks(new BinderSpace(f.Binders.First(b => b.Name == name), M));

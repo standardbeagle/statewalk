@@ -119,8 +119,8 @@ data "weeks.json"
   on (`self.id`) or to the one a param names (`on.id`). A reset gives values of `actor` or of a machine, one for each of its records.
   Pass on ids, sessions and tokens only. What a record should hold comes from the model, and a look gives nothing.
 - A step that needs what nothing before it gave, on any path of the model, is an input error (exit 2) before a driver starts, with the path.
-  A record that is not created yet is looked at without its values: `given` lacks them, and the driver answers with the unborn state. Only the action
-  that creates a record can give its values. `bind "Week.create"` stands in place of `bind "Week.*"` for that action; the two are not added up.
+  A record that is not created yet is looked at without its values: `given` lacks them, and the driver answers with the unborn state. The
+  action that creates it gives them, or a later one does. `bind "Week.create"` stands in place of `bind "Week.*"` for that action; the two are not added up.
 - **`cast`** says who of the product's people play an actor. **`data`** names a JSON list of objects beside the binders file. Every player and every row
   runs at least once, and so does every two of them together. The run says how many more combinations it leaves out.
 - In a row, `"w1.hours": 0` is what a record starts with and `"Week.submit.hours": 0` a param's default, so the model says what follows from them.

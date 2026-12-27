@@ -8,25 +8,31 @@ namespace Statewalk.Tests;
 public class PassTests
 {
     private const string Driver = """"
-        """One record with a state. The mode says how it misbehaves. Lines on stdin, answers on stdout."""
+        """Records with a state each. The mode says how it misbehaves. Lines on stdin, answers on stdout."""
         import json
         import sys
 
         mode = sys.argv[1] if len(sys.argv) > 1 else ""
-        s = {}
+        records = {}
+        start = {}
 
 
         def answer(r):
             op = r["op"]
             if op == "reset":
                 cast, row = r.get("cast") or {}, r.get("row") or {}
-                s.clear()
-                s.update(state="None" if mode == "create" else "Open", hours=row.get("s1.hours", 40), minutes=row.get("e1.minutes", 0), left=row.get("p1.left", 2))
+                records.clear()
+                start.clear()
+                start.update(row=row, state="None" if mode == "create" else "Open", minutes=row.get("e1.minutes", 0), left=row.get("p1.left", 2))
                 if mode == "bad-player" and cast.get("bob") == "bad":
-                    s["state"] = "Closed"
+                    start["state"] = "Closed"
                 if mode == "needs-cast" and not cast:
                     return {"result": "fault", "message": "the reset named no cast"}
                 return {"result": "ok"}
+            if op == "bye" or "instance" not in r:
+                return {"result": "ok", "driver": "probe-" + mode}
+            on = r["instance"]
+            s = records.setdefault(on, {**start, "hours": start["row"].get(on + ".hours", 0 if mode == "fill" else 40)})
             if op == "observe":
                 if mode == "create" and "self.id" not in r.get("given", {}):
                     return {"result": "ok", "state": "None"}
@@ -42,7 +48,12 @@ public class PassTests
                     return {"result": "refused", "code": "not-open"}
                 if a == "approve" and r["role"] != "lead":
                     return {"result": "refused", "code": "not-a-lead"}
-                # Bug on purpose: hours == 0 is not refused.
+                if mode == "fill" and (a == "fill") != (s["hours"] == 0):
+                    return {"result": "refused", "code": "hours"}
+                if a == "fill":
+                    s["hours"] = 40
+                    return {"result": "done"}
+                # Bug on purpose, but for the mode "fill": hours == 0 is not refused.
                 s["state"] = {"submit": "Submitted", "close": "Closed", "approve": "Approved", "stop": "Stopped", "spend": "Spent"}[a]
                 if a == "stop":
                     s["minutes"] += int(r["args"]["elapsed"])
@@ -228,6 +239,18 @@ public class PassTests
         Assert.Equal(1, r[0].Exit);
         Assert.Contains("the product disagreed on what only a row of data asks: refusal", r[0].Out);
         Assert.Contains("the product disagreed on what only a row of data asks: refusal", r[1].Out);
+    }
+
+    /// <summary>With row 2 the cheaper binder gets to every submit, so there the other shows one of them only, as its wiring.</summary>
+    [Fact]
+    public async Task A_pass_answers_for_what_is_placed_in_it()
+    {
+        if (Skipped) return;
+        var two = Sheets.Replace("instance \"s1\" { set \"hours\" 40; }", "instance \"s1\"\n    instance \"s2\"\n    action \"fill\" {\n        roles \"user\"\n        requires \"hours == 0\"\n        move from=\"Open\" to=\"Open\"\n        set \"hours\" 40\n    }");
+        var binders = $"binder \"domain\" driver=\"python3 driver.py fill\" {{ performs \"Sheet.submit\"; observes \"Sheet\"; }}\n{Binder("Sheet", "fill", "data \"rows.json\"")}";
+        var r = Assert.Single(await In(two, binders, """[{}, {"s1.hours": 40, "s2.hours": 40}]""", Run));
+        Assert.True(r.Exit == 0, r.Out);
+        Assert.DoesNotContain("not seen in the pass", r.Out);
     }
 
     [Fact]

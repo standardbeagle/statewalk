@@ -58,7 +58,7 @@ public sealed class Evidence
     /// </summary>
     public static Evidence Of(BinderDef binder, string digest, string binderDigest, IReadOnlyList<(Pass Pass, Placement Placement, BinderSpace At, Coverage Seen)> passes)
     {
-        var each = passes.Select(p => (p.Pass, p.At, Has: p.Placement.Obligations.Select(o => o.Obligation).Where(p.At.CanCheck).Select(o => o.Id).ToHashSet(StringComparer.Ordinal), Shown: Of(binder, digest, p.Seen))).ToList();
+        var each = passes.Select(p => (p.Pass, p.At, Has: p.Placement.For(p.At).Select(o => o.Id).ToHashSet(StringComparer.Ordinal), Shown: Of(binder, digest, p.Seen))).ToList();
         var all = Of(binder, digest, new Coverage(), binderDigest);
         foreach (var e in each) all.Add(e.Shown);
         foreach (var id in all.Checked.ToList())
