@@ -49,6 +49,21 @@ public sealed class DataValues : IEquatable<DataValues>
         string.Join(", ", model.DataSlots.Select((s, i) => $"{s.Instance.Name}.{s.Field.Name}={Values.Format(_values[i])}"));
 }
 
+/// <summary>
+/// The value of a <c>set-of</c> field: its members in one order with a comma between, or <c>none</c>. Two sets with the same members are the same text,
+/// which is also what a scenario shows.
+/// </summary>
+public static class SetValue
+{
+    public const string Empty = "none";
+
+    public static string Of(IEnumerable<string> members) =>
+        string.Join(", ", members.Distinct().Order(StringComparer.Ordinal)) is { Length: > 0 } text ? text : Empty;
+
+    public static IReadOnlyList<string> Members(string text) =>
+        text.Trim() == Empty ? [] : text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+}
+
 /// <summary>Typed values: parsing what a scenario or a driver says, formatting, and comparing with a field's tolerance.</summary>
 public static class Values
 {
@@ -73,15 +88,19 @@ public static class Values
                 return null;
             case "bool":
                 return text is "true" or "false" ? text == "true" : null;
+            case "set":
+                return SetValue.Of(SetValue.Members(text));
             default:
                 return text;
         }
     }
 
-    /// <summary>Reads a value a driver reported as JSON: a number or a string of the field's type. Null when it is absent or not one.</summary>
+    /// <summary>Reads a value a driver reported as JSON: a number or a string of the field's type, or a list of strings for a set. Null when it is absent or not one.</summary>
     public static object? FromJson(string type, JsonNode? node)
     {
         if (node == null) return null;
+        if (type == "set" && node is JsonArray list)
+            return list.All(m => m is JsonValue s && s.GetValueKind() == JsonValueKind.String) ? SetValue.Of(list.Select(m => m!.GetValue<string>())) : null;
         if (node is JsonValue v)
         {
             if (v.GetValueKind() == JsonValueKind.Number)
@@ -121,13 +140,14 @@ public static class Values
         return Equals(expected, observed);
     }
 
-    /// <summary>The value type an expression has in a model, or null when it cannot be told: "int", "string" or "bool".</summary>
+    /// <summary>The value type an expression has in a model, or null when it cannot be told: "int", "string", "bool" or "set".</summary>
     public static string? TypeOf(Expr e, Model model, string? selfMachine, ActionDef? action) => e switch
     {
         IntLit or Count => "int",
         NoneRead => null,
         StrLit or SelfName => "string",
-        BoolLit or InState or InSet or SelfIs or Compare or Logic => "bool",
+        Only => "set",
+        BoolLit or InState or InSet or Member or SelfIs or Compare or Logic => "bool",
         If i => TypeOf(i.Then, model, selfMachine, action) ?? TypeOf(i.Else, model, selfMachine, action),
         FieldRef f => FieldOf(model, f, selfMachine)?.ValueType,
         ParamRef p => action?.Params.FirstOrDefault(x => x.Name == p.Name) is { } pd ? pd.IsInt ? "int" : "string" : p.Name == ActionDef.Actor ? "string" : null,
@@ -297,6 +317,11 @@ public static class DataSemantics
                 continue;
             }
             var cur = next[slot];
+            if (model.DataSlots[slot].Field.Type == "set")
+            {
+                next = next.With(slot, cur is string held && v is string more ? SetValue.Of([.. SetValue.Members(held), .. SetValue.Members(more)]) : Unknown.Value);
+                continue;
+            }
             if (cur is long a && v is long b)
             {
                 var sum = a + b;

@@ -1,0 +1,57 @@
+// A poll: everybody has one vote, and the poll knows who has voted but not what they said. Starting again empties it.
+// `voters` is a set: who acts is in it or not, however many have voted.
+// statewalk check samples/poll/poll.kdl --variants
+model "poll"
+fixture "one-poll"
+
+actor "ann" role="organizer"
+actor "bob" role="member"
+actor "cas" role="member"
+
+machine "Poll" {
+    state "Open" initial=#true observe="takes votes"
+    state "Closed" terminal=#true observe="shows its result"
+
+    field "voters" set-of="actor" observe="who has voted"
+    field "inFavour" type="int" min=0 max=3 observe="how many said yes"
+
+    instance "p1"
+
+    action "vote" {
+        param "answer" one-of="yes no"
+        roles "organizer" "member"
+        requires "not actor in voters"
+        move from="Open" to="Open"
+        add "voters" "actor"
+        set "inFavour" "if(answer == yes, inFavour + 1, inFavour)"
+        refusal "already-voted" reason="guard"
+        refusal "closed" reason="state"
+    }
+    action "startAgain" {
+        roles "organizer"
+        move from="Open" to="Open"
+        set "voters" "none"
+        set "inFavour" 0
+        refusal "closed" reason="state"
+        refusal "not-the-organizer" reason="role"
+    }
+    action "close" {
+        roles "organizer"
+        requires "voters != none"
+        move from="Open" to="Closed"
+        refusal "nobody-voted" reason="guard"
+        refusal "closed" reason="state"
+        refusal "not-the-organizer" reason="role"
+    }
+
+    invariant "a-result-has-voters" "self is Closed => voters != none"
+    invariant "a-yes-has-a-voter" "inFavour > 0 => voters != none"
+}
+
+variant "forgets-who-voted" expect="a-yes-has-a-voter" description="a vote is counted and its voter not written down, so the same person votes again" {
+    remove "Poll.vote" "add" "voters"
+}
+
+variant "keeps-the-count" expect="a-yes-has-a-voter" description="starting again lets everybody vote again on top of the old count" {
+    remove "Poll.startAgain" "set" "inFavour"
+}

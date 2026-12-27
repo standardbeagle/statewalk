@@ -132,7 +132,7 @@ public sealed record ReportDef(string Name, string Type, long? Min, long? Max, s
 
 /// <summary>
 /// A typed value every instance of a machine carries: <c>int</c>, <c>minutes</c> (an int the product may
-/// show as <c>H:MM</c>), <c>string</c>, <c>bool</c> or <c>choice</c> (one of <see cref="OneOf"/>). An int between
+/// show as <c>H:MM</c>), <c>string</c>, <c>bool</c>, <c>choice</c> (one of <see cref="OneOf"/>) or <c>set</c> (any of them, see <see cref="SetValue"/>). An int between
 /// <see cref="Min"/> and <see cref="Max"/> never leaves that range: a step that takes it out is a fault in the model. <see cref="Tolerance"/> is how far an observed int may be from
 /// the model's and still agree (for values that depend on real time). <see cref="Bound"/> limits model
 /// checking: no step is explored from a world where the value exceeds it.
@@ -150,8 +150,17 @@ public sealed record FieldDef(string Name, string Machine, string Type, object I
 
     public bool IsInt => Type is "int" or "minutes";
 
-    /// <summary>The type an expression sees: int, string or bool.</summary>
-    public string ValueType => IsInt ? "int" : Type == "bool" ? "bool" : "string";
+    /// <summary>The type an expression sees: int, string, bool or set.</summary>
+    public string ValueType => IsInt ? "int" : Type is "bool" or "set" ? Type : "string";
+
+    /// <summary>Whether a value of the type is one the field takes: in its range, one of its words, or a set of them.</summary>
+    public bool Takes(object value) => value switch
+    {
+        long n => !(n < Min || n > Max),
+        string s when Type == "choice" => OneOf.Contains(s),
+        string s when Type == "set" => SetValue.Members(s).All(OneOf.Contains),
+        _ => true,
+    };
 }
 
 /// <summary>

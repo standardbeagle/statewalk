@@ -262,6 +262,27 @@ public sealed record InSet(Expr Target, IReadOnlyList<object> Values) : Expr
     public override IEnumerable<(string, string, string?)> Names() => Target.Names();
 }
 
+/// <summary><c>actor in signers</c>: whether a set field holds the value.</summary>
+public sealed record Member(Expr Who, Expr Set) : Expr
+{
+    public override object Eval(IEnv env)
+    {
+        var who = Who.Eval(env);
+        if (who is Unknown) return who;
+        return Set.Eval(env) switch { string held => SetValue.Members(held).Contains(Values.Text(who)), var unknown => unknown };
+    }
+
+    public override IEnumerable<(string, string, string?)> Names() => Who.Names().Concat(Set.Names());
+}
+
+/// <summary>One value where a set is wanted (<c>set "signers" "actor"</c>): the set of it alone, empty for none.</summary>
+public sealed record Only(Expr Value) : Expr
+{
+    public override object Eval(IEnv env) => Value.Eval(env) is var v && v is Unknown ? v : Values.Text(v);
+
+    public override IEnumerable<(string, string, string?)> Names() => Value.Names();
+}
+
 /// <summary><c>if(condition, a, b)</c>: one of two values.</summary>
 public sealed record If(Expr Condition, Expr Then, Expr Else) : Expr
 {
@@ -481,6 +502,13 @@ public sealed class ExprParser
         {
             _i++;
             return Next() == "is" ? new InState("it", [Next()]) : new InState("it", Names());
+        }
+        // actor in signers: a set field, not a list of names.
+        if (PeekAt(1) == "in" && PeekAt(2) is not (null or "("))
+        {
+            var one = Atom();
+            _i++;
+            return new Member(one, Atom());
         }
         // entry.notice in (warning, error): a field of an instance, which has no states of its own.
         if (Peek is { } dotted && dotted.Contains('.') && PeekAt(1) == "in")

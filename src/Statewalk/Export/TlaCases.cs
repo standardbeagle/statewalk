@@ -42,7 +42,7 @@ internal static class TlaCases
         }
         sb.AppendLine("Init ==");
         foreach (var i in states) sb.AppendLine($"    /\\ {V(i.Name)} = {Q(i.Initial)}");
-        foreach (var (i, f) in facts) sb.AppendLine($"    /\\ {F(i.Name, f.Name)} = {Lit(i.InitialOf(f))}");
+        foreach (var (i, f) in facts) sb.AppendLine($"    /\\ {F(i.Name, f.Name)} = {(f.Type == "set" ? Set(SetValue.Members((string)i.InitialOf(f))) : Lit(i.InitialOf(f)))}");
         sb.AppendLine();
         string Bounds(string world) => string.Join(" /\\ ", facts.Where(d => d.Field.Bound != null).Select(d => $"{world}{F(d.Instance.Name, d.Field.Name)} =< {d.Field.Bound}").DefaultIfEmpty("TRUE"));
         sb.AppendLine("\\* Model checking explores no step from a world where a bounded field is past its bound.");
@@ -88,6 +88,7 @@ internal static class TlaCases
     private static string Domain(FieldDef f) => f.Type switch
     {
         "choice" => Set(f.OneOf),
+        "set" => $"SUBSET {Set(f.OneOf)}",
         "bool" => "BOOLEAN",
         _ when f.IsInt => f.Min == null ? "Int" : $"{f.Min}..{f.Max}",
         _ => "STRING",

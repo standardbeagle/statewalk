@@ -28,7 +28,7 @@ internal sealed class Deciding
         // Who acts is known to the search only when the action is bound to it, so one that reads it anywhere is.
         foreach (var a in model.Actions.Where(a => a.Params.All(p => p.Name != ActionDef.Actor)))
             if (Conditions(a).Concat(a.AllDataOps.SelectMany(Reads)).SelectMany(e => e.Names()).Any(n => n is { Kind: "param", Name: ActionDef.Actor })) _byActor.Add((a.Machine, a.Name));
-        Any = _byActor.Count > 0 || model.Machines.Any(m => m.IsView || m.Fields.Any(f => f.Type is "bool" or "choice" || f.Min != null || f.Max != null)
+        Any = _byActor.Count > 0 || model.Machines.Any(m => m.IsView || m.Fields.Any(f => f.Type is "bool" or "choice" or "set" || f.Min != null || f.Max != null)
                                       || m.Instances.Any(i => i.Initials.Count > 0)
                                       || m.Actions.Any(a => a.Cases.Count > 0 || a.AllDataOps.Any(o => o.When != null) || a.AllEffects.Any(e => e.When != null) || a.RefusalCodes.Any(r => r.When != null) || Conditions(a).Any(ReadsData)))
               || model.Eventually.Any(e => ReadsData(e.Expr));

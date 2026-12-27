@@ -31,7 +31,7 @@ public sealed record Pass(IReadOnlyDictionary<string, string> Cast, int Row, Jso
                 foreach (var f in m.Fields)
                     if (Data.TryGetPropertyValue($"{i.Name}.{f.Name}", out var node))
                     {
-                        if (node == null || Values.FromJson(f.Type, node) is not { } v || v is long n && (n < f.Min || n > f.Max) || f.Type == "choice" && !f.OneOf.Contains(v)) problems.Add($"{Where($"{i.Name}.{f.Name}")} is {node?.ToJsonString() ?? "null"}, which the field does not take");
+                        if (node == null || Values.FromJson(f.Type, node) is not { } v || !f.Takes(v)) problems.Add($"{Where($"{i.Name}.{f.Name}")} is {node?.ToJsonString() ?? "null"}, which the field does not take");
                         else starts[f.Name] = v;
                     }
                 return i with { Initials = starts };

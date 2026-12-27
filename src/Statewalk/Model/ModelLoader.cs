@@ -183,6 +183,7 @@ public static class ModelLoader
     {
         var known = m.Fields.Select(f =>
         {
+            if (f.Type == "set") return f with { OneOf = Members(f) };
             if (f.Ref == null) return f;
             // Who acts is no record: the field holds a name to compare, and has nothing to read through.
             if (f.Ref == ActionDef.Actor) return f with { Ref = null, OneOf = [None, .. actors.Select(a => a.Name)] };
@@ -195,11 +196,21 @@ public static class ModelLoader
             if (machines.Any(x => x.Instances.Any(i => i.Name == f.Name))) problems.Add($"{file}: field '{m.Name}.{f.Name}' is a reference with the name of an instance, so '{f.Name} is ...' could mean either; rename one");
             return f with { OneOf = [None, .. of.Instances.Select(i => i.Name)] };
         }).ToList();
-        foreach (var f in known.Where(f => f.Type == "choice" && f.OneOf.Count > 0))
+        // What a set may hold: who acts, the records of a machine, or the words themselves.
+        IReadOnlyList<string> Members(FieldDef f)
         {
-            if (!f.OneOf.Contains(f.Initial)) problems.Add($"{file}: field '{m.Name}.{f.Name}': initial '{f.Initial}' is none of {string.Join(", ", f.OneOf)}");
+            IReadOnlyList<string> of = f.OneOf is not [var one] ? f.OneOf
+                : one == ActionDef.Actor ? [.. actors.Select(a => a.Name)]
+                : machines.FirstOrDefault(x => x.Name == one) is { } machine ? [.. machine.Instances.Select(i => i.Name)] : [];
+            if (of.Count == 0) problems.Add($"{file}: field '{m.Name}.{f.Name}': set-of= names actor, a machine or two or more words, not '{string.Join(" ", f.OneOf)}'");
+            if (of.FirstOrDefault(x => x == None || x.Contains(',')) is { } bad) problems.Add($"{file}: field '{m.Name}.{f.Name}': a set cannot hold '{bad}'; {(bad == None ? "that is the empty set" : "a comma stands between its members")}");
+            return of;
+        }
+        foreach (var f in known.Where(f => f.Type is "choice" or "set" && f.OneOf.Count > 0))
+        {
+            if (!f.Takes(f.Initial)) problems.Add($"{file}: field '{m.Name}.{f.Name}': initial '{f.Initial}' is none of {string.Join(", ", f.OneOf)}");
             foreach (var i in m.Instances)
-                if (i.Initials.TryGetValue(f.Name, out var v) && !f.OneOf.Contains(v)) problems.Add($"{file}: instance '{i.Name}': set \"{f.Name}\" '{v}', which is none of {string.Join(", ", f.OneOf)}");
+                if (i.Initials.TryGetValue(f.Name, out var v) && !f.Takes(v)) problems.Add($"{file}: instance '{i.Name}': set \"{f.Name}\" '{v}', which is none of {string.Join(", ", f.OneOf)}");
         }
         ParamDef Param(ActionDef a, ParamDef p)
         {
@@ -400,11 +411,16 @@ public static class ModelLoader
             foreach (var p in c.Props.Keys.Where(p => p is not ("ref" or "initial" or "observe" or "description"))) problem(c, $"field '{name}': ref= names the machine it refers to, so {p}= has no meaning beside it");
             return new FieldDef(name, machine, "choice", c.Prop("initial") ?? None, 0, null, c.Prop("observe"), c.Prop("description")) { Ref = of };
         }
+        if (List(c.Prop("set-of")) is { Count: > 0 } members)
+        {
+            foreach (var p in c.Props.Keys.Where(p => p is not ("set-of" or "initial" or "observe" or "description"))) problem(c, $"field '{name}': set-of= names what it may hold, so {p}= has no meaning beside it");
+            return new FieldDef(name, machine, "set", Values.Parse("set", c.Prop("initial") ?? None)!, 0, null, c.Prop("observe"), c.Prop("description")) { OneOf = members };
+        }
         var oneOf = List(c.Prop("one-of"));
         var type = c.Prop("type") ?? (oneOf.Count > 0 ? "choice" : "string");
         if (type is not ("int" or "minutes" or "string" or "bool") && !(type == "choice" && oneOf.Count > 0))
         {
-            problem(c, $"field '{name}' has type '{type}' (expected int, minutes, string or bool, or one-of=\"a b c\" or ref=\"Machine\")");
+            problem(c, $"field '{name}' has type '{type}' (expected int, minutes, string or bool, or one-of=\"a b c\", ref=\"Machine\" or set-of=\"Machine\")");
             return null;
         }
         if (oneOf.Count > 0 && type != "choice") problem(c, $"field '{name}': one-of= names the values, so it takes no type=");
@@ -964,9 +980,10 @@ public static class ModelLoader
             if (op.When != null) CheckNames(model, op.When, at, problems, m.Name, a);
             var vt = Values.TypeOf(op.Value, model, m.Name, a);
             var ft = field.ValueType;
-            if (op.Kind == "add" && !field.IsInt) problems.Add($"{at}: add needs an int or minutes field, and '{op.Field}' is a {field.Type}");
+            if (op.Kind == "add" && field.Type == "set" && op.Cap != null) problems.Add($"{at}: cap= is for an int; a set holds each member once");
+            else if (op.Kind == "add" && !field.IsInt && field.Type != "set") problems.Add($"{at}: add needs an int, minutes or set-of field, and '{op.Field}' is a {field.Type}");
             else if (vt != null && vt != ft) problems.Add($"{at}: the value '{op.ValueText}' is a {vt}, and the field is a {ft}");
-            if (op.Kind == "add" && op.Cap == null && field.Bound == null && field.Max == null)
+            if (op.Kind == "add" && field.Type != "set" && op.Cap == null && field.Bound == null && field.Max == null)
                 problems.Add($"{at}: the field grows without bound; declare bound= on the field or cap= on the add, so model checking ends");
         }
     }

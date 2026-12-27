@@ -27,7 +27,7 @@ public static class Variants
         ["record"] = [],
         ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe", "when"],
         ["instance"] = ["initial"],
-        ["field"] = ["type", "initial", "tolerance", "bound", "observe", "one-of", "min", "max"],
+        ["field"] = ["type", "initial", "tolerance", "bound", "observe", "one-of", "set-of", "ref", "min", "max"],
         ["action"] = ["creates", "environment", "follows", "fault"],
         ["actor"] = ["role"],
         ["invariant"] = [],

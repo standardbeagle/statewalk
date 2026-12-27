@@ -141,6 +141,7 @@ internal sealed class Resolver(Model model, List<string> problems)
     {
         var target = op.Instance == null ? m.Field(op.Field) : model.IndexOf(op.Instance) < 0 ? null : model.MachineOf(op.Instance).Field(op.Field);
         if (target?.Type == "bool") return Condition(op.Value!, scope);
+        if (target?.Type == "set") return Held(op.Value!, target.OneOf, target.Name, scope);
         return target?.Type == "choice" ? Word(op.Value!, target.OneOf, target.Name, scope) : Names(op.Value!, scope);
     }
 
@@ -207,6 +208,11 @@ internal sealed class Resolver(Model model, List<string> problems)
                 return Set(target, [.. s.States.Select(ExprParser.Literal)], scope);
             case InSet s:
                 return Set(Names(s.Target, scope), s.Values, scope);
+            case Member m:
+                var held = Names(m.Set, scope);
+                if (SetOf(held, scope) is { } members) return new Member(Word(m.Who, members, ExprParser.Describe(held), scope), held);
+                problems.Add($"{scope.Where}: '{ExprParser.Describe(m.Set)}' is no set; a list of values goes in parentheses: in (a, b)");
+                return new BoolLit(false);
             case Logic l:
                 return l with { Left = Condition(l.Left, scope), Right = l.Right == null ? null : Condition(l.Right, scope) };
             case Plus p:
@@ -215,6 +221,12 @@ internal sealed class Resolver(Model model, List<string> problems)
                 return new If(Condition(i.Condition, scope), Names(i.Then, scope), Names(i.Else, scope));
             case Compare c:
                 var (left, right) = (Names(c.Left, scope), Names(c.Right, scope));
+                if ((SetOf(left, scope) ?? SetOf(right, scope)) is { } all)
+                {
+                    if (c.Op is not ("==" or "!=")) problems.Add($"{scope.Where}: two sets are equal or not, and '{c.Op}' says nothing of them");
+                    var of = ExprParser.Describe(SetOf(left, scope) == null ? right : left);
+                    return c with { Left = Held(c.Left, all, of, scope), Right = Held(c.Right, all, of, scope) };
+                }
                 if (ChoicesOf(left, scope) is { } ofLeft) return c with { Left = left, Right = Word(c.Right, ofLeft, ExprParser.Describe(left), scope) };
                 if (ChoicesOf(right, scope) is { } ofRight) return c with { Left = Word(c.Left, ofRight, ExprParser.Describe(right), scope), Right = right };
                 return c with { Left = Flag(left, right, scope), Right = Flag(right, left, scope) };
@@ -232,6 +244,16 @@ internal sealed class Resolver(Model model, List<string> problems)
         if (ChoicesOf(target, scope) is { } words)
             foreach (var v in values.Where(v => !words.Contains(Values.Text(v)))) Unknown(Values.Text(v), words, ExprParser.Describe(target), scope);
         return new InSet(target, values);
+    }
+
+    /// <summary>What stands where a set is wanted: another one, or a value for the set of it alone.</summary>
+    private Expr Held(Expr e, IReadOnlyList<string> members, string of, Scope scope)
+    {
+        if (e is If i) return new If(Condition(i.Condition, scope), Held(i.Then, members, of, scope), Held(i.Else, members, of, scope));
+        var x = Names(e, scope);
+        if (SetOf(x, scope) is not { } others) return new Only(Word(e, [SetValue.Empty, .. members], of, scope));
+        if (!others.Intersect(members).Any()) problems.Add($"{scope.Where}: '{ExprParser.Describe(x)}' and '{of}' have no value in common");
+        return x;
     }
 
     /// <summary>What stands where one of the words of a choice is wanted.</summary>
@@ -273,6 +295,14 @@ internal sealed class Resolver(Model model, List<string> problems)
         ParamRef p when Param(p, scope) is { Type: "choice" } def => def.Choices,
         FieldRef f when Field(f, scope) is { Type: "choice" } def => def.OneOf,
         If i => ChoicesOf(i.Then, scope) ?? ChoicesOf(i.Else, scope),
+        _ => null,
+    };
+
+    /// <summary>What a set may hold, or null for an expression that is none.</summary>
+    private IReadOnlyList<string>? SetOf(Expr e, Scope scope) => e switch
+    {
+        FieldRef f when Field(f, scope) is { Type: "set" } def => def.OneOf,
+        If i => SetOf(i.Then, scope) ?? SetOf(i.Else, scope),
         _ => null,
     };
 

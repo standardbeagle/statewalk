@@ -291,6 +291,7 @@ public static class TlaExport
             var v = Expr(op.Value!, model, self, a, world);
             var before = value;
             if (op.Kind == "set") value = v;
+            else if (model.DataSlots[model.SlotOf(inst, field)].Field.Type == "set") value = $"({value} \\cup {v})";
             else
             {
                 var sum = $"({value} + {v})";
@@ -336,6 +337,8 @@ public static class TlaExport
             Plus p => Values.TypeOf(p, model, self == null ? null : model.MachineOf(self).Name, action) == "int" ? $"({X(p.Left)} + {X(p.Right)})" : $"({X(p.Left)} \\o {X(p.Right)})",
             InState s when model.MachineOf(Inst(s.Instance)).IsView => StateIn(model, Inst(s.Instance), s.States, world),
             InSet s => $"({X(s.Target)} \\in {{{string.Join(", ", s.Values.Select(Lit))}}})",
+            Member m => $"({X(m.Who)} \\in {X(m.Set)})",
+            Only o => $"({{{X(o.Value)}}} \\ {{{Q(SetValue.Empty)}}})",
             If i => $"(IF {X(i.Condition)} THEN {X(i.Then)} ELSE {X(i.Else)})",
             InState s => s.States.Count == 1 ? $"{world}{V(Inst(s.Instance))} = {Q(s.States[0])}" : $"{world}{V(Inst(s.Instance))} \\in {{{string.Join(", ", s.States.Select(Q))}}}",
             Count c when model.Machine(c.Machine).IsView => "(" + string.Join(" + ", model.Machine(c.Machine).Instances
