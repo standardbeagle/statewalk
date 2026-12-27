@@ -98,7 +98,7 @@ model's configuration can use.
 
 Built. `actor` in a guard, a case or a value is the name of whoever performs the action, and `ref="actor"` is a field that holds one:
 `requires "actor != submitter"`. Without it, a rule such as "nobody approves their own week" needs an instance for each person that
-stands for nobody in the product.
+stands for nobody in the product. A role stands for everybody who has it: `approver is lead`, `actor in (lead, guest)`.
 
 ## Node bindings
 
@@ -173,17 +173,57 @@ and count the variants. "Code" leaves out descriptions and observe sentences too
 | `runaway` | fleet tools (private) | 214 | 10625 | 8119 | 12 | 69 | 0 | 84 | 1 | 1 | 4 rules by 1 variant | 141 |
 | `fix-queue` | fleet tools (private) | 169 | 7947 | 4846 | 13 | 53 | 0 | 20 | 1 | 1 | 5 rules by 1 variant | 219 |
 | `class-ceiling-passes` | tman | 159 | 7038 | 4887 | 19 | 23 | 0 | 0 | 7 | 0 | 3, by text edits in a script | none, checked only |
-| `week-approval` | BifrostQL | | | | | | | | | | | |
+| `week-approval` | BifrostQL | 134 | 6348 | 4910 | 9 | 31 | 10 | 10 | 2 | 10 | 10 | 200 |
 
 - `runaway` and `fix-queue` share a record type and its binding: the notice that stands in the user's inbox. Their drivers share 105 more lines for it.
 - `class-ceiling-passes` keeps its three faults in a shell script that five models share; about 16 of its 119 lines are this model's, and are not counted above.
 - `week-approval` is the BifrostQL flow with several roles: a week is submitted, sent back, approved or opened again, and nobody approves a week they
-  created or submitted. No model of it exists; two C# test files (591 lines) hold its rules. Its row is filled in from a model in today's language, written by
-  the people who keep those tests, before it is rewritten.
+  created or submitted. There was no model of it: two C# test files (591 lines) held its rules. The people who keep those tests wrote one in today's language first,
+  and its row is that model.
 
 **How limit 1 is measured.** Over the six models together, both the lines and the characters fall by at least a third, so that packing two statements into one
 line gains nothing. Descriptions and observe sentences are carried over word for word. **Limit 2:** each fault above is a variant of the rewritten model that breaks
 the rule it broke before. **Limit 3:** a workaround is a machine, state or field that stands for no thing in the product, or a guard that names one instance
 where it means any.
+
+### The six models, after
+
+Counted the same way. "Worlds" is what `check` explores, and TLC finds the same number for each.
+
+| Model | Lines | Characters | Code | States | Moves | Machines | Worlds | Driver lines |
+|---|---|---|---|---|---|---|---|---|
+| `overuse` | 115 | 6902 | 4132 | 9 | 0 | 1 | 325 | 300 |
+| `backlog-rehost` | 176 | 8991 | 5513 | 15 | 16 | 2 | 6356 | none |
+| `runaway` | 59 | 4510 | 2554 | 5 | 0 | 1 | 17 | with `fix-queue`: 368, was 360 |
+| `fix-queue` | 110 | 6633 | 3918 | 8 | 4 | 1 | 13 | |
+| `class-ceiling-passes` | 100 | 5387 | 3542 | 9 | 4 | 2 | 448 | none |
+| `week-approval` | 96 | 5526 | 4311 | 3 | 0 | 1 | 58 | 217, was 200; it now runs PostgreSQL too |
+| `notice.kdl`, shared by two | 3 | 119 | 59 | 0 | 0 | 0 | | |
+| **All, before** | 1365 | 65600 | 45889 | 117 | 418 | 20 | | |
+| **All, after** | 659 | 38068 | 24029 | 49 | 24 | 8 | | |
+
+**Limit 1: met.** 52% fewer lines and 42% fewer characters. `week-approval`'s binders file (4 lines, 405 characters) is not
+counted; with it the characters fall by 41%. It is not met by each model alone: `fix-queue` saves 17% of its characters, `week-approval` 13%.
+The drivers did not get shorter.
+
+**Limit 2: met.** Every variant breaks the rule it broke before. The same faults were also put into the products, and the original and the rewritten model each asked:
+
+| Model | Faults | Caught by both | By neither | By the original only |
+|---|---|---|---|---|
+| `fix-queue` (generated) | 100 | 61 | 39 | 0 |
+| `runaway` (generated) | 81 | 41 | 40 | 0 |
+| `overuse` (by hand) | 24 | 20 | 4 | 0 |
+| `week-approval` (by hand, on two databases) | 15 | 15 | 0 | 0 |
+
+`backlog-rehost` and `class-ceiling-passes` have no driver, so only their variants count. The rewritten models have fewer states and so fewer scenarios:
+1779 became 1291 for `overuse`, 446 became 194 for `runaway`, 278 became 226 for `fix-queue`, 543 became 166 for `week-approval`.
+
+**Limit 3: open, for a person to judge.** No machine or state stands for nothing any more, and no guard or rule names a person where it means a role. That took two
+additions during the trial, sets and roles in expressions, both because of `week-approval`. What is left:
+
+- `week-approval` has two fields the product does not hold: `submitters`, everybody who ever submitted the week, and `offeredTo`. Its rules compare the product's own
+  record with them, and the original had both. By the letter they are workarounds; they are also the only way to say what the record should have held.
+- Because the driver cannot report them, `run --binder` calls 44 of the 53 obligations of `week-approval` not checked, though the scenarios run and catch the faults.
+- No word says that a binder cannot ask for refusals. `run --binder` tries them and fails, for the originals too.
 
 Then, in this order: views and diagrams, comparison with product tables, choice by change.
