@@ -96,9 +96,11 @@ public sealed class ServedModel
             {
                 Text("link " + to);
                 // A link that leads nowhere, or in a circle, is its text alone; so is one Windows does not follow, a file's link that names a folder.
+                // Anywhere else a refusal is one: what may not be read must not go missing from the digest unnoticed.
                 FileSystemInfo? there;
                 try { there = x.ResolveLinkTarget(returnFinalTarget: true); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { there = null; }
+                catch (IOException) { there = null; }
+                catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && x is FileInfo) { there = null; }
                 if (there is not { Exists: true }) return;
                 x = there;
             }

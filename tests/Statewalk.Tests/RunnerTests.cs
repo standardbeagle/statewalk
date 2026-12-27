@@ -340,6 +340,7 @@ public class ProtocolTests
         await using var d = ProcessDriver.Start($"\"dotnet\" \"{built}\" \"api\"", TimeSpan.FromSeconds(60));
         var hello = await d.SendAsync(new Request { Op = "hello", Protocol = 1 });
         Assert.True(hello.Result == "ok", hello.Message);
+        Assert.Equal("order-sample-api", hello.Driver); // the driver's word for having read "api"
     }
 
     [Fact]

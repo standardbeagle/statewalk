@@ -327,7 +327,8 @@ public class ServeTests
             }
             finally { Directory.Delete(plugins, recursive: true); }
             // A link to its own folder ends, and a folder reached by a link is read like the folder.
-            File.CreateSymbolicLink(Path.Combine(dir, "sub", "up"), "..");
+            Directory.CreateSymbolicLink(Path.Combine(dir, "sub", "up"), "..");
+            File.CreateSymbolicLink(Path.Combine(dir, "sub", "up-as-a-file"), "..");
             var whole = ServedModel.DigestOfPath(dir);
             var link = dir + "-link";
             Directory.CreateSymbolicLink(link, dir);
@@ -339,6 +340,28 @@ public class ServeTests
             }
         }
         finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void A_link_to_what_may_not_be_read_is_an_error_and_not_a_digest_without_it()
+    {
+        if (OperatingSystem.IsWindows()) return; // no file modes there
+        var root = Directory.CreateTempSubdirectory("statewalk-closed-").FullName;
+        var closed = Path.Combine(root, "closed");
+        try
+        {
+            var build = Directory.CreateDirectory(Path.Combine(root, "build")).FullName;
+            Directory.CreateDirectory(closed);
+            File.WriteAllText(Path.Combine(closed, "p.dll"), "one");
+            File.CreateSymbolicLink(Path.Combine(build, "p.dll"), Path.Combine(closed, "p.dll"));
+            File.SetUnixFileMode(closed, UnixFileMode.None);
+            Assert.Throws<UnauthorizedAccessException>(() => ServedModel.DigestOfPath(build));
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     /// <summary>The kept driver as a model (models/kept-driver.kdl), run against the real server; its variants show that this test would notice.</summary>
