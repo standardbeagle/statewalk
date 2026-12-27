@@ -1,4 +1,5 @@
 using Statewalk.Engine;
+using Statewalk.Export;
 using Statewalk.Model;
 using Statewalk.Tlc;
 
@@ -245,7 +246,75 @@ public class MeaningTests
         }
         """;
 
-    public static TheoryData<string, int> Right => new() { { FlagAsWord, 3 }, { FlagParam, 2 }, { GuardOrNone, 4 }, { GuardOutsideMoves, 6 }, { FlagFromState, 4 }, { SetLet, 4 }, { SetIsNone, 7 }, { Swap, 8 } };
+    private const string ReadWhenAllExist = """
+        model "read-when-all-exist"
+        actor "ann" role="user"
+        machine "Runner" {
+            state "Up" initial=#true terminal=#true
+            instance "r1"
+        }
+        machine "Job" {
+            state "Here" initial=#true terminal=#true
+            field "runner" ref="Runner" initial="r1"
+            instance "j1"
+            action "loses" {
+                requires "t1 is Open"
+                set "runner" "none"
+            }
+        }
+        machine "Ticket" {
+            state "None" unborn=#true initial=#true
+            state "Open" terminal=#true
+            instance "t1"
+            action "create" creates=#true {
+                requires "any(Job where runner == none) or all(Job where runner is Up)"
+                move from="None" to="Open"
+            }
+        }
+        """;
+
+    private const string NobodyReadsIt = """
+        model "nobody-reads-it"
+        actor "ann" role="user"
+        machine "Runner" {
+            state "Up" initial=#true terminal=#true
+            field "cores" type="int" min=1 max=2 initial=1
+            instance "r1"
+        }
+        machine "Job" {
+            state "Here" initial=#true terminal=#true
+            field "runner" ref="Runner"
+            field "seen" type="int" min=0 max=2
+            instance "j1"
+            action "take" {
+                param "on" ref="Runner"
+                set "runner" "on"
+            }
+            action "look" { set "seen" "runner.cores"; }
+            invariant "reads-it" "runner == none or runner == r1"
+        }
+        """;
+
+    private const string RepairedByAFollower = """
+        model "repaired-by-a-follower"
+        actor "ann" role="user"
+        machine "Account" {
+            state "Here" initial=#true terminal=#true
+            field "lock" one-of="none timed"
+            field "wanted" one-of="none timed manual" initial="manual"
+            instance "a1"
+            action "apply" { set "lock" "wanted"; }
+            action "repair" follows=#true {
+                requires "lock != none and lock != timed"
+                move from="Here" to="Here"
+                set "lock" "none"
+            }
+        }
+        """;
+
+    public static TheoryData<string, int> Right => new() { { FlagAsWord, 3 }, { FlagParam, 2 }, { GuardOrNone, 4 }, { GuardOutsideMoves, 6 }, { FlagFromState, 4 }, { SetLet, 4 }, { SetIsNone, 7 }, { Swap, 8 }, { ReadWhenAllExist, 3 }, { NobodyReadsIt, 2 } };
+
+    public static TheoryData<string, string> Wrong => new() { { NumberWords, "invariant" }, { WordOutside, "range" }, { ChangeItself, "none" }, { RepairedByAFollower, "range" } };
 
     private static string Problem(string text) => string.Join("\n", Assert.Throws<ModelException>(() => ModelLoader.Parse(text, "m.kdl")).Problems);
 
@@ -257,13 +326,40 @@ public class MeaningTests
         var space = StateSpace.Explore(model);
         Assert.Empty(space.Violations);
         Assert.Equal(worlds, space.States.Count);
-        if (!OperatingSystem.IsLinux() || !TlcOwnershipTests.OnPath("docker")) return;
+        if (await Tlc(model) is not { } tlc) return;
+        Assert.True(tlc.Completed && tlc.Findings.Count == 0, tlc.Output);
+        Assert.Equal(worlds, tlc.DistinctStates);
+    }
+
+    [Theory]
+    [MemberData(nameof(Wrong))]
+    public async Task What_check_refuses_TLC_does_not_pass(string text, string kind)
+    {
+        var model = ModelLoader.Parse(text, "m.kdl");
+        Assert.Equal(kind, StateSpace.Explore(model).Violations.First().Kind);
+        if (await Tlc(model) is { } tlc) Assert.False(tlc.Completed && tlc.Findings.Count == 0, tlc.Output);
+    }
+
+    /// <summary>What the module says where the two once differed, for a machine that cannot run TLC.</summary>
+    [Fact]
+    public void The_module_reads_what_the_search_reads()
+    {
+        string Module(string text) => TlaExport.Module(ModelLoader.Parse(text, "m.kdl"));
+        Assert.Contains("(IF ", Module(GuardOrNone).Split("place_j1 ==")[1].Split("Settled ==")[0]);
+        Assert.Contains("\\in {\"Running\"}", Module(GuardOutsideMoves).Split("ends_j1 ==")[1].Split("Settled ==")[0]);
+        Assert.Contains("\\in BOOLEAN THEN", Module(ChangeItself));
+        Assert.Contains("~ENABLED Step", Module(ReadWhenAllExist));
+        Assert.Contains("\\in {\"none\", \"timed\"}", Module(RepairedByAFollower).Split("Follow(s) ==")[1].Split("THEN s ELSE")[0]);
+    }
+
+    /// <summary>Null where TLC cannot run.</summary>
+    private static async Task<TlcResult?> Tlc(Model.Model model)
+    {
+        if (!OperatingSystem.IsLinux() || !TlcOwnershipTests.OnPath("docker")) return null;
         var output = Directory.CreateTempSubdirectory("statewalk-tlc-meaning-");
         try
         {
-            var tlc = await TlcRunner.RunAsync(model, output.FullName);
-            Assert.True(tlc.Completed && tlc.Findings.Count == 0, tlc.Output);
-            Assert.Equal(worlds, tlc.DistinctStates);
+            return await TlcRunner.RunAsync(model, output.FullName);
         }
         finally
         {

@@ -12,8 +12,15 @@ namespace Statewalk.Export;
 /// </summary>
 internal static class TlaCases
 {
-    /// <summary>One way an action goes: when, and what each variable it changes becomes.</summary>
-    private sealed record Arm(string When, IReadOnlyList<(string Variable, string Value)> Next);
+    /// <summary>
+    /// One way an action goes: when, and what each variable it changes becomes. <see cref="Reads"/> is what the step reads without changing a variable by it,
+    /// and what may be a fault of the model all the same (<see cref="NoneRead"/>).
+    /// </summary>
+    private sealed record Arm(string When, IReadOnlyList<(string Variable, string Value)> Next, IReadOnlyList<string> Reads)
+    {
+        /// <summary>What the step makes, once all it reads has been read.</summary>
+        public string After(string made, string otherwise) => Reads.Count == 0 ? made : $"(IF {string.Join(" /\\ ", Reads.Select(r => $"({r}) \\in BOOLEAN"))} THEN {made} ELSE {otherwise})";
+    }
 
     public static string Module(Model.Model model)
     {
@@ -32,8 +39,7 @@ internal static class TlaCases
         foreach (var i in states) sb.AppendLine($"    /\\ {V(i.Name)} \\in {Set(model.Machine(i.Machine).States.Select(s => s.Name))}");
         foreach (var (i, f) in facts) sb.AppendLine($"    /\\ {F(i.Name, f.Name)} \\in {Domain(f)}");
         sb.AppendLine();
-        var views = model.Machines.Where(m => m.IsView).SelectMany(m => m.Instances.Select(i =>
-            $"({string.Join(" + ", m.States.Select(s => $"(IF {StateIn(model, i.Name, [s.Name])} THEN 1 ELSE 0)"))}) = 1")).ToList();
+        var views = model.Machines.Where(m => m.IsView).SelectMany(m => m.Instances.Select(i => InOne(model, m, i, ""))).ToList();
         if (views.Count > 0)
         {
             sb.AppendLine("\\* Each instance is in exactly one of the states that are views of its fields.");
@@ -48,7 +54,7 @@ internal static class TlaCases
         sb.AppendLine("\\* Model checking explores no step from a world where a bounded field is past its bound.");
         sb.AppendLine($"InBound == {Bounds("")}");
         sb.AppendLine();
-        if (model.HasFollows) Follow(sb, model, Bounds("s."));
+        if (model.HasFollows) Follow(sb, model, $"{Bounds("s.")}{string.Concat(Fits(model, facts))}");
         var names = new List<string>();
         foreach (var m in model.Machines)
         foreach (var a in m.Actions.Where(a => !a.Follows && Semantics.ActorsFor(model, a).Any()))
@@ -67,9 +73,17 @@ internal static class TlaCases
             sb.AppendLine("FALSE");
             sb.AppendLine();
         }
-        End(sb, model);
+        // Whether a creating action waits for a record is asked only where nothing else goes on, as the search does: its guard may read what is none before.
+        var step = names.Count > 0 && model.Actions.Any(a => a.Creates && a.Requires != null && ReadsNone(a.Requires));
+        if (step)
+        {
+            sb.AppendLine("Step ==");
+            foreach (var n in names) sb.AppendLine($"    \\/ {n}");
+            sb.AppendLine();
+        }
+        End(sb, model, step);
         sb.AppendLine("Next ==");
-        foreach (var n in names) sb.AppendLine($"    \\/ {n}");
+        foreach (var n in step ? ["Step"] : names) sb.AppendLine($"    \\/ {n}");
         sb.AppendLine("    \\/ Done");
         sb.AppendLine();
         sb.AppendLine("Spec == Init /\\ [][Next]_vars");
@@ -82,6 +96,16 @@ internal static class TlaCases
         sb.AppendLine("====");
         return sb.ToString();
     }
+
+    private static bool ReadsNone(Model.Expr e) => e.Names().Any(n => n.Kind == "none");
+
+    /// <summary>What <see cref="Semantics.Unfit"/> asks of a world given as <c>s</c>, each with its <c>/\</c>: nothing follows from one that does not fit.</summary>
+    private static IEnumerable<string> Fits(Model.Model model, IEnumerable<(InstanceDef Instance, FieldDef Field)> facts) =>
+        facts.Where(d => d.Field.Type is "choice" or "set" || d.Field.IsInt && d.Field.Min != null).Select(d => $" /\\ s.{F(d.Instance.Name, d.Field.Name)} \\in {Domain(d.Field)}")
+            .Concat(model.Machines.Where(m => m.IsView).SelectMany(m => m.Instances.Select(i => $" /\\ {InOne(model, m, i, "s.")}")));
+
+    private static string InOne(Model.Model model, MachineDef m, InstanceDef i, string world) =>
+        $"({string.Join(" + ", m.States.Select(s => $"(IF {StateIn(model, i.Name, [s.Name], world)} THEN 1 ELSE 0)"))}) = 1";
 
     private static string Set(IEnumerable<string> words) => $"{{{string.Join(", ", words.Select(Q))}}}";
 
@@ -99,10 +123,10 @@ internal static class TlaCases
         if (model.HasFollows)
         {
             var next = arm.Next.ToDictionary(n => n.Variable, n => n.Value);
-            return $"(LET n == Follow([{string.Join(", ", vars.Select(v => $"{v} |-> {next.GetValueOrDefault(v, v)}"))}]) IN {string.Join(" /\\ ", vars.Select(v => $"{v}' = n.{v}"))})";
+            return $"(LET n == Follow({arm.After($"[{string.Join(", ", vars.Select(v => $"{v} |-> {next.GetValueOrDefault(v, v)}"))}]", $"[{string.Join(", ", vars.Select(v => $"{v} |-> {v}"))}]")}) IN {string.Join(" /\\ ", vars.Select(v => $"{v}' = n.{v}"))})";
         }
         var kept = vars.Except(arm.Next.Select(n => n.Variable)).ToList();
-        return $"({string.Join(" /\\ ", arm.Next.Select(n => $"{n.Variable}' = {n.Value}").Concat(kept.Count == 0 ? [] : [$"UNCHANGED <<{string.Join(", ", kept)}>>"]))})";
+        return arm.After($"({string.Join(" /\\ ", arm.Next.Select(n => $"{n.Variable}' = {n.Value}").Concat(kept.Count == 0 ? [] : [$"UNCHANGED <<{string.Join(", ", kept)}>>"]))})", "FALSE");
     }
 
     /// <summary>What must be so whichever way the action goes; empty when nothing.</summary>
@@ -121,9 +145,16 @@ internal static class TlaCases
     private static IEnumerable<Arm> Arms(Model.Model model, ActionDef a, string instance, string world)
     {
         var own = $"{world}{V(instance)}";
-        foreach (var mv in a.Moves) yield return new Arm($"{own} = {Q(mv.From)}", Next(model, a, instance, mv.To, mv.Effects, mv.DataOps, world));
-        foreach (var c in a.Cases) yield return new Arm(c.When == null ? "TRUE" : Expr(c.When, model, instance, a, world), Next(model, a, instance, c.To, c.Effects, c.DataOps, world));
+        foreach (var mv in a.Moves) yield return new Arm($"{own} = {Q(mv.From)}", Next(model, a, instance, mv.To, mv.Effects, mv.DataOps, world), Reads(model, a, instance, mv.Effects, mv.DataOps, world));
+        foreach (var c in a.Cases) yield return new Arm(c.When == null ? "TRUE" : Expr(c.When, model, instance, a, world), Next(model, a, instance, c.To, c.Effects, c.DataOps, world), Reads(model, a, instance, c.Effects, c.DataOps, world));
     }
+
+    /// <summary>The conditions of changes that leave no variable another value: to the acting record itself, and to a field nothing reads.</summary>
+    private static List<string> Reads(Model.Model model, ActionDef a, string instance, IReadOnlyList<Effect> effects, IReadOnlyList<DataOp> ops, string world) =>
+        [.. a.Effects.Concat(effects).Where(e => e.Instance == instance).Select(e => e.When)
+            .Concat(a.DataOps.Concat(ops).Where(o => o.Kind != "keep" && !model.IsFact(model.SlotOf(o.Instance ?? instance, o.Field))).Select(o => o.When))
+            .OfType<Model.Expr>().Where(e => ReadsNone(e) && e.Names().Where(n => n.Kind == "field").All(n => model.SlotOf(n.Scope is null or "self" ? instance : n.Scope, n.Name) is >= 0 and var slot && model.IsFact(slot)))
+            .Select(e => Expr(e, model, instance, a, world)).Distinct()];
 
     private static List<(string, string)> Next(Model.Model model, ActionDef a, string instance, string? to, IReadOnlyList<Effect> effects, IReadOnlyList<DataOp> ops, string world)
     {
@@ -167,7 +198,7 @@ internal static class TlaCases
             {
                 sb.AppendLine($"    \\* {a.Name} on {i.Name}");
                 sb.AppendLine($"    IF {string.Join(" /\\ ", new[] { before, earlier, $"({arm.When})" }.Where(x => x.Length > 0))}");
-                sb.AppendLine($"    THEN Follow({(arm.Next.Count == 0 ? "s" : $"[s EXCEPT {string.Join(", ", arm.Next.Select(n => $"!.{n.Variable} = {n.Value}"))}]")}) ELSE");
+                sb.AppendLine($"    THEN Follow({arm.After(arm.Next.Count == 0 ? "s" : $"[s EXCEPT {string.Join(", ", arm.Next.Select(n => $"!.{n.Variable} = {n.Value}"))}]", "s")}) ELSE");
                 if (a.Cases.Count > 0) earlier += $"{(earlier.Length == 0 ? "" : " /\\ ")}~({arm.When})";
             }
         }
@@ -175,7 +206,7 @@ internal static class TlaCases
         sb.AppendLine();
     }
 
-    private static void End(StringBuilder sb, Model.Model model)
+    private static void End(StringBuilder sb, Model.Model model, bool step)
     {
         sb.AppendLine("\\* A world where every instance is terminal, not yet created or never acts: the end, not a deadlock.");
         sb.AppendLine("Settled ==");
@@ -187,7 +218,7 @@ internal static class TlaCases
         sb.AppendLine("\\* A world where a creating action waits only for an instance the model does not declare: the model's bound.");
         var capacity = model.Machines.SelectMany(m => m.Actions.Where(a => a.Creates && Semantics.ActorsFor(model, a).Any()).Select(a =>
             "(" + string.Join(" /\\ ", m.Instances.Select(i => $"~{StateIn(model, i.Name, m.States.Where(s => s.Unborn).Select(s => s.Name))}")
-                .Concat(a.Requires == null ? [] : [ReadsActor(a.Requires) ? "FALSE" : Expr(a.Requires, model)])) + ")")).ToList();
+                .Concat(a.Requires == null ? [] : [ReadsActor(a.Requires) ? "FALSE" : step && ReadsNone(a.Requires) ? $"~Settled /\\ ~ENABLED Step /\\ (IF {Expr(a.Requires, model)} THEN TRUE ELSE FALSE)" : Expr(a.Requires, model)])) + ")")).ToList();
         sb.AppendLine($"AtCapacity == {(capacity.Count == 0 ? "FALSE" : string.Join(" \\/ ", capacity))}");
         sb.AppendLine("Done == (Settled \\/ AtCapacity \\/ ~InBound) /\\ UNCHANGED vars");
         sb.AppendLine();

@@ -107,7 +107,7 @@ public static class Semantics
                     if (met = None(c.When, env)) break;
                     else if (c.When?.Holds(env) != false) break;
                 if (!met && MoveIn(model, world, a, inst.Name) is { } move)
-                    met = a.DataOps.Concat(move.DataOps).Any(o => None(o.When, env) || o.When?.Holds(env) != false && None(o.Value, env))
+                    met = a.DataOps.Concat(move.DataOps).Any(o => None(o.When, env) || o.When?.Holds(env) != false && model.IsFact(model.SlotOf(o.Instance ?? inst.Name, o.Field)) && None(o.Value, env))
                           || a.Effects.Concat(move.Effects).Any(e => None(e.When, env));
             }
             if (met) return $"{a.Machine}.{a.Name} reads through a reference that is none{(a.Changes.Concat(a.Cases.SelectMany(c => c.Changes)).Any() ? ", or changes through one that is none or names the acting record itself" : "")}";

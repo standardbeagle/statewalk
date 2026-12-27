@@ -188,8 +188,7 @@ Here is what the model language covers:
   `instance "big" { set "cores" 3; }`.
   - `field "runner" ref="Runner"` holds the name of one record of that machine, or `none`, which it starts as. `param "on" ref="Runner"` asks
     for one. `runner is Up` and `runner.cores` read the record it names. `check` reports a world where such a read finds `none` and something that
-    decides depends on it, unless what
-    stands before it settles the matter: `runner != none and runner is Up`.
+    decides depends on it, or a `change` goes through it, unless what stands before it settles the matter: `runner != none and runner is Up`.
   - `any(Job where runner == self)`, `all(...)`, `count(...)` and `sum(Job.cores where state is Running)` look at every record that exists.
     After `where` a bare name is a field of the record looked at, `state` is its state and `it` is the record itself; `self.cores` is the acting one's.
   - `let "used" "sum(Job.cores where runner == self)"` in a machine names an expression, which is then read like a field: `used`, `on.used`.
