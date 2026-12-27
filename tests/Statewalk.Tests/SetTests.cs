@@ -96,6 +96,41 @@ public class SetTests
     }
 
     [Fact]
+    public void A_role_stands_for_everybody_who_has_it()
+    {
+        const string rooms = """
+            model "rooms"
+            actor "ann" role="staff"
+            actor "bob" role="staff"
+            actor "eve" role="guest"
+            machine "Room" {
+                state "Free" initial=#true
+                state "Taken"
+                field "by" ref="actor"
+                instance "r1"
+                action "take" {
+                    requires "not (actor is guest)"
+                    move from="Free" to="Taken"
+                    set "by" "actor"
+                }
+                action "leave" {
+                    move from="Taken" to="Free"
+                    set "by" "none"
+                }
+                invariant "staff-only" "self is Taken => by in (staff)"
+            }
+            """;
+        Model.Model Read(string from = "model", string to = "model") => ModelLoader.Parse(rooms.Replace(from, to), "rooms.kdl");
+        var space = StateSpace.Explore(Read());
+        Assert.Empty(space.Violations);
+        Assert.Equal(3, space.States.Count); // Free, taken by ann, taken by bob.
+        Assert.NotEmpty(StateSpace.Explore(Read("requires \"not (actor is guest)\"", "")).Violations);
+        Assert.Contains("'gust' is no value of 'actor'", Assert.Throws<ModelException>(() => Read("actor is guest", "actor is gust")).Message);
+        Assert.Contains("'staff' is an actor and a role of others too", Assert.Throws<ModelException>(() => Read("actor \"ann\"", "actor \"staff\"")).Message);
+        Assert.Equal(3, StateSpace.Explore(Read("eve", "guest")).States.Count); // A role with the name of the one who has it.
+    }
+
+    [Fact]
     public async Task TLC_counts_the_same_worlds()
     {
         if (!OperatingSystem.IsLinux() || !TlcOwnershipTests.OnPath("docker")) return;

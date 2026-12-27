@@ -186,7 +186,7 @@ public static class ModelLoader
             if (f.Type == "set") return f with { OneOf = Members(f) };
             if (f.Ref == null) return f;
             // Who acts is no record: the field holds a name to compare, and has nothing to read through.
-            if (f.Ref == ActionDef.Actor) return f with { Ref = null, OneOf = [None, .. actors.Select(a => a.Name)] };
+            if (f.Ref == ActionDef.Actor) return f with { Ref = null, NamesActors = true, OneOf = [None, .. actors.Select(a => a.Name)] };
             if (machines.FirstOrDefault(x => x.Name == f.Ref) is not { } of)
             {
                 problems.Add($"{file}: field '{m.Name}.{f.Name}' refers to machine '{f.Ref}', which the model does not declare");
@@ -215,7 +215,7 @@ public static class ModelLoader
         ParamDef Param(ActionDef a, ParamDef p)
         {
             if (p.Ref == null) return p;
-            if (p.Ref == ActionDef.Actor) return p with { Ref = null, Choices = [.. actors.Select(a => a.Name)], Default = p.Default ?? actors.FirstOrDefault()?.Name };
+            if (p.Ref == ActionDef.Actor) return p with { Ref = null, NamesActors = true, Choices = [.. actors.Select(a => a.Name)], Default = p.Default ?? actors.FirstOrDefault()?.Name };
             if (machines.FirstOrDefault(x => x.Name == p.Ref) is { } of) return p with { Choices = [.. of.Instances.Select(i => i.Name)], Default = p.Default ?? of.Instances.FirstOrDefault()?.Name };
             problems.Add($"{file}: action '{m.Name}.{a.Name}': param '{p.Name}' refers to machine '{p.Ref}', which the model does not declare");
             return p;

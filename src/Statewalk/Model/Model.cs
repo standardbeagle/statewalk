@@ -121,6 +121,9 @@ public sealed record ParamDef(
 
     /// <summary>The machine one of whose records is asked for; the choices are then their names.</summary>
     public string? Ref { get; init; }
+
+    /// <summary>Whether its values are the actors, so that a role stands for those who have it.</summary>
+    public bool NamesActors { get; init; }
 }
 
 /// <summary>
@@ -143,6 +146,9 @@ public sealed record FieldDef(string Name, string Machine, string Type, object I
 
     /// <summary>The machine whose records the field refers to; its values are then their names, or none.</summary>
     public string? Ref { get; init; }
+
+    /// <summary>Whether its values are the actors, so that a role stands for those who have it.</summary>
+    public bool NamesActors { get; init; }
 
     public long? Min { get; init; }
 

@@ -241,10 +241,29 @@ internal sealed class Resolver(Model model, List<string> problems)
 
     private InSet Set(Expr target, IReadOnlyList<object> values, Scope scope)
     {
+        if (NamesActors(target, scope)) values = [.. values.SelectMany(v => WithRole(Values.Text(v), ExprParser.Describe(target), scope) ?? [v]).Distinct()];
         if (ChoicesOf(target, scope) is { } words)
             foreach (var v in values.Where(v => !words.Contains(Values.Text(v)))) Unknown(Values.Text(v), words, ExprParser.Describe(target), scope);
         return new InSet(target, values);
     }
+
+    /// <summary>The actors a role names (<c>approver is lead</c>), or null for a word that is no role, or is an actor's name.</summary>
+    private IReadOnlyList<object>? WithRole(string word, string of, Scope scope)
+    {
+        var having = model.Actors.Where(a => a.Role == word).Select(a => a.Name).ToList();
+        if (having.Count == 0 || having is [var only] && only == word) return null;
+        if (model.Actor(word) == null) return having;
+        problems.Add($"{scope.Where}: '{word}' is an actor and a role of others too, so '{of} is {word}' could mean either; rename one");
+        return null;
+    }
+
+    private bool NamesActors(Expr e, Scope scope) => e switch
+    {
+        ParamRef p => Param(p, scope)?.NamesActors == true,
+        FieldRef f => Field(f, scope)?.NamesActors == true,
+        If i => NamesActors(i.Then, scope) || NamesActors(i.Else, scope),
+        _ => false,
+    };
 
     /// <summary>What stands where a set is wanted: another one, or a value for the set of it alone.</summary>
     private Expr Held(Expr e, IReadOnlyList<string> members, string of, Scope scope)
@@ -308,7 +327,7 @@ internal sealed class Resolver(Model model, List<string> problems)
 
     /// <summary>A parameter of the action, or whoever performs it, as if that were one.</summary>
     private ParamDef? Param(ParamRef p, Scope scope) => scope.Action?.Params.FirstOrDefault(x => x.Name == p.Name)
-        ?? (p.Name == ActionDef.Actor && scope.Action is { Follows: false } ? new ParamDef(ActionDef.Actor, "choice", null, [.. model.Actors.Select(a => a.Name)]) : null);
+        ?? (p.Name == ActionDef.Actor && scope.Action is { Follows: false } ? new ParamDef(ActionDef.Actor, "choice", null, [.. model.Actors.Select(a => a.Name)]) { NamesActors = true } : null);
 
     private bool Asked(string name, Scope scope) => Param(new ParamRef(name), scope) != null;
 

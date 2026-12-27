@@ -9,7 +9,7 @@
   records with `where`, `let` for an expression with a name, `change` for other records, starting values per instance, and `when=` on a refusal.
 - **A field can hold a set.** `field "voters" set-of="actor"`, `requires "not actor in voters"`, `add "voters" "actor"`. Members are actors, the instances
   of a machine or words.
-- **A rule can read who acts.** `requires "actor != submitter"`, with `ref="actor"` for a field that holds a name.
+- **A rule can read who acts.** `requires "actor != submitter"`, with `ref="actor"` for a field that holds a name. `approver is lead` is true of everybody with that role.
 - **Models can share record types.** `record` is a machine that only holds data; `include "notice.kdl"` reads those of another file.
 - **Several binders can work as one: `configuration` in `binders.kdl`.** `bind` says what each step needs and gives (ids, sessions), and a flow that
   lacks something is reported before a driver starts. `cast` and `data` run the scenarios for several people and rows, every two together once.

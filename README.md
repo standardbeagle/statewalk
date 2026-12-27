@@ -193,7 +193,8 @@ Here is what the model language covers:
   - `change "on" { to "Down"; }` changes the record a reference names, and `change "Job" where="runner == self" { to "Waiting"; set "runner" "none"; }`
     every other record that fits. It stands in an action or a case. A value reads the acting record, or with `it.` the one changed.
 - **Who acts.** `actor` is the name of whoever performs the action: `requires "actor != submitter"`. `field "submitter" ref="actor"` holds such
-  a name, or `none`. `check` then tries the action as every actor whose role allows it, and `run --refusals` tries the one the guard stops.
+  a name, or `none`. `submitter is lead` and `actor in (lead, guest)` ask for a role: everybody who has it.
+  `check` then tries the action as every actor whose role allows it, and `run --refusals` tries the one the guard stops.
 - **Records that models share.** `record "Notice" { field ... }` is a machine that only holds data: no states, no actions, and one instance with
   its name in lower case (`notice`) unless it lists others. `include "notice.kdl"` reads the records of a file beside the model.
   An included file holds nothing else: models share what a thing is, not what happens to it.
