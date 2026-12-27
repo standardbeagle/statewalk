@@ -42,7 +42,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 
 | option | meaning |
 |---|---|
-| `--driver "<cmd>"` | Required. The driver command line, run by `/bin/sh -c`, or by `cmd.exe /c` on Windows (quote it). |
+| `--driver "<cmd>"` | Required. The driver command line, run by `/bin/sh -c` (quote it). |
 | `--adapter NAME` | Adapter the driver should use (`hello` lists them). |
 | `--refusals` | After every step, try every forbidden attempt the model names in that world. |
 | `--junit FILE` | Write JUnit XML (not checked scenarios are `<skipped>`). |
