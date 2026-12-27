@@ -385,7 +385,7 @@ public class BinderCliTests : IDisposable
     {
         // The sample's own binders, with the driver of this build.
         var built = Path.Combine(Models.RepoRoot, "samples", "order", "Order.Driver", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Order.Driver.dll");
-        _binders = Write("binders.kdl", File.ReadAllText(Models.Sample("samples/order/binders.kdl")).Replace("samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll", built));
+        _binders = Write("binders.kdl", File.ReadAllText(Models.Sample("samples/order/binders.kdl")).Replace("samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll", built.Replace('\\', '/')));
     }
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);

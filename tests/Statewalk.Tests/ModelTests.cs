@@ -337,6 +337,7 @@ public class ExportTests
         Assert.Contains("Inv_one_current == ((IF st_link1 \\in {\"Current\"} THEN 1 ELSE 0) + (IF st_link2 \\in {\"Current\"} THEN 1 ELSE 0)) =< 1", tla.Replace("(((", "(("));
         Assert.Contains("Done == (Settled \\/ AtCapacity) /\\ UNCHANGED vars", tla);
         Assert.EndsWith("====\n", tla);
+        Assert.All([tla, TlaExport.Config(M), MermaidExport.Render(M), .. Statewalk.Gen.Generator.Generate(M).Select(g => g.Text)], text => Assert.DoesNotContain('\r', text));
         var cfg = TlaExport.Config(M);
         Assert.Contains("INVARIANT Inv_active_means_accepted", cfg);
         Assert.Contains("CHECK_DEADLOCK TRUE", cfg);

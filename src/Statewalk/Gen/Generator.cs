@@ -15,7 +15,11 @@ namespace Statewalk.Gen;
 /// </summary>
 public static class Generator
 {
-    public sealed record Generated(string FileName, string Text, int Scenarios);
+    public sealed record Generated(string FileName, string Text, int Scenarios)
+    {
+        /// <summary>The same on every system: the files are committed, and compared.</summary>
+        public string Text { get; } = Text.ReplaceLineEndings("\n");
+    }
 
     public static IReadOnlyList<Generated> Generate(Model.Model model)
     {
