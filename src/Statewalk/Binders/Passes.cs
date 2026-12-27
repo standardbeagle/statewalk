@@ -48,18 +48,17 @@ public sealed record Pass(IReadOnlyDictionary<string, string> Cast, int Row, Jso
                 })],
             })],
         }).ToList();
-        // Of a name that begins as something of the model does, the rest is a slip and not the driver's.
+        // A name with a dot speaks of the model, so one that fits nothing there is a slip and not the driver's.
         foreach (var name in Data.Select(d => d.Key).Where(k => k.Contains('.')))
         {
             var (head, rest) = (name[..name.IndexOf('.')], name[(name.IndexOf('.') + 1)..]);
-            if (model.IndexOf(head) >= 0 ? model.MachineOf(head).Field(rest) == null : model.Machines.FirstOrDefault(m => m.Name == head) is { } m && !m.Actions.Any(a => a.Params.Any(p => $"{a.Name}.{p.Name}" == rest)))
-                problems.Add($"{Where(name)}: the model has no such field or param");
+            if (model.IndexOf(head) >= 0 ? model.MachineOf(head).Field(rest) == null : model.Machines.FirstOrDefault(m => m.Name == head) is not { } m || !m.Actions.Any(a => a.Params.Any(p => $"{a.Name}.{p.Name}" == rest)))
+                problems.Add($"{Where(name)}: the model has no such field or param (a name for the driver alone has no dot)");
         }
         if (problems.Count > 0) throw new ModelException(problems);
         var made = new Model.Model(model.Name, model.Fixture, machines, model.Actors, model.Invariants, model.SourceFile) { Eventually = model.Eventually, Variants = model.Variants };
-        foreach (var (inst, at) in made.Instances.Select((inst, i) => (inst, i)).Where(x => !made.Machine(x.inst.Machine).HasState(made.Initial[x.i])))
-            throw new ModelException([$"row {Row}: '{inst.Name}' starts in no one state: {Engine.Semantics.Unfit(made, made.Initial)!.Value.Rule}"]);
-        return made;
+        // What a record starts with can make data decide that did not before, so the row's model is held to all that a model read from a file is.
+        return ModelLoader.ProblemsOf(made) is { Count: > 0 } wrong ? throw new ModelException([.. wrong.Select(p => $"row {Row}: {p}")]) : made;
     }
 
     /// <summary>A driver told with every reset who plays whom, and the row.</summary>
@@ -125,7 +124,7 @@ public static class Passes
         }
         try
         {
-            if (JsonNode.Parse(File.ReadAllText(path)) is JsonArray { Count: > 0 } list && list.All(x => x is JsonObject)) return [.. list.Select(x => x!.AsObject())];
+            if (JsonNode.Parse(File.ReadAllText(path), null, new JsonDocumentOptions { AllowDuplicateProperties = false }) is JsonArray { Count: > 0 } list && list.All(x => x is JsonObject)) return [.. list.Select(x => x!.AsObject())];
             problem(n, $"data: '{path}' is not a list of objects with one in it at least");
         }
         catch (JsonException e)

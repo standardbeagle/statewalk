@@ -127,7 +127,7 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
         }
         catch
         {
-            foreach (var (_, driver) in _parts) driver.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Task.WhenAll(_parts.Select(p => p.Driver.DisposeAsync().AsTask())).GetAwaiter().GetResult();
             throw;
         }
     }
@@ -180,8 +180,10 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
         var given = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
         foreach (var need in bind?.Needs ?? [])
         {
-            // Only an attempt the model forbids gets here: what a step needs is known to be there before anything runs.
-            if (!_held.TryGetValue(Key(need), out var value)) return new Reply { Result = "unsupported", Message = $"nothing has given {Key(need)} yet, which binder '{part.Use.Binder.Name}' needs for it" };
+            // What a step or a look at a record that exists needs is known to be there before anything runs. A record that is not created yet is
+            // looked at without it: the driver says that there is none. An attempt the model forbids has nothing to be made with.
+            if (!_held.TryGetValue(Key(need), out var value) && request.Op == "observe") continue;
+            if (value == null) return new Reply { Result = "unsupported", Message = $"nothing has given {Key(need)} yet, which binder '{part.Use.Binder.Name}' needs for it" };
             given[need] = value;
         }
         var reply = await SendAsync(part, request with { Given = given.Count == 0 ? null : given }, ct);

@@ -52,7 +52,7 @@ public sealed record BinderDef(string Name, string Driver, string? Adapter, IRea
 
     /// <summary>In a configuration a move has a surface when the part that serves the action has one for it.</summary>
     private ActionDef Surfaced(ActionDef a) => Parts.FirstOrDefault(p => p.Serves(a)) is { } part && a.Moves.Any(m => m.Surface != null)
-        ? a with { Moves = [.. a.Moves.Select(m => m.HasSurface(part.Binder.Adapter) ? m with { Surface = null } : m)] }
+        ? a with { Moves = [.. a.Moves.Select(m => m with { Surface = m.HasSurface(part.Binder.Adapter) ? null : [] })] }
         : a;
 
     internal static bool Names(string pattern, ActionDef a) => pattern == $"{a.Machine}.{a.Name}" || pattern == $"{a.Machine}.*";
@@ -90,6 +90,10 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             return [.. plain.Count == 0 ? [] : new[] { this with { Binders = plain } }, .. Binders.Where(b => b.IsConfiguration).Select(Alone)];
         }
     }
+
+    /// <summary>Of everything here that decides what a run of the binder shows: its own, and who plays whom with which rows.</summary>
+    public string DigestOf(BinderDef b) => Casts.Count == 0 && Rows.Count == 0 ? b.Digest
+        : Evidence.Sha(System.Text.Json.JsonSerializer.Serialize<string[][]>([[b.Digest], .. Casts.Select(c => (string[])[c.Actor, .. c.Players]), [.. Rows.Select(r => r.ToJsonString())]]));
 
     private BinderFile Alone(BinderDef b) => this with { Binders = [b], Rules = [] };
 
@@ -157,7 +161,9 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
         foreach (var n in nodes.Where(n => n.Name == "binder" && n.Children.All(c => c.Name != "performs")))
             if (!binders.Any(c => c.Parts.Any(p => p.Binder.Name == n.Arg(0)))) Problem(n, $"binder '{n.Arg(0)}' says no action it performs");
         foreach (var (n, r) in rules)
-            if (binders.All(b => b.Name != r.At)) Problem(n, $"place: at names '{r.At}', which is no binder of this file");
+            if (binders.FirstOrDefault(b => b.Name == r.At) is not { } at) Problem(n, $"place: at names '{r.At}', which is no binder of this file");
+            else if (at.IsConfiguration || binders.Any(b => b.Parts.Any(p => p.Binder.Name == r.At)))
+                Problem(n, $"place: at names '{r.At}', {(at.IsConfiguration ? "a configuration" : "which is part of a configuration")}: each configuration answers for all it can reach, so nothing is placed at one");
         if (problems.Count > 0) throw new ModelException(problems);
         return new BinderFile(binders, [.. rules.Select(r => r.Rule)]) { Casts = casts, Rows = rows };
     }
@@ -279,6 +285,8 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             else if (binders.FirstOrDefault(b => b.Name == args[0]) is not { } binder) problem(c, $"configuration '{name}' uses '{args[0]}', which is no binder of this file");
             else if (parts.Any(p => p.Binder == binder)) problem(c, $"configuration '{name}' uses '{args[0]}' twice");
             else if (args.Skip(1).FirstOrDefault(p => !model.Actions.Any(a => BinderDef.Names(p, a) && binder.CanPerform(a))) is { } odd) problem(c, $"configuration '{name}': binder '{args[0]}' performs no '{odd}'");
+            else if (args.Skip(1).FirstOrDefault(p => model.Actions.Where(a => BinderDef.Names(p, a) && binder.CanPerform(a)).All(a => parts.Any(x => x.Serves(a)))) is { } late)
+                problem(c, $"configuration '{name}': '{late}' never gets to binder '{args[0]}', since a binder before it serves that; put this use first");
             else parts.Add(new PartUse(binder, [.. args.Skip(1)]));
         }
         if (parts.Count == 0) return null;

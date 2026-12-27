@@ -96,7 +96,12 @@ binder "domain" driver="python3 weeks_driver.py domain" {
     bind "reset" { gives "actor.session" "Week.store" "Notice.store"; }
     bind "Week.*" { needs "actor.session"; }
 }
-binder "page" driver="python3 weeks_driver.py page" { performs "Week.approve"; observes "Week"; bind "Week.approve" { needs "actor.session" "self.store"; }; }
+binder "page" driver="python3 weeks_driver.py page" {
+    performs "Week.approve"
+    observes "Week"
+    bind "Week.approve" { needs "actor.session" "self.store"; }
+    bind "Week" { needs "self.store"; }
+}
 binder "inbox" driver="python3 weeks_driver.py inbox" { observes "Notice"; bind "Notice" { needs "self.store"; }; }
 
 configuration "mixed" { use "page" "Week.approve"; use "domain"; use "inbox"; }
@@ -106,18 +111,23 @@ data "weeks.json"
 ```
 
 - **`configuration`** makes one binder of several. Each step goes to the first `use` that serves it, each look to the first that observes the machine.
-  `use` takes the actions it serves there; without any, all its binder performs. Run it by its name: `--binder mixed`.
+  `use` takes the actions it serves there; without any, all its binder performs. An action named where a `use` before it serves it already is an
+  input error. Run it by its name: `--binder mixed`.
 - What a configuration showed counts for it alone. `place` lists every obligation once for each configuration, and binders that are part of one are not
   listed by themselves. `place` rules are for binders on their own.
 - **`bind`** says what a step, a look at a machine, or the reset needs and gives. A value belongs to who acts (`actor.session`), to the record acted
   on (`self.id`) or to the one a param names (`on.id`). A reset gives values of `actor` or of a machine, one for each of its records.
   Pass on ids, sessions and tokens only. What a record should hold comes from the model, and a look gives nothing.
 - A step that needs what nothing before it gave, on any path of the model, is an input error (exit 2) before a driver starts, with the path.
+  A record that is not created yet is looked at without its values: `given` lacks them, and the driver answers with the unborn state. Only the action
+  that creates a record can give its values. `bind "Week.create"` stands in place of `bind "Week.*"` for that action; the two are not added up.
 - **`cast`** says who of the product's people play an actor. **`data`** names a JSON list of objects beside the binders file. Every player and every row
   runs at least once, and so does every two of them together. The run says how many more combinations it leaves out.
 - In a row, `"w1.hours": 0` is what a record starts with and `"Week.submit.hours": 0` a param's default, so the model says what follows from them.
-  Any name without a dot is the driver's alone. A record of the model with a field it does not have is an input error.
-- `run --variants` takes the first player of each cast and no row. `serve` runs no casts and rows: with more than one pass it is a usage error.
+  Any name without a dot is the driver's alone. One with a dot that is no field and no param of the model is an input error.
+- An obligation counts as checked when every pass that has it saw it come out. What the product did wrong in something only a row asks about is told
+  apart, and so is a pass that no scenario runs with.
+- `run --variants` takes the first player of each cast and no row. `serve` runs no casts and rows: a file with any is a usage error.
 
 ### Testing a driver by variants
 
