@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 (2026-12-26)
 
 **New, and may still change: data in models.** The first six entries below are a new part of the model language. A later minor release can rename or alter a form of
 it, and this file will say so. What was there before stays as it is. What speaks for and against it is in [docs/design/data.md](docs/design/data.md).
