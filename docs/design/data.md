@@ -1,7 +1,10 @@
 # Data in models: records, flows, views and node bindings
 
-Status: accepted on 26 December 2026, being built on a branch. It starts with a trial that can stop it (see "The trial"). It builds on
-[binders](binders.md) and [variants](variants.md). The syntax below is a sketch.
+Status: accepted on 26 December 2026. The trial that could stop it is over (see "The trial"), and the language was kept. **It is new and may still
+change:** a later minor release can rename or alter a form, and the changelog will say so. Models that use none of it are not affected.
+Built: records, cases, references, sets, who acts, shared records, bindings and configurations. Not built, and only a sketch below: lists, taking one member out of
+a set, `flow`, any view but a state, and the comparison with product tables. The README's model section is the reference. It builds on
+[binders](binders.md) and [variants](variants.md).
 
 A model is a small world of typed records. An action is a guarded change to that world. States, diagrams, flows, tests and docs are views of it.
 
@@ -54,6 +57,8 @@ invariant "fits" "sum(Job.cores where state is Admitted) <= 32"
 ```
 
 ## Flows
+
+Not built. No model of the trial needed them.
 
 Work in several steps is written as steps. statewalk interleaves the copies and can stop one after any step, as a crash would.
 
@@ -218,7 +223,7 @@ The drivers did not get shorter.
 `backlog-rehost` and `class-ceiling-passes` have no driver, so only their variants count. The rewritten models have fewer states and so fewer scenarios:
 1779 became 1291 for `overuse`, 446 became 194 for `runaway`, 278 became 226 for `fix-queue`, 543 became 166 for `week-approval`.
 
-**Limit 3: open, for a person to judge.** No machine or state stands for nothing any more, and no guard or rule names a person where it means a role. That took two
+**Limit 3: judged by the maintainer on 26 December 2026, who kept the language.** No machine or state stands for nothing any more, and no guard or rule names a person where it means a role. That took two
 additions during the trial, sets and roles in expressions, both because of `week-approval`. What is left:
 
 - `week-approval` has two fields the product does not hold: `submitters`, everybody who ever submitted the week, and `offeredTo`. Its rules compare the product's own
@@ -226,4 +231,16 @@ additions during the trial, sets and roles in expressions, both because of `week
 - Because the driver cannot report them, `run --binder` calls 44 of the 53 obligations of `week-approval` not checked, though the scenarios run and catch the faults.
 - No word says that a binder cannot ask for refusals. `run --binder` tries them and fails, for the originals too.
 
-Then, in this order: views and diagrams, comparison with product tables, choice by change.
+### What speaks against it
+
+- Sets and roles in expressions were added during the trial, because `week-approval` needed them. The language was fitted to one of its own six tests.
+- The rewritten models run fewer scenarios (figures above). The faults say nothing was lost by it, but only for those faults: 220 in four models, of which 83 were
+  caught by neither side.
+- Two of the six models have no driver. Nothing but their variants compares the rewrite with the original.
+- Some of what the originals caught is gone. The shared binding of the notice counts notices by key, so a second post of the same notice is no longer seen. The driver of
+  `runaway` leaves the field `spun` out while the finding is major. One rule of `overuse` was dropped, since it follows from the states.
+- An action cannot have a guard marked `bound` and a product rule in `requires` together. `week-approval` writes its rule as a `case` for that reason.
+- `serve` runs no casts or rows, and `explain` does not read a model whose data decides.
+- The drivers did not get shorter, and the language is more to learn: `case`, `ref`, `change`, `let`, `where`, `record` and `include`.
+
+Next, in this order, and only when a model needs it: views and diagrams, comparison with product tables, choice by change.

@@ -87,6 +87,8 @@ Its transitions go to a binder that performs the step it follows and observes ev
 
 #### Configurations
 
+New, and may still change in a minor release, like `given`, `gives`, `cast` and `row` in the driver protocol.
+
 ```kdl
 binder "domain" driver="python3 weeks_driver.py domain" {
     performs "Week.*"

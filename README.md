@@ -178,6 +178,8 @@ Here is what the model language covers:
     passing: the runner sends it as `advance`, and the driver moves the system's clock.
 - **Invariants** go at the top level, or inside a `machine` block, where they hold for each instance that
   exists and bare field names (and `self`) mean that instance: `invariant "day-cap" "minutes <= 1440"`.
+- **New, and may still change:** the next four points, `case`/`else`, `one-of`, `set-of` and `when=` above, and `configuration`, `cast` and `data` in `binders.kdl`. A later
+  minor release can alter a form of them, and the changelog will say so ([docs/design/data.md](docs/design/data.md)).
 - **Data that decides.** A guard or a case may read fields and the action's parameters. The fields that a guard, a case, a view or a rule
   reads are then part of each state `check` explores, with everything their values are made from. A field nothing reads adds no state; a run
   still compares it, and `check` names it. Each value of a parameter that decides is tried, so such an int needs `min=` and `max=` and a

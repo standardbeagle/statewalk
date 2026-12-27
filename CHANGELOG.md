@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**New, and may still change: data in models.** The first six entries below are a new part of the model language. A later minor release can rename or alter a form of
+it, and this file will say so. What was there before stays as it is. What speaks for and against it is in [docs/design/data.md](docs/design/data.md).
+
 - **Guards read data, and an action can have ordered cases.** `requires` and the new `case`/`else` read fields and parameters. Fields can be
   `one-of="a b c"`, `bool` or an int from `min=` to `max=`, and a state can be a view of them (`when="..."`). `check` and `tlc` put the fields
   something reads into each state and leave the others out. Models that use none of this are read, checked and exported as before.
