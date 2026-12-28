@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 (2026-12-28)
 
 - **Drivers start on Windows without WSL.** `run`, `serve` and binders started every driver through `/bin/sh`, so there none could. The command
   is now run by `cmd.exe` there, which finds `npx.cmd` as it finds `python.exe`. Every test runs on macOS and Windows too.
