@@ -53,6 +53,28 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 
 Every command takes `--json`. An unknown option is a usage error.
 
+### What a result proves
+
+A model says what it is for on its `model` node, and every command reports it, in its text and as `kind` in `--json`:
+
+```kdl
+model "order" kind="application"     // the same as no kind
+model "lease-idea" kind="concept"
+```
+
+| kind | command | proves |
+|---|---|---|
+| `application` | `check`, `tlc` | The model is sound. No application code ran, so nothing is known of the application. |
+| `application` | `run`, `serve` | The application does what the model says in the scenarios that passed, as far as the driver runs the application's real code. |
+| `concept` | any, `run` with an abstract driver too | The design is sound. Never anything about the application. |
+
+- A model without a `kind` is an `application` model: one that nobody has sorted is not taken for one that needs no driver. Any other word is a model error (exit 2).
+- A variant, and what `expand` prints, has the kind of its model.
+- The kind changes no verdict and no exit code here, and statewalk cannot see whether a driver runs the real code. To fail an application model that no
+  driver runs is the job of testwalk's models tier.
+- `run --junit` writes the kind as a property of each suite (`<property name="kind" value="concept"/>`). testwalk's driver protocol has no word for it: `serve` names each concept
+  model on stderr, and its scenarios are still listed as tests, so do not serve one in a tier that counts as testing the application.
+
 ### Variants
 
 `--variant NAME` on any command that reads a model means that variant of it: the model with the edits of its
@@ -279,6 +301,9 @@ With `--json` a command prints exactly one JSON object on stdout; progress goes 
 carries `schema` (`statewalk.<command>/1`), and the command objects carry `ok` (exit code 0) and
 `exitCode`. Fields that do not apply are `null`, never left out.
 
+Every command that reads a model reports its `kind`, `application` or `concept` ("What a result proves"), beside `model`. In
+`statewalk.error/1` the `kind` is that of the error, so look at `schema` first.
+
 ### Errors: `statewalk.error/1`
 
 Any command that ends with exit 2 or 3 before it can report its own object prints:
@@ -294,7 +319,7 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 
 ```json
 {
-  "schema": "statewalk.check/1", "ok": true, "exitCode": 0, "model": "timer",
+  "schema": "statewalk.check/1", "ok": true, "exitCode": 0, "model": "timer", "kind": "application",
   "counts": { "machines": 1, "instances": 2, "actions": 4, "invariants": 2, "dataFields": 4 },
   "states": 8, "steps": 28, "truncated": false,
   "data": { "states": 47, "steps": 366, "outOfBound": 12, "truncated": false },
@@ -319,13 +344,13 @@ With `--variants`, `variants` holds one object per variant: `name`, `model` (the
 
 ### `statewalk.expand/1`
 
-`ok`, `exitCode`, `model`, `variant` (null for the model itself) and `text`, the KDL.
+`ok`, `exitCode`, `model`, `kind`, `variant` (null for the model itself) and `text`, the KDL.
 
 ### `statewalk.tlc/1`
 
 ```json
 {
-  "schema": "statewalk.tlc/1", "ok": true, "exitCode": 0, "model": "timer",
+  "schema": "statewalk.tlc/1", "ok": true, "exitCode": 0, "model": "timer", "kind": "application",
   "completed": true, "tlcExitCode": 0, "statesGenerated": 448, "distinctStates": 47,
   "findings": [ { "kind": "invariant", "rule": "day_cap", "trace": [ { "number": 1, "action": "Initial predicate", "values": { "st_e1": "\"Absent\"" } } ] } ],
   "output": "/home/you/.cache/statewalk/out/timer-1f0c9a3e/tlc.out"
@@ -337,7 +362,7 @@ With `--variants`, `variants` holds one object per variant: `name`, `model` (the
 ### `statewalk.gen/1`
 
 ```json
-{ "schema": "statewalk.gen/1", "ok": true, "exitCode": 0, "model": "timer",
+{ "schema": "statewalk.gen/1", "ok": true, "exitCode": 0, "model": "timer", "kind": "application",
   "files": [ { "path": "gen/transitions.feature", "scenarios": 10 } ] }
 ```
 
@@ -345,7 +370,7 @@ With `--variants`, `variants` holds one object per variant: `name`, `model` (the
 
 ```json
 {
-  "schema": "statewalk.run/1", "ok": false, "exitCode": 1, "model": "timer",
+  "schema": "statewalk.run/1", "ok": false, "exitCode": 1, "model": "timer", "kind": "application",
   "driver": "order-sample", "adapter": "api", "jobs": 1,
   "summary": { "scenarios": 12, "passed": 9, "failed": 1, "errors": 0, "notChecked": 2 },
   "scenarios": [
@@ -457,7 +482,7 @@ what that binder can reach, not the whole model.
 ### `statewalk.place/1`
 
 ```json
-{ "schema": "statewalk.place/1", "ok": true, "exitCode": 0, "model": "order", "modelDigest": "…", "binders": ["domain", "api"],
+{ "schema": "statewalk.place/1", "ok": true, "exitCode": 0, "model": "order", "kind": "application", "modelDigest": "…", "binders": ["domain", "api"],
   "counts": { "obligations": 60, "checked": 58, "notChecked": 1, "notBindable": 1 },
   "rows": [ { "status": "not_checked", "binder": "api", "kind": "refusal", "obligation": "Order.approve o1@Submitted by customer (role)", "note": "no run" } ],
   "warnings": [] }
@@ -470,7 +495,7 @@ refused); `counts` leaves the wiring out.
 ### `statewalk.explain/1`
 
 ```json
-{ "schema": "statewalk.explain/1", "ok": true, "exitCode": 0, "model": "order", "unseen": 5, "limit": 200000,
+{ "schema": "statewalk.explain/1", "ok": true, "exitCode": 0, "model": "order", "kind": "application", "unseen": 5, "limit": 200000,
   "counts": { "traces": 12, "explained": 11, "broken": 0, "notExplained": 1, "notJudged": 0, "empty": 0 },
   "traces": [ { "name": "approve an order", "outcome": "not_explained", "reason": null, "events": 4, "broken": [], "notJudged": [],
     "groups": [ { "ids": [], "explained": false, "gaveUp": false, "path": [ { "line": 2, "step": "submit on o-17 by customer" } ],
@@ -485,7 +510,7 @@ not in the trace. `ids` is empty when all ids were judged together.
 
 ```json
 {
-  "schema": "statewalk.contract/1", "model": "timer", "fixture": null,
+  "schema": "statewalk.contract/1", "model": "timer", "kind": "application", "fixture": null,
   "actors": [ { "name": "olive", "role": "owner" } ],
   "machines": [ {
     "name": "Entry", "instances": ["e1", "e2"],
