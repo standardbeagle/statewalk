@@ -9,6 +9,10 @@
 - **The report says for each level what ran and what did not, with the reason.** `run` and `place` have `levels` and `firstFailedLevel` in `--json`, and JUnit a `level` property.
 - **What a driver says with `unsupported` is kept.** The note of such a row in `place` was `the driver answered unsupported` and now goes on with the driver's message, which is
   in the coverage file as `unsupportedWhy`.
+- **One page can be walked alone.** The model names it (`page "my-order" { starts ...; actions ...; }`), and `run --binders FILE --page NAME` gets to the states it starts from through the
+  API, does every move of the page once and the refusals a user can see through the UI, and reads the result through the API: a page that looks right and saved the wrong thing fails.
+- **A checkpoint can take the place of the way to the page** (`--checkpoint FILE`, made by `--save-checkpoint`). It is refused when the model, the binder, the `--build` or the format of the
+  data has changed since, and the product is compared with the model before the page is walked. Drivers get two optional requests for it, `save` and `restore`; others need no change.
 - `samples/order` runs at all three levels, with a fault to switch on in each.
 - **`run --refusals --jobs N` no longer crashes on a model whose parameters decide something.** Its workers filled one unguarded cache of the model at the same time, which could
   end the run with "Operations that change non-concurrent collections must have exclusive access".

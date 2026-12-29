@@ -359,6 +359,17 @@ the product first differs from the model at level ui; it agrees at classes and a
 What a level did not do is listed with its reason, such as `the page shows a customer no approve button on this order`: the driver gives that as the
 message of `unsupported`. A level nothing ran at fails, and so does one where something that can be done was not. `samples/order` is the whole example.
 
+### One page alone
+
+While you work on one page, a walk through the whole flow to it is slow. The model can name the page, the states it starts from and the actions on it:
+
+```kdl
+page "my-order" { starts "Order.Draft" "Order.Rejected"; actions "Order.submit" "Order.revise" "Order.cancel"; }
+```
+
+`statewalk run order.kdl --binders binders.kdl --page my-order` gets to each of those states through the API, or restores a checkpoint of it, and does every move of the page
+through the UI. The API then reads the result too, so a page that looks right and saved the wrong thing fails. See "Pages" in [docs/cli.md](docs/cli.md).
+
 ### Several ways into one product
 
 When running everything at every level costs too much, leave `levels` out, and each thing is checked once, where that is cheapest. A model never says how the product is reached. A `binders.kdl` lists the ways, cheapest first, each with its driver, the actions it
@@ -400,6 +411,10 @@ dotnet run --project src/Statewalk -- run samples/order/order.kdl --binders samp
 ORDER_BUG=cancel-submitted ...   # the same run with a defect in the classes fails there, with its path
 ORDER_BUG=stale-view ...         # in the API alone
 ORDER_BUG=stale-page ...         # in the UI alone
+
+# one page, from where the API gets it
+dotnet run --project src/Statewalk -- run samples/order/order.kdl --binders samples/order/binders.kdl --page my-order
+ORDER_BUG=unsaved-submit ...     # the page looks right and never sends the order
 
 # one driver, without levels
 dotnet run --project src/Statewalk -- gen samples/order/order.kdl --out out/order-features

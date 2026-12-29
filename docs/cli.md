@@ -31,6 +31,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE [options]` | Run a model that names its levels at every one of them. See "Levels". |
+| `statewalk run <model.kdl> --binders FILE --page NAME [--checkpoint FILE [--save-checkpoint] --build PATH...]` | Walk one page through the UI, from where the API or a checkpoint gets it. See "Pages". |
 | `statewalk run <model.kdl> --variants (--driver "<cmd>" \| --binders FILE --binder NAME)` | Test the driver with the model's variants. See "Testing a driver by variants". |
 | `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
 | `statewalk serve <model.kdl\|DIR>... (--driver "<cmd>" \| --binders FILE [--binder NAME]) [options]` | Serve every scenario as a test of its own over testwalk's driver protocol. See "Serving scenarios to testwalk". |
@@ -119,6 +120,40 @@ binder "browser" level="ui" driver="node test/ui-driver.mjs" { performs "Order.*
 - `--coverage FILE` holds all levels. `place` reads it, or one file for each level, and exits 1 unless every level passed. There a level with no run is `incomplete`.
 - `gen` and `serve` without `--binder` take the scenarios of every level.
 - A run with `--driver` counts for no level, and says so.
+
+### Pages
+
+To work on one page of the application, without walking the whole flow to it through the UI each time. The model says which states a page starts from and which actions belong to it:
+
+```kdl
+page "my-order" {
+    starts "Order.Draft" "Order.Rejected"
+    actions "Order.submit" "Order.revise" "Order.cancel"
+}
+```
+
+`statewalk run order.kdl --binders binders.kdl --page my-order` then does this:
+
+1. **Getting there.** For each record and each state in `starts`, the binder at level `api` performs the shortest way from a reset to a state of the whole product that has it.
+2. **Arriving.** The API reads the product and it is compared with the model. A difference fails the scenario with `page-not-reached`, and nothing is pressed.
+3. **On the page.** The binder at level `ui` does every move of the page's actions once, and the refusals a user can see. It goes on as far as those actions lead.
+4. **Leaving.** The API reads the product again. A page that looks right and saved something else fails with `page-saved-wrong`.
+
+- The model names both levels, and each has one binder, not a `configuration`. The two share a product, so the UI's driver has to be told which: what the API's `bind` nodes
+  give (a session, an id) goes to those of the UI that need it (see "Configurations"). `samples/order/binders.kdl` shows it.
+- `starts` takes `Machine.State`, and `actions` takes `Machine.action` or `Machine.*`. A variant of the model has no pages.
+- A move of the page that none of its starts leads to is listed as `not bindable`. The run exits 1 when it failed or something that can be done on the page was not.
+- It takes no scenario files, and of the options of `run` it takes `--binders`, `--junit`, `--deadline`, `--no-confirm` and `--json`. A binder file with casts or rows is a usage error.
+- It counts for no level and writes no coverage. The run at every level still walks the flows through the UI from start to finish, and belongs before a merge.
+
+**Checkpoints.** `--checkpoint FILE --save-checkpoint --build PATH` walks through the API as above, and has its driver save each state the page starts from. After that
+`--checkpoint FILE --build PATH` restores them in place of step 1; steps 2 to 4 stay the same. `--build` names what the application is built to (a file or folder, may be given more
+than once), and is required, since a checkpoint counts for one build.
+
+- The file is refused (exit 2), and what changed is named, when the model, the `api` binder, the content of a `--build` path or the driver's `dataFormat` is another than it was made
+  from, or when the file is not as a run wrote it. Make it again with `--save-checkpoint`.
+- It is written only when the product was in the right state at every start.
+- It holds the product's data as the driver saved it. Treat it as that data, and keep it out of the repository.
 
 ### Binders
 
@@ -516,7 +551,17 @@ With `--driver-source` the object also has `testability`: `threshold`, `summary`
 `adapter` and `coverage` are null. With `--binder` they are not, and the one level has no `driver`, `adapter`, `leftOut` or `coverage` of its own.
 JUnit has a `<property name="level" value="ui"/>` in each suite.
 
-`failure.kind` is one of `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
+**A run of a page** has `page`, a level as above without `driver`, `adapter`, `leftOut` and `coverage`, and with:
+
+```json
+"page": { "name": "my-order", "from": "checkpoint", "starts": [ { "state": "o1=Draft, o2=None", "steps": 1, "scenarios": 3 } ],
+  "arrivingSeconds": 0.012, "pageSeconds": 0.094, "stepsBesideUi": 14, "checkpointWritten": false, "…": "…" }
+```
+
+`from` is `api` or `checkpoint`. `steps` is how far the start is from a reset, and `stepsBesideUi` how many steps of all scenarios did not go through the UI.
+The outer `coverage` is null. A scenario's name ends with the start it ran from.
+
+`failure.kind` is one of `page-not-reached` and `page-saved-wrong` (only in a run of a page), `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
 `refusal-changed-data`, `wait-changed-state`, `wait-changed-data`, `did-not-wait`, `waited`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
 `unsupported`, `fixture-unsupported`, `no-surface`, `driver-fault`, `invalid-scenario`.
 
@@ -660,7 +705,7 @@ The text form marks anything the model does not state as `(not stated in the mod
 JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it. Requests: `hello`,
 `reset {fixture}`, `perform {machine, action, instance, actor, role, args, expect}`,
 `advance {machine, action, instance, actor, role, args, expect, clockBy, clockTo}`,
-`observe {machine, instance}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
+`observe {machine, instance}`, `save`, `restore {checkpoint, given}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
 `refused` (`code`, `uncoded`), `waiting`, `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
 
@@ -684,6 +729,9 @@ README's "A driver" section has the semantics.
   `probe-disagrees`: it is printed, and the scenario's verdict and the exit code stay as they are. A state the public reading cannot tell from others (the
   same `observe-as`) agrees. What only one of the two readings has is counted as not compared, and a
   `probe` that is not of this shape is a finding too.
+- **save** and **restore** are sent only to a driver whose hello lists `checkpoint` in `capabilities` and has a `dataFormat`, the format its data is in now, such as the last
+  migration. `save` is answered `ok` with `checkpoint`, any JSON from which the driver can put the product's data back. `restore` comes after a reset, with that `checkpoint` and in
+  `given` the values the records had (`o1.id`); those of the actors are the new reset's. The records keep their ids. A driver that does neither needs no change.
 - **no surface**: a move marked `surface="api"` is never sent on another adapter (see the README's
   model reference).
 
