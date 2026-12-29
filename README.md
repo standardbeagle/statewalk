@@ -315,6 +315,15 @@ Python driver that drives a running web app over HTTP. statewalk never
 waits on a timer. Waiting for the product is the driver's job, done on events such as a Playwright wait
 for a state with a deadline.
 
+### A large driver is a finding about the application
+
+Where the application's state is explicit, a driver is one call for an action and one read for a look, simple enough to need no tests of its own.
+Where it is not, the driver has to work out the state, control the timing and fake the setup, and it grows. So its size says how hard the
+application is to test. `statewalk testability tests/Drivers` lists the drivers of more than 200 lines and the places that made them so;
+`run --driver-source` adds the same to a run, and never fails it.
+
+Making such a driver shorter only hides this. Turn each place into a refactoring task of the application instead: make the state explicit, and give it a direct
+way in. The steps are under "Large drivers" in [docs/cli.md](docs/cli.md).
 
 ### Several ways into one product
 
