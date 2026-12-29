@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Statewalk.Driver;
 
 // A sample driver: binds the order model to a toy in-memory order service. A real driver calls a
@@ -12,34 +14,60 @@ using Statewalk.Driver;
 //   stale-view         api: a submitted order is shown as a draft. The api level also reads the service, as the probe of an observe, and
 //                      the finding beside the failure says that the order inside is right
 //   stale-page         ui: the page goes on showing an approved order as submitted
+//   unsaved-submit     ui: the page shows an order as submitted and never sends it. Only who reads the order elsewhere can tell
+//
+// ORDER_PAGE_MS makes every use of the page take that many milliseconds, as a browser's do: this one is a few objects in memory.
 var bug = Environment.GetEnvironmentVariable("ORDER_BUG");
+var pageTime = args.FirstOrDefault() == "ui" && int.TryParse(Environment.GetEnvironmentVariable("ORDER_PAGE_MS"), out var ms) ? ms : 0;
 return await DriverHost.RunAsync(new OrderDriver(service => args.FirstOrDefault() switch
 {
     "api" => new ApiLevel(service, new OrderApi(service, bug)),
     "ui" => new UiLevel(new OrderPage(new OrderApi(service, bug), bug)),
     _ => new ClassesLevel(service),
-}, bug));
+}, bug, pageTime));
+
+/// <summary>
+/// Where the orders are. The api and the ui are processes of their own, so the "database" is a file, and a session says which. A driver that
+/// was given no session makes its own.
+/// </summary>
+sealed class OrderStore(string? path)
+{
+    public sealed record Order(string Status, string Owner);
+
+    private Dictionary<int, Order> _orders = new();
+
+    public string? Path => path;
+
+    public Dictionary<int, Order> Orders => _orders = path != null && File.Exists(path) ? JsonSerializer.Deserialize<Dictionary<int, Order>>(File.ReadAllText(path))! : _orders;
+
+    public void Put(int id, Order order)
+    {
+        _orders = Orders;
+        _orders[id] = order;
+        if (path != null) File.WriteAllText(path, JsonSerializer.Serialize(_orders));
+    }
+}
 
 /// <summary>The "product": a store of orders with its own rules, written separately from the model.</summary>
-sealed class OrderService(string? bug)
+sealed class OrderService(string? bug, OrderStore store)
 {
-    private readonly Dictionary<int, (string Status, string Owner)> _orders = new();
-    private int _next;
+    public OrderStore Store => store;
 
     /// <summary>Makes an order, or returns the refusal code.</summary>
     public (int Id, string? Code) Draft(string customer, string role)
     {
         if (role != "customer") return (0, "forbidden");
-        _orders[++_next] = ("draft", customer);
-        return (_next, null);
+        var id = store.Orders.Keys.DefaultIfEmpty().Max() + 1;
+        store.Put(id, new("draft", customer));
+        return (id, null);
     }
 
-    public string? Status(int id) => _orders.TryGetValue(id, out var o) ? o.Status : null;
+    public string? Status(int id) => store.Orders.GetValueOrDefault(id)?.Status;
 
     /// <summary>Changes an order's status, or returns the refusal code.</summary>
     public string? Change(int id, string verb, string role)
     {
-        if (!_orders.TryGetValue(id, out var o)) return "not_found";
+        if (store.Orders.GetValueOrDefault(id) is not { } o) return "not_found";
         string? next = (verb, o.Status, role) switch
         {
             ("submit", "draft", "customer") => "submitted",
@@ -52,7 +80,7 @@ sealed class OrderService(string? bug)
             _ => null,
         };
         if (next == null) return role is "customer" or "manager" ? "invalid_transition" : "forbidden";
-        _orders[id] = (next, o.Owner);
+        store.Put(id, o with { Status = next });
         return null;
     }
 }
@@ -77,7 +105,9 @@ sealed class OrderApi(OrderService service, string? bug)
 /// <summary>The page in front of the routes, as a person meets it: the status it shows, buttons, and a message when something did not work.</summary>
 sealed class OrderPage(OrderApi api, string? bug)
 {
-    public string? Shown(int id) => api.Get(id) is "approved" && bug == "stale-page" ? "submitted" : api.Get(id);
+    private readonly HashSet<int> _unsaved = [];
+
+    public string? Shown(int id) => _unsaved.Contains(id) ? "submitted" : api.Get(id) is "approved" && bug == "stale-page" ? "submitted" : api.Get(id);
 
     /// <summary>The buttons somebody sees. Cancel stays for as long as an order is not cancelled, so that the message can say why it no longer works.</summary>
     public IReadOnlyList<string> Buttons(int id, string role) => (role, Shown(id)) switch
@@ -95,7 +125,8 @@ sealed class OrderPage(OrderApi api, string? bug)
     public int PressNew(string customer, string role) => api.PostNew(customer, role).Id;
 
     /// <summary>Presses a button. Returns the message the page then shows, or null when it worked.</summary>
-    public string? Press(int id, string button, string role) => api.Post($"/orders/{id}/{button}", role).Code is { } code ? $"This order cannot be changed that way ({code})." : null;
+    public string? Press(int id, string button, string role) => button == "submit" && bug == "unsaved-submit" && _unsaved.Add(id) ? null
+        : api.Post($"/orders/{id}/{button}", role).Code is { } code ? $"This order cannot be changed that way ({code})." : null;
 }
 
 /// <summary>What differs between the levels: how a step is done and how an order is looked at.</summary>
@@ -153,35 +184,64 @@ static class States
     };
 }
 
-sealed class OrderDriver(Func<OrderService, ILevel> levelOf, string? bug) : IDriverHandler
+sealed class OrderDriver(Func<OrderService, ILevel> levelOf, string? bug, int pageTime) : IDriverHandler
 {
-    private ILevel _level = levelOf(new OrderService(bug));
+    /// <summary>The version of the store's format; a real driver names its last migration.</summary>
+    private const string DataFormat = "orders-1";
+
+    private readonly string _own = Path.Combine(Path.GetTempPath(), $"order-sample-{Environment.ProcessId}.json");
+    private OrderStore _store = new(null);
+    private ILevel _level = levelOf(new OrderService(bug, new(null)));
     private readonly Dictionary<string, int> _ids = new();
 
-    public Reply Hello(Request request) => new() { Result = "ok", Driver = _level.Name, Adapters = ["memory"] };
+    public Reply Hello(Request request) => new() { Result = "ok", Driver = _level.Name, Adapters = ["memory"], Capabilities = _level is ApiLevel ? ["checkpoint"] : null, DataFormat = _level is ApiLevel ? DataFormat : null };
 
     public Task<Reply> ResetAsync(Request request, CancellationToken ct)
     {
-        _level = levelOf(new OrderService(bug));
+        File.Delete(_own);
+        _store = new(_level is ClassesLevel ? null : request.Given?["cara.session"].GetValue<string>() ?? _own);
+        _level = levelOf(new OrderService(bug, _store));
         _ids.Clear();
+        return Task.FromResult(_store.Path is not { } session ? DriverHost.Ok() : DriverHost.Ok() with { Gives = new() { ["cara.session"] = session, ["max.session"] = session } });
+    }
+
+    public Task<Reply> SaveAsync(Request request, CancellationToken ct) =>
+        Task.FromResult(DriverHost.Ok() with { Checkpoint = JsonSerializer.SerializeToNode(_store.Orders) });
+
+    public Task<Reply> RestoreAsync(Request request, CancellationToken ct)
+    {
+        foreach (var (id, order) in request.Checkpoint.Deserialize<Dictionary<int, OrderStore.Order>>()!) _store.Put(id, order);
         return Task.FromResult(DriverHost.Ok());
     }
 
-    public Task<Reply> PerformAsync(Request r, CancellationToken ct)
+    /// <summary>The order's id: as another level gave it, or as this one made it. An order nobody drafted has none.</summary>
+    private int? IdOf(Request r) => r.Given?.GetValueOrDefault("self.id")?.GetValue<int>() ?? (_ids.TryGetValue(r.Instance!, out var id) ? id : null);
+
+    public async Task<Reply> PerformAsync(Request r, CancellationToken ct)
     {
+        await Task.Delay(pageTime, ct);
         if (r.Action == "draft")
         {
             var (made, reply) = _level.Draft(r.Actor!, r.Role!);
-            if (made != 0) _ids[r.Instance!] = made;
-            return Task.FromResult(reply);
+            if (made == 0) return reply;
+            _ids[r.Instance!] = made;
+            return reply with { Gives = new() { ["self.id"] = made } };
         }
-        return Task.FromResult(_ids.TryGetValue(r.Instance!, out var id)
+        return IdOf(r) is { } id
             ? _level.Do(id, r.Action!, r.Role!)
-            : DriverHost.Unsupported($"{r.Instance} was never drafted, so it has no id"));
+            : DriverHost.Unsupported($"{r.Instance} was never drafted, so it has no id");
     }
 
     // An order nobody drafted has no id yet; none has the id 0.
-    public Task<Reply> ObserveAsync(Request r, CancellationToken ct) => Task.FromResult(_level.Look(_ids.GetValueOrDefault(r.Instance!)));
+    public async Task<Reply> ObserveAsync(Request r, CancellationToken ct)
+    {
+        await Task.Delay(pageTime, ct);
+        return _level.Look(IdOf(r) ?? 0);
+    }
 
-    public Task ShutdownAsync() => Task.CompletedTask;
+    public Task ShutdownAsync()
+    {
+        File.Delete(_own);
+        return Task.CompletedTask;
+    }
 }

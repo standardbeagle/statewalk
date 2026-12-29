@@ -47,4 +47,11 @@ machine "Order" {
     }
 }
 
+// What a customer does with an order of their own. To work on this page alone:
+// statewalk run samples/order/order.kdl --binders samples/order/binders.kdl --page my-order
+page "my-order" {
+    starts "Order.Draft" "Order.Rejected"
+    actions "Order.submit" "Order.revise" "Order.cancel"
+}
+
 invariant "approved-orders-are-bounded" "count(Order, Approved) <= 2"

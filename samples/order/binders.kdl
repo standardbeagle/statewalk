@@ -8,9 +8,18 @@ binder "classes" driver="dotnet samples/order/Order.Driver/bin/Debug/net10.0/Ord
 binder "api" driver="dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll api" {
     performs "Order.*"
     observes "Order"
+    // The session names the store, and the id the order in it: with both, the page shows what the API made.
+    bind "reset" { gives "actor.session"; }
+    bind "Order.draft" { needs "actor.session"; gives "self.id"; }
+    bind "Order.*" { needs "actor.session" "self.id"; }
+    bind "Order" { needs "self.id"; }
 }
 // The page has no button for most of what is forbidden: the driver answers unsupported there, and the report names each with that reason.
 binder "ui" driver="dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll ui" {
     performs "Order.*"
     observes "Order"
+    bind "reset" { gives "actor.session"; }
+    bind "Order.draft" { needs "actor.session"; gives "self.id"; }
+    bind "Order.*" { needs "actor.session" "self.id"; }
+    bind "Order" { needs "self.id"; }
 }
