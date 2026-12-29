@@ -48,9 +48,10 @@ public static class Program
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
                         [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm]
-                        [--driver-source FILE|DIR]... [--json]
+                        [--shrink-limit N] [--driver-source FILE|DIR]... [--json]
               Run scenarios against the driver; --jobs N runs them on N driver processes at once (1-64,
-              default 1), reporting in scenario order. --driver-source adds what `testability` says of
+              default 1), reporting in scenario order. A failure is replayed with fewer steps and simpler
+              values, at most --shrink-limit times (default 100, 0 for not at all). --driver-source adds what `testability` says of
               the driver's source, which never fails the run.
           statewalk run <model.kdl> [<scenarios.feature|DIR>...] --binders FILE --binder NAME [the options above]
               Run as one binder of the file, with its driver: what is placed there or, of the scenarios
@@ -72,7 +73,7 @@ public static class Program
               not checked, or not bindable. A model that names its levels asks each of them for all it can
               reach; one that has not run, or where the product disagreed, fails.
           statewalk serve <model.kdl|DIR>... --driver "<command>" [--adapter NAME] [--build PATH]... [--parallel]
-                       [--scenarios FILE|DIR]... [--refusals] [--no-confirm] [--deadline SECONDS] [--only ID]
+                       [--scenarios FILE|DIR]... [--refusals] [--no-confirm] [--shrink-limit N] [--deadline SECONDS] [--only ID]
           statewalk serve <model.kdl> --binders FILE [--binder NAME] [the same options]
               Speak testwalk's driver protocol on stdin and stdout: each scenario is a test that testwalk lists,
               orders, runs and resumes (tier: driver-command "statewalk" "serve" ...). The scenarios are what
@@ -841,7 +842,7 @@ public static class Program
     }
 
     /// <summary>How a run is done, whichever binder it is of.</summary>
-    private sealed record RunSettings(string? Command, string? Adapter, TimeSpan Deadline, int Jobs, bool Refusals, bool ConfirmRepro);
+    private sealed record RunSettings(string? Command, string? Adapter, TimeSpan Deadline, int Jobs, bool Refusals, bool ConfirmRepro, int ShrinkLimit);
 
     /// <summary>What a run showed.</summary>
     private sealed record FinishedRun(PlannedRun Plan, string? Driver, string? Adapter, int Workers, IReadOnlyList<ScenarioResult> Results, Coverage Coverage, StateSpace Space, Evidence? Evidence)
@@ -903,7 +904,7 @@ public static class Program
         if (rounds.Count > 1) o.WriteLine($"{rounds.Count} passes over the casts and rows{(plan.PassesLeftOut == 0 ? ": each with each" : $": every value, and every two together, at least once; {plan.PassesLeftOut} more combinations are left out")}");
         // No more drivers than scenarios: a driver with nothing to run would only start and stop.
         var workers = Math.Clamp(rounds.Max(r => r.Scenarios.Count), 1, settings.Jobs);
-        var options = new RunOptions { Refusals = settings.Refusals, ConfirmRepro = settings.ConfirmRepro, Binder = binder };
+        var options = new RunOptions { Refusals = settings.Refusals, ConfirmRepro = settings.ConfirmRepro, ShrinkLimit = settings.ShrinkLimit, Binder = binder };
         var coverage = new Coverage { Adapter = adapter };
         var results = new List<ScenarioResult>();
         string? driverName;
@@ -1036,7 +1037,7 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] argv, StopSignal stop)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder", "--driver-source", "--page", "--checkpoint", "--build"], "--refusals", "--no-confirm", "--variants", "--save-checkpoint");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder", "--driver-source", "--page", "--checkpoint", "--build", "--shrink-limit"], "--refusals", "--no-confirm", "--variants", "--save-checkpoint");
         if (a.Has("--page")) return await RunPageAsync(a, stop);
         if (new[] { "--checkpoint", "--save-checkpoint", "--build" }.FirstOrDefault(a.Has) is { } ofPage) throw new UsageException($"{ofPage} belongs to a run of one page: --page NAME");
         if (a.Has("--variants")) return await RunVariantsAsync(a, stop);
@@ -1060,7 +1061,7 @@ public static class Program
             throw new UsageException($"--jobs takes a whole number of drivers from 1 to {ScenarioScheduler.MaxJobs}");
         // Read before the driver starts, so that a wrong path is told at once.
         var testability = a.Has("--driver-source") ? ReadDrivers(a.All("--driver-source")) : null;
-        var settings = new RunSettings(a["--driver"], a["--adapter"], deadline, jobs, a.Has("--refusals"), !a.Has("--no-confirm"));
+        var settings = new RunSettings(a["--driver"], a["--adapter"], deadline, jobs, a.Has("--refusals"), !a.Has("--no-confirm"), ShrinkLimit(a));
         if (asBinder && !a.Has("--binder")) return await RunLevelsAsync(a, plans, settings, testability, stop);
         var plan = plans[0];
         var run = await ExecuteAsync(plan, settings, stop);
@@ -1190,7 +1191,7 @@ public static class Program
     private static async Task<int> RunVariantsAsync(Args a, StopSignal stop)
     {
         if (a.Positional.Count != 1) throw new UsageException("run --variants takes a model and no scenarios: the variants give the paths");
-        foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm", "--driver-source" })
+        foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm", "--shrink-limit", "--driver-source" })
             if (a.Has(no)) throw new UsageException($"{no} does not go with run --variants");
         var model = LoadModel(a.Positional[0]);
         BinderDef? binder = null;
@@ -1246,7 +1247,7 @@ public static class Program
     /// <summary>Serves the scenarios of one or more models to a test runner (testwalk's driver protocol), or runs one of them by its id.</summary>
     private static async Task<int> ServeAsync(string[] argv, StopSignal stop)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--binders", "--binder", "--scenarios", "--build", "--deadline", "--only"], "--refusals", "--no-confirm", "--parallel");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--binders", "--binder", "--scenarios", "--build", "--deadline", "--only", "--shrink-limit"], "--refusals", "--no-confirm", "--parallel");
         if (a.Has("--json")) throw new UsageException("serve speaks the driver protocol, which is JSON lines: it takes no --json");
         var asBinder = a.Has("--binders") || a.Has("--binder");
         if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
@@ -1257,7 +1258,7 @@ public static class Program
         if (paths.Count > 1 && (asBinder || a.Has("--scenarios"))) throw new UsageException("--binder and --scenarios belong to one model: serve that one alone");
         var build = a.All("--build");
         var deadline = Deadline(a);
-        var options = new RunOptions { Refusals = a.Has("--refusals"), ConfirmRepro = !a.Has("--no-confirm") };
+        var options = new RunOptions { Refusals = a.Has("--refusals"), ConfirmRepro = !a.Has("--no-confirm"), ShrinkLimit = ShrinkLimit(a) };
         // Read when the scenarios are asked for, once for all models: a build can be large.
         var rest = new Lazy<IReadOnlyList<string>>(() =>
         [
@@ -1328,6 +1329,11 @@ public static class Program
         double.TryParse(a["--deadline"] ?? "120", NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
             ? TimeSpan.FromSeconds(seconds)
             : throw new UsageException("--deadline takes a number of seconds");
+
+    private static int ShrinkLimit(Args a) =>
+        a["--shrink-limit"] is not { } text ? RunOptions.DefaultShrinkLimit
+            : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var limit) ? limit
+            : throw new UsageException("--shrink-limit takes a whole number of attempts, 0 for no shrinking");
 
     /// <summary>Says hello to every driver and returns the first one's answer; one that refuses is a fault.</summary>
     private static async Task<Reply> GreetAsync(IReadOnlyList<IDriver> drivers, string model, string? adapter, TextWriter? to = null, CancellationToken ct = default)
@@ -1403,6 +1409,21 @@ public static class Program
             ["path"] = Strings(f.Path),
             ["shortestPath"] = Strings(f.ShortestPath),
             ["reproduced"] = f.Reproduced,
+            ["shrunk"] = f.Shrunk is not { } small ? null : new JsonObject
+            {
+                ["path"] = new JsonArray(small.Path.Select(s => (JsonNode?)new JsonObject
+                {
+                    ["machine"] = s.Action.Machine,
+                    ["action"] = s.Action.Name,
+                    ["instance"] = s.Instance,
+                    ["actor"] = s.Actor,
+                    ["args"] = new JsonObject(s.Action.Params.Select(p => KeyValuePair.Create(p.Name, (JsonNode?)s.Args[p.Name]))),
+                    ["expect"] = s.Expect switch { Expected.Done => "done", Expected.Refused => "refused", _ => "waiting" },
+                    ["code"] = s.Code,
+                }).ToArray()),
+                ["attempts"] = small.Attempts,
+                ["minimal"] = small.Minimal,
+            },
             ["action"] = f.Action is not { } x ? null : new JsonObject
             {
                 ["machine"] = x.Machine,
