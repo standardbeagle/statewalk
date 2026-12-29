@@ -30,12 +30,14 @@ public static class ModelLoader
         void Problem(KdlNode n, string message) => problems.Add($"{file}:{n.Line}: {message}");
         var names = new List<string>();
         var variants = new List<VariantDef>();
+        // A variant is there to break a rule. Its edits may take away what a page names, and nobody works on a page of it.
+        var withoutPages = nodes.Where(n => n.Name != "page").ToList();
         Model? wanted = null;
         foreach (var n in all.Where(n => n.Name == "variant"))
         {
             if (Variants.Read(n, Problem) is not { } def) continue;
             names.Add(def.Name);
-            if (Variants.Apply(nodes, n, Problem) is not { } edited) continue;
+            if (Variants.Apply(withoutPages, n, Problem) is not { } edited) continue;
             Model expanded;
             try
             {
@@ -70,7 +72,7 @@ public static class ModelLoader
         var all = ReadNodes(text, path);
         var nodes = all.Where(n => n.Name != "variant").ToList();
         if (variant == null) return nodes;
-        return Renamed(Variants.Apply(nodes, all.First(n => n.Name == "variant" && n.Arg(0) == variant), (_, _) => { })!, model.Name);
+        return Renamed(Variants.Apply([.. nodes.Where(n => n.Name != "page")], all.First(n => n.Name == "variant" && n.Arg(0) == variant), (_, _) => { })!, model.Name);
     }
 
     private static List<KdlNode> Renamed(IReadOnlyList<KdlNode> nodes, string name) =>
@@ -114,6 +116,7 @@ public static class ModelLoader
         var actors = new List<ActorDef>();
         var invariantNodes = new List<(KdlNode Node, string? Machine)>();
         var eventually = new List<EventuallyDef>();
+        var pageNodes = new List<KdlNode>();
         foreach (var n in nodes)
         {
             switch (n.Name)
@@ -147,11 +150,14 @@ public static class ModelLoader
                 case "eventually":
                     if (ReadEventually(n, Problem) is { } rule) eventually.Add(rule);
                     break;
+                case "page":
+                    pageNodes.Add(n);
+                    break;
                 case "machine" or "record":
                     machines.Add(ReadMachine(n, Problem, invariantNodes));
                     break;
                 default:
-                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, levels, include, machine, record, actor, invariant, eventually or variant)");
+                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, levels, include, machine, record, actor, invariant, eventually, page or variant)");
                     break;
             }
         }
@@ -183,10 +189,12 @@ public static class ModelLoader
             }
         }
         Duplicates(invariants.Select(i => i.Name), "invariant", problems, file);
+        var pages = pageNodes.Select(n => ReadPage(n, machines, Problem)).OfType<PageDef>().ToList();
+        Duplicates(pages.Select(p => p.Name), "page", problems, file);
         Duplicates(eventually.Select(e => e.Name).Concat(invariants.Select(i => i.Name).Distinct()), "rule", problems, file);
 
         machines = [.. machines.Select(m => Referring(m, machines, actors, file, problems))];
-        var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Kind = kind, Levels = [.. Level.All.Where(l => levels?.StringArgs().Contains(l) == true)], Eventually = eventually };
+        var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Kind = kind, Levels = [.. Level.All.Where(l => levels?.StringArgs().Contains(l) == true)], Eventually = eventually, Pages = pages };
         if (problems.Count == 0) model = new Resolver(model, problems).Run();
         if (problems.Count == 0) Validate(model, problems);
         // An expression over records is written out once for each: what is wrong with it is wrong once.
@@ -241,6 +249,32 @@ public static class ModelLoader
     }
 
     private const string None = "none";
+
+    /// <summary><c>page "my-order" { starts "Order.Draft"; actions "Order.submit" "Order.cancel"; }</c></summary>
+    private static PageDef? ReadPage(KdlNode n, IReadOnlyList<MachineDef> machines, Action<KdlNode, string> problem)
+    {
+        if (n.Arg(0) is not { Length: > 0 } name || n.Args.Count > 1 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+        {
+            problem(n, "a page needs a name of letters, digits, - and _: page \"my-order\" { starts \"Order.Draft\"; actions \"Order.submit\"; }");
+            return null;
+        }
+        if (n.Props.Keys.FirstOrDefault(k => k != "description") is { } odd) problem(n, $"page '{name}': unknown property '{odd}' (expected description)");
+        var (starts, actions) = (new List<string>(), new List<string>());
+        foreach (var c in n.Children)
+        {
+            if (c.Name is not ("starts" or "actions") || c.Args.Count == 0 || c.Props.Count > 0 || c.Children.Count > 0) problem(c, $"page '{name}': it holds starts with states and actions with actions, not '{KdlWriter.Line(c)}'");
+            else if (c.Name == "starts")
+                foreach (var s in c.StringArgs())
+                    if (machines.Any(m => m.States.Any(x => s == $"{m.Name}.{x.Name}"))) starts.Add(s);
+                    else problem(c, $"page '{name}' starts from '{s}', which names no state of the model (Machine.State)");
+            else
+                foreach (var a in c.StringArgs())
+                    if (machines.Any(m => m.Actions.Any(x => !x.Follows && Binders.BinderDef.Names(a, x)))) actions.Add(a);
+                    else problem(c, $"page '{name}' has '{a}', which names no action somebody does (Machine.action or Machine.*)");
+        }
+        foreach (var missing in new[] { "starts", "actions" }.Where(k => n.Children.All(c => c.Name != k))) problem(n, $"page '{name}' names no {missing}");
+        return new PageDef(name, starts, actions);
+    }
 
     private static EventuallyDef? ReadEventually(KdlNode n, Action<KdlNode, string> problem)
     {

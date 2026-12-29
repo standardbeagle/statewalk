@@ -30,7 +30,7 @@ internal sealed class Resolver(Model model, List<string> problems)
         }).ToList();
         var invariants = model.Invariants.Select(i => i with { Expr = Condition(i.Expr, new Scope(i.Machine == null ? null : model.Machine(i.Machine), null, $"{file}: invariant '{i.Name}'")) }).ToList();
         var eventually = model.Eventually.Select(e => e with { Expr = Condition(e.Expr, new Scope(null, null, $"{file}: eventually '{e.Name}'")) }).ToList();
-        return new Model(model.Name, model.Fixture, machines, model.Actors, invariants, file) { Kind = model.Kind, Levels = model.Levels, Eventually = eventually };
+        return new Model(model.Name, model.Fixture, machines, model.Actors, invariants, file) { Kind = model.Kind, Levels = model.Levels, Eventually = eventually, Pages = model.Pages };
     }
 
     private ActionDef Resolved(MachineDef m, ActionDef a, Scope scope)

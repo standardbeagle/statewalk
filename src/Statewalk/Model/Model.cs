@@ -370,6 +370,15 @@ public sealed record InvariantDef(string Name, string Text, Expr Expr, string? M
 /// </summary>
 public sealed record EventuallyDef(string Name, string Text, Expr Expr, long Within);
 
+/// <summary>
+/// A page of the application: the states a record is in when somebody comes to it (<c>Machine.State</c>) and the actions that belong to it
+/// (<c>Machine.action</c> or <c>Machine.*</c>).
+/// </summary>
+public sealed record PageDef(string Name, IReadOnlyList<string> Starts, IReadOnlyList<string> Actions)
+{
+    public bool Has(ActionDef a) => !a.Follows && Actions.Any(p => Binders.BinderDef.Names(p, a));
+}
+
 /// <summary>What a model is for, and so what a result of it proves.</summary>
 public enum ModelKind
 {
@@ -411,6 +420,9 @@ public sealed record Model(
 
     /// <summary>The <see cref="Level"/>s the model has to run at, lowest first; empty when each obligation is checked once, wherever that is cheapest.</summary>
     public IReadOnlyList<string> Levels { get; init; } = [];
+
+    /// <summary>The pages somebody can work on alone; none on a variant.</summary>
+    public IReadOnlyList<PageDef> Pages { get; init; } = [];
 
     /// <summary>The variants the model's file declares; none on a variant itself.</summary>
     public IReadOnlyList<VariantDef> Variants { get; init; } = [];
@@ -499,7 +511,7 @@ public sealed record Model(
     }
 
     /// <summary>This model made anew around other machines. A copy by <c>with</c> keeps the old ones' instances, which a pass with other starting values must not.</summary>
-    public Model Around(IReadOnlyList<MachineDef> machines) => new(Name, Fixture, machines, Actors, Invariants, SourceFile) { Kind = Kind, Levels = Levels, Eventually = Eventually, Variants = Variants };
+    public Model Around(IReadOnlyList<MachineDef> machines) => new(Name, Fixture, machines, Actors, Invariants, SourceFile) { Kind = Kind, Levels = Levels, Eventually = Eventually, Pages = Pages, Variants = Variants };
 
     public ActorDef? Actor(string name) => Actors.FirstOrDefault(a => a.Name == name);
 
