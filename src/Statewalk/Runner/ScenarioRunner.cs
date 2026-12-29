@@ -168,7 +168,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         foreach (var step in path) await PerformAsync(ctx, step, new Dictionary<string, string>(), ct);
     }
 
-    private Request PerformRequest(World world, Step step, IReadOnlyDictionary<string, string> args)
+    /// <summary>What a driver is asked for a step: the call, and what the model expects it to change.</summary>
+    internal static Request PerformRequest(Model.Model model, World world, Step step, IReadOnlyDictionary<string, string> args)
     {
         var full = Params.Full(step.Action, args);
         var after = Semantics.Apply(model, world, step.Action, step.Instance);
@@ -222,7 +223,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         ctx.Attempting = [.. ctx.Transitions.Select(x => Obligation.IdOf(ObligationKind.Transition, x.ToString())), .. ParamIds(step, args)];
         // Two steps in a row are asked for only at the levels a model names.
         if (model.Levels.Count > 0 && ctx.LastTransition is { } last) ctx.Attempting.Add(Obligation.IdOf(ObligationKind.Pair, BinderSpace.PairKey(last, ctx.Transitions[0])));
-        var reply = await driver.SendAsync(PerformRequest(before, step, args), ct);
+        var reply = await driver.SendAsync(PerformRequest(model, before, step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
         log?.WriteLine($"  {step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
@@ -282,7 +283,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         // Only the value that is refused is shown by the refusal: the others were never accepted.
         var outside = probe.Reason == "param" ? Params.FirstOutOfDomain(probe.Step.Action, args) : null;
         ctx.Attempting = [Obligation.IdOf(ObligationKind.Refusal, probe.Key), .. ParamIds(probe.Step, args, p => p == outside)];
-        var reply = await driver.SendAsync(PerformRequest(world, probe.Step, args), ct);
+        var reply = await driver.SendAsync(PerformRequest(model, world, probe.Step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{probe.Step} (forbidden: {probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
         log?.WriteLine($"  probe {probe.Step} ({probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
@@ -342,7 +343,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             throw new Stop(Outcome.NotChecked, "no-surface", $"{step} has no surface on adapter '{options.Adapter}' (surface {string.Join(", ", move.Surface!)})", world, step, true);
         ctx.Waiting = true;
         ctx.Attempting = [Obligation.IdOf(ObligationKind.Wait, probe.Key)];
-        var reply = await driver.SendAsync(PerformRequest(world, step, args), ct);
+        var reply = await driver.SendAsync(PerformRequest(model, world, step, args), ct);
         Collect(ctx, reply);
         var answer = $"{reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}";
         ctx.Performed.Add($"{step} (has to wait) → {answer}");
@@ -410,14 +411,61 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     /// <summary>Observes every instance, compares it with the model and checks the invariants; then probes refusals.</summary>
     private async Task CheckAsync(Ctx ctx, World before, Step? step, CancellationToken ct, bool probeCheck = false)
     {
+        IReadOnlyList<Taken> taken = step == null || probeCheck || ctx.Waiting ? [] : Semantics.Take(model, before, step.Action, step.Instance);
+        var followed = taken.Count < 2 ? "" : $", which {string.Join(" and ", taken.Skip(1).Select(x => x.Step))} follow{(taken.Count == 2 ? "s" : "")}";
+        var what = step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}{followed}";
+        var (observed, observedData, data, mismatches, dataMismatches) = await ReadAsync(ctx, before, step, what, ct, probeCheck);
+        if (mismatches.Count > 0)
+            throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-state" : probeCheck ? "refusal-changed-state" : "state-mismatch",
+                $"the observed state differs from the model {what}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
+        if (dataMismatches.Count > 0)
+            throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-data" : probeCheck ? "refusal-changed-data" : "data-mismatch",
+                $"the observed data differs from the model {what}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
+        ctx.Data = data;
+        var performed = step != null && !probeCheck && !ctx.Replaying;
+        var silent = new HashSet<string>(StringComparer.Ordinal);
+        var resolved = Resolve(ctx.World, observed);
+        var seen = ctx.Seen = new DataValues(observedData);
+        if (performed)
+        {
+            // The driver's `done` speaks for the action performed. For what follows it there is only what was seen afterwards.
+            for (var at = 1; at < taken.Count; at++)
+                if (!Semantics.Shows(model, taken, at, ctx.Moved, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown))
+                    silent.Add(ctx.Attempting[at]);
+            Hold(ctx, taken.Select(x =>
+            {
+                var from = x.Before[model.IndexOf(x.Step.Instance)];
+                return Unseen(ctx, x.Step, Semantics.Touches(model, x.Step.Action, from), x.Step.Action.DataOpsFrom(from));
+            }).FirstOrDefault(unseen => unseen != null), silent);
+        }
+        foreach (var inv in model.Invariants)
+        {
+            if (options.Binder != null && !inv.Reads(model).All(Observes)) continue;
+            if (Semantics.BrokenFor(model, inv, resolved, model.HasData ? seen : null) is not { } at)
+            {
+                if (!performed || !Semantics.Judged(model, inv, resolved, model.HasData ? seen : null)) continue;
+                if (!coverage.Judged.TryGetValue(inv.Name, out var after)) coverage.Judged[inv.Name] = after = [];
+                after.UnionWith(ctx.Transitions.Select(x => x.ToString()));
+                continue;
+            }
+            if (!ctx.Replaying) coverage.Disagreed.Add(Obligation.IdOf(ObligationKind.Invariant, inv.Name));
+            var over = model.HasData ? $"{resolved.Describe(model)}; {seen.Describe(model)}" : resolved.Describe(model);
+            throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck);
+        }
+        if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
+    }
+
+    /// <summary>What a look at every instance showed, and where it differs from the model. <see cref="Data"/> is the model's own, with each value that agrees as it was seen.</summary>
+    private sealed record Reading(string[] Observed, object[] ObservedData, DataValues Data, IReadOnlyList<Mismatch> Mismatches, IReadOnlyList<Mismatch> DataMismatches);
+
+    /// <summary>Observes every instance and compares it with the model. What a difference means is the caller's to say.</summary>
+    private async Task<Reading> ReadAsync(Ctx ctx, World before, Step? step, string what, CancellationToken ct, bool probeCheck)
+    {
         var observed = new string[model.Instances.Count];
         var mismatches = new List<Mismatch>();
         var dataMismatches = new List<Mismatch>();
         var observedData = new object[model.DataSlots.Count];
         var data = ctx.Data;
-        IReadOnlyList<Taken> taken = step == null || probeCheck || ctx.Waiting ? [] : Semantics.Take(model, before, step.Action, step.Instance);
-        var followed = taken.Count < 2 ? "" : $", which {string.Join(" and ", taken.Skip(1).Select(x => x.Step))} follow{(taken.Count == 2 ? "s" : "")}";
-        var what = step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}{followed}";
         for (var i = 0; i < model.Instances.Count; i++)
         {
             var inst = model.Instances[i];
@@ -465,44 +513,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 else data = data.With(slot, value);
             }
         }
-        if (mismatches.Count > 0)
-            throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-state" : probeCheck ? "refusal-changed-state" : "state-mismatch",
-                $"the observed state differs from the model {what}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
-        if (dataMismatches.Count > 0)
-            throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-data" : probeCheck ? "refusal-changed-data" : "data-mismatch",
-                $"the observed data differs from the model {what}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
-        ctx.Data = data;
-        var performed = step != null && !probeCheck && !ctx.Replaying;
-        var silent = new HashSet<string>(StringComparer.Ordinal);
-        var resolved = Resolve(ctx.World, observed);
-        var seen = ctx.Seen = new DataValues(observedData);
-        if (performed)
-        {
-            // The driver's `done` speaks for the action performed. For what follows it there is only what was seen afterwards.
-            for (var at = 1; at < taken.Count; at++)
-                if (!Semantics.Shows(model, taken, at, ctx.Moved, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown))
-                    silent.Add(ctx.Attempting[at]);
-            Hold(ctx, taken.Select(x =>
-            {
-                var from = x.Before[model.IndexOf(x.Step.Instance)];
-                return Unseen(ctx, x.Step, Semantics.Touches(model, x.Step.Action, from), x.Step.Action.DataOpsFrom(from));
-            }).FirstOrDefault(unseen => unseen != null), silent);
-        }
-        foreach (var inv in model.Invariants)
-        {
-            if (options.Binder != null && !inv.Reads(model).All(Observes)) continue;
-            if (Semantics.BrokenFor(model, inv, resolved, model.HasData ? seen : null) is not { } at)
-            {
-                if (!performed || !Semantics.Judged(model, inv, resolved, model.HasData ? seen : null)) continue;
-                if (!coverage.Judged.TryGetValue(inv.Name, out var after)) coverage.Judged[inv.Name] = after = [];
-                after.UnionWith(ctx.Transitions.Select(x => x.ToString()));
-                continue;
-            }
-            if (!ctx.Replaying) coverage.Disagreed.Add(Obligation.IdOf(ObligationKind.Invariant, inv.Name));
-            var over = model.HasData ? $"{resolved.Describe(model)}; {seen.Describe(model)}" : resolved.Describe(model);
-            throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck);
-        }
-        if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
+        return new Reading(observed, observedData, data, mismatches, dataMismatches);
     }
 
     /// <summary>

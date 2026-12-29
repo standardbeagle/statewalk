@@ -497,6 +497,9 @@ public sealed record Model(
         return _slotIndex.TryGetValue((instance, field), out var i) ? i : -1;
     }
 
+    /// <summary>This model made anew around other machines. A copy by <c>with</c> keeps the old ones' instances, which a pass with other starting values must not.</summary>
+    public Model Around(IReadOnlyList<MachineDef> machines) => new(Name, Fixture, machines, Actors, Invariants, SourceFile) { Kind = Kind, Levels = Levels, Eventually = Eventually, Variants = Variants };
+
     public ActorDef? Actor(string name) => Actors.FirstOrDefault(a => a.Name == name);
 
     public ActionDef? Action(string name) => Actions.FirstOrDefault(a => a.Name == name);
