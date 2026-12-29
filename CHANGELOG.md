@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.0 (2026-12-28)
+## 1.9.0 (2026-12-29)
 
 - **A model says whether it is about the application or a design:** `model "x" kind="concept"`, or `kind="application"`, which is also what no `kind` means.
   Every command reports it, in its text, as `kind` in `--json` and as a property in JUnit, and says when no application code ran. No verdict or exit code changes.
