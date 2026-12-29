@@ -87,6 +87,10 @@ invariant "bounded" "count(Order, Approved) <= 2"
 
 Here is what the model language covers:
 
+- **What the model is for**, on the `model` node. An `application` model (the default) describes the application and is driven against its real code.
+  Until a driver runs it, it tests nothing: `check` proves the model sound, not the application right. A `concept` model
+  (`model "lease-idea" kind="concept"`) thinks a design through, on its own or with an abstract driver, and is never reported as testing the application.
+  Every command says which kind it read ([docs/cli.md](docs/cli.md), "What a result proves").
 - **States** can carry these properties:
   - `initial`;
   - `terminal`, for a state an instance may end in. A world with no step out is a deadlock unless every instance
@@ -360,7 +364,7 @@ DESIGN.md explains why it works the way it does.
 ## Use it with testwalk
 
 [testwalk](https://github.com/standardbeagle/testwalk)'s `models` tier runs `statewalk check`, `tlc` and `run`
-beside a project's other test tiers, and reports each failing scenario the moment it fails, with the command that
+beside a project's other test tiers, fails an application model that no driver runs, and reports each failing scenario the moment it fails, with the command that
 reproduces it. `statewalk serve` is a driver for testwalk instead: each scenario is then a test that testwalk can select, run in
 parallel, and leave out when a run that was cut short is resumed.
 

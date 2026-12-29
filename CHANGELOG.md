@@ -2,6 +2,8 @@
 
 ## 1.9.0 (2026-12-28)
 
+- **A model says whether it is about the application or a design:** `model "x" kind="concept"`, or `kind="application"`, which is also what no `kind` means.
+  Every command reports it, in its text, as `kind` in `--json` and as a property in JUnit, and says when no application code ran. No verdict or exit code changes.
 - **Drivers start on Windows without WSL.** `run`, `serve` and binders started every driver through `/bin/sh`, so there none could. The command
   is now run by `cmd.exe` there, which finds `npx.cmd` as it finds `python.exe`. Every test runs on macOS and Windows too.
 - **The files `check` and `gen` write are the same on every system:** lines end in LF on Windows as well, so scenarios committed there show no change here.

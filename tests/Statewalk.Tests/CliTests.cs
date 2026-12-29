@@ -226,6 +226,59 @@ public class CliTests : IDisposable
         Assert.Contains("roles with no route:", plain);
     }
 
+    /// <summary>Every command says which kind the model is, in JSON and in text, so that no reader counts a design as a test of the application.</summary>
+    [Theory]
+    [InlineData("application", "")]
+    [InlineData("application", " kind=\"application\"")]
+    [InlineData("concept", " kind=\"concept\"")]
+    public async Task Every_command_reports_the_kind_of_its_model(string kind, string said)
+    {
+        var order = await File.ReadAllTextAsync(Models.Sample("samples/order/order.kdl"));
+        var model = Write("order.kdl", order.Replace("model \"order\"", $"model \"order\"{said}"));
+        var binders = Write("binders.kdl", "binder \"api\" driver=\"exit 9\" { performs \"Order.*\"; observes \"Order\"; }\n");
+        var trace = Write("t.jsonl", """{"sees": ["Order.*", "Order"]}""" + "\n");
+        var commands = new (string Says, string[] Args)[]
+        {
+            ("no application code ran", ["check", model, "--out", Path.Combine(_dir, "out")]),
+            ("no application code ran", ["gen", model, "--out", Path.Combine(_dir, "gen")]),
+            ("an obligation counts", ["place", model, "--binders", binders]),
+            ("judged by what the traces say", ["explain", model, trace]),
+            ("this tests the driver", ["run", model, "--variants", "--driver", "exit 9"]),
+        };
+        foreach (var (says, args) in commands)
+        {
+            var (exit, text) = await Cli(args);
+            Assert.True(exit == 0, text);
+            var line = Assert.Single(text.Split('\n'), l => l.StartsWith("application model: ", StringComparison.Ordinal) || l.StartsWith("concept model: ", StringComparison.Ordinal));
+            Assert.StartsWith(kind == "concept" ? "concept model: it is about a design, and nothing here tests the application" : $"application model: {says}", line);
+        }
+        Assert.Contains($"kind: {kind}\n", (await Cli("contract", model)).Out.ReplaceLineEndings("\n"));
+        foreach (var args in commands.Select(c => c.Args).Append(["expand", model]).Append(["contract", model]))
+        {
+            var j = Json((await Cli([.. args, "--json"])).Out);
+            Assert.Equal(("order", kind), (j["model"]!.GetValue<string>(), j["kind"]!.GetValue<string>()));
+        }
+    }
+
+    [Theory]
+    [InlineData("application", "application model: what passed says as much")]
+    [InlineData("concept", "concept model: ")]
+    public async Task A_run_against_a_driver_reports_the_kind_in_text_json_and_junit(string kind, string says)
+    {
+        var order = await File.ReadAllTextAsync(Models.Sample("samples/order/order.kdl"));
+        var model = Write("order.kdl", order.Replace("model \"order\"", $"model \"order\" kind=\"{kind}\""));
+        var scenarios = Write("s.feature", "Scenario: x\n  Do draft on o1 as cara\n");
+        var junit = Path.Combine(_dir, "junit.xml");
+        var driver = $"dotnet {Path.Combine(Models.RepoRoot, "samples", "order", "Order.Driver", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Order.Driver.dll")}";
+        var (exit, text) = await Cli("run", model, scenarios, "--driver", driver, "--junit", junit);
+        Assert.True(exit == 0, text);
+        Assert.Contains(text.Split('\n'), l => l.StartsWith(says, StringComparison.Ordinal));
+        var property = Assert.Single(System.Xml.Linq.XDocument.Load(junit).Descendants("property"));
+        Assert.Equal(("kind", kind), (property.Attribute("name")!.Value, property.Attribute("value")!.Value));
+        (_, text) = await Cli("run", model, scenarios, "--driver", driver, "--json");
+        Assert.Equal(kind, Json(text)["kind"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task Explain_exits_1_only_for_a_broken_rule()
     {

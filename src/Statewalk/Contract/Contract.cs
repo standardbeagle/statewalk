@@ -18,6 +18,7 @@ public static class ContractView
     {
         var sb = new StringBuilder();
         sb.AppendLine($"contract: {model.Name}{(model.Fixture == null ? "" : $" (fixture {model.Fixture})")}");
+        sb.AppendLine($"kind: {model.KindName}");
         if (model.Actors.Count > 0) sb.AppendLine($"actors: {string.Join(", ", model.Actors.Select(a => $"{a.Name} ({a.Role})"))}");
         foreach (var m in model.Machines)
         {
@@ -230,6 +231,7 @@ public static class ContractView
         {
             ["schema"] = Schema,
             ["model"] = model.Name,
+            ["kind"] = model.KindName,
             ["fixture"] = model.Fixture,
             ["actors"] = new JsonArray(model.Actors.Select(a => (JsonNode?)new JsonObject { ["name"] = a.Name, ["role"] = a.Role }).ToArray()),
             ["machines"] = machines,
