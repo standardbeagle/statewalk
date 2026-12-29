@@ -24,7 +24,7 @@ binder "ui"     driver="node test/ui-driver.mjs"      { performs "Order.submit";
 ```
 
 An **obligation** is what `gen` already counts as a coverage target (each transition, refusal and parameter class), and each
-invariant. Pairs of transitions are a way to search, not an obligation.
+invariant. Pairs of transitions are a way to search, not an obligation, except at a level (below).
 
 **Where an obligation goes.** For each binder, statewalk explores the model with only the actions that binder performs. An
 obligation it can reach there, on machines it observes, can be checked there. It goes to the first binder in the file that can.
@@ -42,6 +42,11 @@ result does not get it. A refusal: refused, with every machine the action could 
 model names, whatever code a scenario expects. A parameter's value: taken by a step, or refused for being that value. An invariant: judged
 after every transition that binder can take that touches what the rule reads, with something there for it to hold for; one that nothing there
 can disturb is not placed there. A failure outweighs any pass, at whichever binder it came.
+
+**At levels nothing is shared out.** A model that names its levels (`levels "classes" "api" "ui"`) asks each of them for all it can reach. Each
+has one binder, placed as if it stood alone in the file, so every rule above holds within the level and no other level counts for it. The classes and
+the API then also owe each pair of transitions. The UI owes the transitions, the refusals and the values that are refused. Placing by cost, as above, is
+for models without levels: it finds a rule that is broken, and not which level breaks it.
 
 **The report**, `statewalk place <model> [coverage files] --binders FILE`, is a table of obligation by binder:
 
@@ -228,6 +233,7 @@ statewalk also speaks testwalk's driver protocol, so a scenario is a unit testwa
 | question | answer |
 |---|---|
 | a new layer above both tools? | no |
+| one place for each obligation, or all at every level? | at every level the model names; one place when it names none |
 | templates? | no: measured, see "Templates" |
 | mining rules? | no: measured, see "Mining rules" |
 | obligations to binders: declared or inferred? | what a binder can do is declared; the place follows from exploring; runs check both |

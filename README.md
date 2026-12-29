@@ -2,7 +2,7 @@
 
 Programs with state fail on an action at the wrong moment or two actions in an order nobody tried. statewalk tries those orders against the real program. You get more checking per line, not fewer lines.
 
-You list a feature's states, actions, and rules in a text format (KDL). That is the model. Code connecting it to the real program runs actions and reports state. That is the driver. statewalk runs generated sequences through the driver and checks each step against the model. It exports the model as a formal specification (TLA+) and a Mermaid diagram, checks the specification with TLC, and can replay the model’s shortest path to see whether a mismatch recurs.
+You list a feature's states, actions, and rules in a text format (KDL). That is the model. Code connecting it to the real program runs actions and reports state. That is the driver. statewalk runs generated sequences through the driver and checks each step against the model. The same model runs through each level of the program, its classes, its API and its UI, so a fault is named at the level where it first shows. It exports the model as a formal specification (TLA+) and a Mermaid diagram, checks the specification with TLC, and can replay the model’s shortest path to see whether a mismatch recurs.
 
 In the terminal program BeagleTerm, a desktop is a tab. Closing it puts it away; shutting it down removes it for good.
 
@@ -37,6 +37,7 @@ statewalk does not promise less code. An estimated 10 or 20 conventional tests w
 statewalk check    <model.kdl> [--out DIR]        validate, explore states and data, write .tla .cfg .mmd
 statewalk tlc      <model.kdl> [--out DIR]        TLC in a container (--rm, labelled tman.run)
 statewalk gen      <model.kdl> --out DIR          transitions, pairs, refusals and params .feature files
+statewalk run      <model.kdl> --binders FILE     the model through the classes, the API and the UI, each with its driver
 statewalk run      <model.kdl> <features|DIR>... --driver "<command>" [--adapter NAME]
                    [--refusals] [--junit FILE] [--coverage FILE] [--deadline S] [--jobs N] [--no-confirm]
 statewalk contract <model.kdl>                    the public contract: observations, codes, controls
@@ -68,6 +69,7 @@ To build it from source instead: `dotnet pack src/Statewalk -c Release -o ./nupk
 ```kdl
 model "order"
 fixture "empty-store"                   // the driver's reset puts the product here
+levels "classes" "api" "ui"             // it has to run at each of these
 actor "cara" role="customer"
 actor "max" role="manager"
 
@@ -91,6 +93,8 @@ Here is what the model language covers:
   Until a driver runs it, it tests nothing: `check` proves the model sound, not the application right. A `concept` model
   (`model "lease-idea" kind="concept"`) thinks a design through, on its own or with an abstract driver, and is never reported as testing the application.
   Every command says which kind it read ([docs/cli.md](docs/cli.md), "What a result proves").
+- **Where it has to run**, as `levels` with any of `"classes"`, `"api"` and `"ui"`. Each needs a binder of its own, and one that is missing fails
+  ("One model through every level"). A `concept` model has none.
 - **States** can carry these properties:
   - `initial`;
   - `terminal`, for a state an instance may end in. A world with no step out is a deadlock unless every instance
@@ -325,14 +329,44 @@ application is to test. `statewalk testability tests/Drivers` lists the drivers 
 Making such a driver shorter only hides this. Turn each place into a refactoring task of the application instead: make the state explicit, and give it a direct
 way in. The steps are under "Large drivers" in [docs/cli.md](docs/cli.md).
 
+### One model through every level
+
+This is the normal way to use a model of an application. The model names the levels it has to run at, and a `binders.kdl` gives each its driver:
+
+```kdl
+binder "classes" driver="dotnet out/Orders.Driver.dll classes" { performs "Order.*"; observes "Order"; }
+binder "api" driver="dotnet out/Orders.Driver.dll api" { performs "Order.*"; observes "Order"; }
+binder "ui" driver="node test/ui-driver.mjs" { performs "Order.*"; observes "Order"; }
+```
+
+`statewalk run order.kdl --binders binders.kdl` runs them one after the other, lowest first:
+
+| level | runs |
+|---|---|
+| `classes` | every move, every pair of moves, every refusal, parameter value and invariant |
+| `api` | the same, where it can be reached |
+| `ui` | every move once, and the refusals a user can see |
+
+Each level is built on the one below it, so the lowest that fails is where to look. With a fault in the page alone, the sample's run ends with
+
+```
+level classes  PASS        transitions 14/14, refusals 52/52, params 1/1, invariants 1/1, pairs 114/114
+level api      PASS        transitions 14/14, refusals 52/52, params 1/1, invariants 1/1, pairs 114/114
+level ui       FAIL        transitions 12/14, refusals 2/52  (the observed state differs from the model after approve on o1 as max)
+the product first differs from the model at level ui; it agrees at classes and api
+```
+
+What a level did not do is listed with its reason, such as `the page shows a customer no approve button on this order`: the driver gives that as the
+message of `unsupported`. A level nothing ran at fails, and so does one where something that can be done was not. `samples/order` is the whole example.
+
 ### Several ways into one product
 
-A model never says how the product is reached. A `binders.kdl` lists the ways, cheapest first, each with its driver, the actions it
+When running everything at every level costs too much, leave `levels` out, and each thing is checked once, where that is cheapest. A model never says how the product is reached. A `binders.kdl` lists the ways, cheapest first, each with its driver, the actions it
 performs and the machines it observes. `statewalk place` sends every transition, refusal, parameter value and invariant to the first
 binder that can check it, and lists what no run has checked and what no binder can. `statewalk run --binder api` then
 runs only what is placed there, and each action once through that layer. A `configuration` in that file joins several binders into one way in, and they hand
 each other ids and sessions; `cast` and `data` run the scenarios for several people and rows (`samples/weeks/binders.kdl`). `statewalk run --variants` tests the driver itself: on the path
-where a variant breaks its rule, a driver that looks at the product must report a mismatch. Try it with `samples/order/binders.kdl`; the details are in
+where a variant breaks its rule, a driver that looks at the product must report a mismatch. Try it with `samples/weeks/binders.kdl`; the details are in
 [docs/cli.md](docs/cli.md) and [docs/design/binders.md](docs/design/binders.md).
 
 ### Executions somebody else drove
@@ -361,11 +395,16 @@ the point its next step begins. `SeamsAbsence.Assert` proves a shipped build car
 ```
 dotnet test Statewalk.slnx
 dotnet run --project src/Statewalk -- check samples/order/order.kdl
-dotnet run --project src/Statewalk -- gen samples/order/order.kdl --out out/order-features
 dotnet build samples/order/Order.Driver
+dotnet run --project src/Statewalk -- run samples/order/order.kdl --binders samples/order/binders.kdl
+ORDER_BUG=cancel-submitted ...   # the same run with a defect in the classes fails there, with its path
+ORDER_BUG=stale-view ...         # in the API alone
+ORDER_BUG=stale-page ...         # in the UI alone
+
+# one driver, without levels
+dotnet run --project src/Statewalk -- gen samples/order/order.kdl --out out/order-features
 dotnet run --project src/Statewalk -- run samples/order/order.kdl out/order-features \
     --driver "dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll" --refusals
-ORDER_BUG=cancel-submitted ...   # the same run against the driver's injected defect fails, with its path
 ```
 
 DESIGN.md explains why it works the way it does.

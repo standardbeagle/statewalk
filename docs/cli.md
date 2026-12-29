@@ -30,9 +30,10 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, and when a guard is marked `waits=#true`, `waits.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
+| `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE [options]` | Run a model that names its levels at every one of them. See "Levels". |
 | `statewalk run <model.kdl> --variants (--driver "<cmd>" \| --binders FILE --binder NAME)` | Test the driver with the model's variants. See "Testing a driver by variants". |
 | `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
-| `statewalk serve <model.kdl\|DIR>... (--driver "<cmd>" \| --binders FILE --binder NAME) [options]` | Serve every scenario as a test of its own over testwalk's driver protocol. See "Serving scenarios to testwalk". |
+| `statewalk serve <model.kdl\|DIR>... (--driver "<cmd>" \| --binders FILE [--binder NAME]) [options]` | Serve every scenario as a test of its own over testwalk's driver protocol. See "Serving scenarios to testwalk". |
 | `statewalk explain <model.kdl> <trace.jsonl\|DIR>...` | Say whether executions somebody else drove are ones the model allows. See "Explaining a trace". |
 | `statewalk testability <FILE\|DIR>... [--threshold N]` | Say how large each driver is and why the large ones are. See "Large drivers". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
@@ -84,9 +85,44 @@ model "lease-idea" kind="concept"
 and then every variant it declares. A variant passes when every rule its `expect` names breaks in it; the exit code is 1 when one does
 not, or when the model itself fails. A variant that no longer fits its model is a model error (exit code 2) in every command.
 
+### Levels
+
+The normal way to use an application model: it runs through each level of the application, and a fault is traced to the level where it first shows.
+The model names the levels it has to run at, and the binder file has a binder for each:
+
+```kdl
+levels "classes" "api" "ui"          // in the model
+```
+
+```kdl
+binder "classes" driver="dotnet out/Orders.Driver.dll classes" { performs "Order.*"; observes "Order"; }
+binder "api" driver="dotnet out/Orders.Driver.dll api" { performs "Order.*"; observes "Order"; }
+binder "browser" level="ui" driver="node test/ui-driver.mjs" { performs "Order.*"; observes "Order"; }
+```
+
+- `levels` takes `classes`, `api` and `ui`, in any order; they run in this one. A `concept` model has no levels.
+- A binder or `configuration` is at the level its `level=` says, else at the one it is called like. A level without one, two that name the same level, and
+  a `place` rule are input errors (exit 2). A binder at no level the model names is never asked for anything, and a warning says so.
+- What each level is asked for:
+
+  | level | |
+  |---|---|
+  | `classes`, `api` | every transition, pair of transitions, refusal, parameter value, wait and invariant |
+  | `ui` | every transition and every refusal once, and the parameter values that are refused |
+
+- `run --binders FILE` without `--binder` runs them all, lowest first, and goes on after one that fails. With scenario files, each level runs those its binder
+  can. With `--binder NAME` it runs that level alone.
+- For each level it prints what was checked and lists the rest as `not checked` or `not bindable` with the reason: the model gives the role no
+  route or the move no surface there, no binder performs the action, or the driver answered `unsupported`, with the message it gave.
+- A level is `pass`, `fail`, `error` (its driver faulted) or `incomplete`: something that can be done there was not (`no run did it`), or nothing at all could
+  be checked, and no scenario files were named. `incomplete` exits 1. What a level cannot reach, or its driver answered `unsupported`, is reported and fails nothing.
+- `--coverage FILE` holds all levels. `place` reads it, or one file for each level, and exits 1 unless every level passed. There a level with no run is `incomplete`.
+- `gen` and `serve` without `--binder` take the scenarios of every level.
+- A run with `--driver` counts for no level, and says so.
+
 ### Binders
 
-A binder file names the ways into the product, cheapest first ([design](design/binders.md)):
+Without levels, each obligation is checked once, where that is cheapest. A binder file names the ways into the product, cheapest first ([design](design/binders.md)):
 
 ```kdl
 binder "domain" driver="dotnet out/Orders.Domain.dll" { performs "Order.*"; observes "Order"; }
@@ -103,7 +139,7 @@ place "refusal" reason="role" at="api"
   an `error` (exit 3). The JUnit suite is named `<model>@<binder>`.
 - `gen --binders FILE --binder NAME` writes the scenarios of such a run as `binder-NAME.feature`.
 - `place` reads the `--coverage` files of binder runs (or folders of them) and exits 0 whatever is not checked, 1 only when the
-  exploration was truncated. Files of another version of the model, of an unknown binder, or of a binder whose driver, adapter, `performs` or
+  exploration was truncated or, for a model with levels, one of them did not pass. Files of another version of the model, of an unknown binder, or of a binder whose driver, adapter, `performs` or
   `observes` has changed since are left out with a warning. Where the product disagreed with the model at any binder, the obligation is not checked.
 
 An action that follows others (`follows=#true`) is nobody's to perform: `performs "Machine.*"` leaves it out, and naming it is an input error.
@@ -320,7 +356,7 @@ For each place the application should take over:
 | code | meaning |
 |---|---|
 | 0 | Pass: no violation, every scenario passed or was not checked, TLC found nothing. |
-| 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a TLC finding. A run with failures and driver faults together exits 1. |
+| 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a level nothing ran at or that was not run through, a TLC finding. A run with failures and driver faults together exits 1. |
 | 2 | Input error: the model does not load or validate, a scenario is invalid (`run` validates every scenario before it starts the driver), a missing file, a bad option. |
 | 3 | Fault: the driver could not start, refused `hello` or faulted on a scenario; TLC or docker could not run or did not complete; a file or folder could not be read or written (a full disk, an unwritable `--out`, `--junit` or `--coverage`), also when scenarios failed before it. Never a verdict on the product. |
 | 130, 143 | Stopped by SIGINT or SIGTERM before it finished. With `--json` no object is printed. |
@@ -381,6 +417,8 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 `instance` names the instance for a machine invariant and is `null` otherwise; `path` is the shortest
 path from the initial world. For `eventually`, `state` is a world from which the rule may not come true in time, `path` the way there, `way` the
 steps on from it that show it, and `why` says what is wrong with them. No other kind has `way` and `why`.
+
+A model that names its levels has them in `levels`, here and in `statewalk.contract/1`; for others the field is left out.
 
 With `--variants`, `variants` holds one object per variant: `name`, `model` (the expanded model's name), `ok`, `expect`, `missing`
 (expected and not broken), `alsoBreaks`, `states`, `truncated` and `violations` (as above). Without it there is no `variants`.
@@ -463,6 +501,21 @@ They change no `outcome` and no exit code. `serve` writes them to stderr.
 
 With `--driver-source` the object also has `testability`: `threshold`, `summary` and `drivers` as in `statewalk.testability/1`. It is not counted in `summary.findings`.
 
+**A run at levels** also has `levels`, lowest first, and `firstFailedLevel`, the first of them whose `outcome` is `fail`, or null:
+
+```json
+"firstFailedLevel": "ui",
+"levels": [ { "level": "ui", "binder": "ui", "outcome": "fail", "message": "…", "depth": "every move once, and the refusals a user can see",
+  "counts": { "transitions": { "checked": 12, "total": 14 }, "refusals": { "checked": 2, "total": 52 } },
+  "rows": [ { "status": "not_checked", "kind": "refusal", "obligation": "Order.approve o1@Draft by customer (role)",
+              "note": "the driver answered unsupported: the page shows a customer no approve button on this order" } ],
+  "driver": "order-sample-ui", "adapter": null, "leftOut": [], "coverage": { "…": "see below" } } ]
+```
+
+`outcome` is `pass`, `fail`, `error` or `incomplete` ("Levels"). When all levels ran, each scenario says its `level`, `summary` counts them all, and the outer `driver`,
+`adapter` and `coverage` are null. With `--binder` they are not, and the one level has no `driver`, `adapter`, `leftOut` or `coverage` of its own.
+JUnit has a `<property name="level" value="ui"/>` in each suite.
+
 `failure.kind` is one of `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
 `refusal-changed-data`, `wait-changed-state`, `wait-changed-data`, `did-not-wait`, `waited`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
 `unsupported`, `fixture-unsupported`, `no-surface`, `driver-fault`, `invalid-scenario`.
@@ -521,8 +574,8 @@ on the values used), and it reads `the run took this path`.
   observations that compared it and those of an existing instance that left it out.
 
 A binder's run adds `binder`, which `place` reads: `name`, `modelDigest`, `binderDigest`, the obligations `checked` and `failed`, the
-refusals `unsupported`, in `halfSeen` the obligations of which the driver left out a part (a code, a field) and which, and in `judged` the transitions after which each invariant was judged. Its other numbers count
-what that binder can reach, not the whole model.
+refusals `unsupported` and in `unsupportedWhy` what the driver said of them, in `halfSeen` the obligations of which the driver left out a part (a code, a field) and which, and in `judged` the transitions after which each invariant was judged. Its other numbers count
+what that binder can reach, not the whole model. The file of a run through all levels is `{ "levels": { "classes": { … }, "api": { … }, "ui": { … } } }`, with one such object for each.
 
 ### `statewalk.place/1`
 
@@ -535,7 +588,8 @@ what that binder can reach, not the whole model.
 
 `status` is `checked`, `not_checked` or `not_bindable`; `note` says why. `binder` is null where no binder can reach the obligation.
 `kind` is `transition`, `refusal`, `param`, `invariant` or `wiring` (an action a later binder performs, once allowed and once
-refused); `counts` leaves the wiring out.
+refused); `counts` leaves the wiring out. For a model with levels, `kind` can also be `pair`, there is a row for each level, every row has its level's `binder`, and
+`levels` and `firstFailedLevel` are as in `statewalk.run/1`, without `driver`, `adapter`, `leftOut` and `coverage`.
 
 ### `statewalk.explain/1`
 
