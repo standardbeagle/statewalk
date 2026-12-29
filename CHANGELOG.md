@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 (2026-12-29)
 
 - **Large drivers are reported as a finding about the application.** `statewalk testability <FILE|DIR>...` counts the lines of each driver and says, for one of
   more than 200, which state it had to work out, which timing it had to control and which setup it had to fake. `run --driver-source FILE|DIR` adds that to a
