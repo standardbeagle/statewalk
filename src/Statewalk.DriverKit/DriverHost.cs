@@ -24,6 +24,18 @@ public interface IDriverHandler
     Task<Reply> AdvanceAsync(Request request, CancellationToken ct) =>
         Task.FromResult(DriverHost.Unsupported("this driver cannot move the system's clock"));
 
+    /// <summary>
+    /// Saves the product's data as it is now: answer <c>ok</c> with <see cref="Reply.Checkpoint"/>, all that <see cref="RestoreAsync"/> needs to
+    /// put it back into another reset. A driver that does both lists <c>checkpoint</c> in its hello capabilities and names the format of the data
+    /// (<see cref="Reply.DataFormat"/>).
+    /// </summary>
+    Task<Reply> SaveAsync(Request request, CancellationToken ct) =>
+        Task.FromResult(DriverHost.Unsupported("this driver cannot save a checkpoint"));
+
+    /// <summary>Puts back what <see cref="SaveAsync"/> answered (<see cref="Request.Checkpoint"/>), after a reset. The records have the ids they had.</summary>
+    Task<Reply> RestoreAsync(Request request, CancellationToken ct) =>
+        Task.FromResult(DriverHost.Unsupported("this driver cannot restore a checkpoint"));
+
     Task ShutdownAsync();
 }
 
@@ -67,6 +79,8 @@ public static class DriverHost
                         "perform" => await handler.PerformAsync(request, ct),
                         "advance" => await handler.AdvanceAsync(request, ct),
                         "observe" => await handler.ObserveAsync(request, ct),
+                        "save" => await handler.SaveAsync(request, ct),
+                        "restore" => await handler.RestoreAsync(request, ct),
                         "bye" => new Reply { Result = "ok" },
                         _ => Reply.Fault($"unknown op '{request.Op}'"),
                     };

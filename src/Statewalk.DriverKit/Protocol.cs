@@ -6,13 +6,14 @@ namespace Statewalk.Driver;
 
 /// <summary>
 /// The driver protocol (version 1): one JSON object per line over the driver's stdin and stdout.
-/// Requests carry <c>id</c> and <c>op</c> (hello, reset, perform, advance, observe, bye); each reply echoes the
+/// Requests carry <c>id</c> and <c>op</c> (hello, reset, perform, advance, observe, save, restore, bye); each reply echoes the
 /// id and carries <c>result</c>. <c>advance</c> is an environment step that is time passing (the model's
 /// <c>clock</c>): the driver moves the system's clock by <c>clockBy</c> or to <c>clockTo</c> and answers once
 /// the product has acted on it. It is sent only to a driver whose hello lists the <c>clock</c> capability.
+/// <c>save</c> and <c>restore</c> are sent only to a driver whose hello lists the <c>checkpoint</c> capability.
 /// A reset may answer <c>unsupported</c> when the build cannot set up the fixture: its scenarios are not checked.
 /// <list type="bullet">
-/// <item><c>ok</c> for hello, reset and observe (observe adds <c>state</c> and the instance's data as
+/// <item><c>ok</c> for hello, reset, save (with the <c>checkpoint</c>), restore and observe (observe adds <c>state</c> and the instance's data as
 /// <c>fields</c>: a field it leaves out is not checked, and may add a second reading taken inside the product as
 /// <c>probe</c>, which is compared with the first and never decides the verdict);</item>
 /// <item><c>done</c>: the product performed the action; its <c>fields</c> carry the values the model
@@ -67,6 +68,8 @@ public sealed record Request
     public string? ClockBy { get; init; }
     /// <summary>On advance: the named instant to move the system's clock to (such as <c>deadline</c>), which the driver resolves for its fixture.</summary>
     public string? ClockTo { get; init; }
+    /// <summary>On restore: what the driver answered to a save.</summary>
+    public JsonNode? Checkpoint { get; init; }
 }
 
 /// <summary>
@@ -149,6 +152,10 @@ public sealed record Reply
     public string? Driver { get; init; }
     public List<string>? Adapters { get; init; }
     public List<string>? Capabilities { get; init; }
+    /// <summary>On hello, from a driver with the <c>checkpoint</c> capability: the format its data is in now, such as the last migration. Data of another format is not restored.</summary>
+    public string? DataFormat { get; init; }
+    /// <summary>On save: the product's data, or what the driver finds it by. Only a restore reads it.</summary>
+    public JsonNode? Checkpoint { get; init; }
 
     public static Reply Fault(string message) => new() { Result = "fault", Message = message };
 
