@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **One model runs through each level of the application: classes, API and UI.** The model names them (`levels "classes" "api" "ui"`), and `binders.kdl` has a
+  driver for each. `statewalk run <model> --binders FILE` runs them all, and names the level at which the product first differs from the model. The classes and the API
+  are asked for every move, pair and refusal, the UI for every move once and the refusals a user can see. A level without a binder is an input error, and one that was not
+  run through fails. This is now the normal way to use a model; one without `levels` is placed and run as before.
+- **The report says for each level what ran and what did not, with the reason.** `run` and `place` have `levels` and `firstFailedLevel` in `--json`, and JUnit a `level` property.
+- **What a driver says with `unsupported` is kept.** The note of such a row in `place` was `the driver answered unsupported` and now goes on with the driver's message, which is
+  in the coverage file as `unsupportedWhy`.
+- `samples/order` runs at all three levels, with a fault to switch on in each.
+
 ## 1.9.0 (2026-12-29)
 
 - **Large drivers are reported as a finding about the application.** `statewalk testability <FILE|DIR>...` counts the lines of each driver and says, for one of

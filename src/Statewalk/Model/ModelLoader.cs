@@ -109,6 +109,7 @@ public static class ModelLoader
         string? name = null;
         var kind = ModelKind.Application;
         string? fixture = null;
+        KdlNode? levels = null;
         var machines = new List<MachineDef>();
         var actors = new List<ActorDef>();
         var invariantNodes = new List<(KdlNode Node, string? Machine)>();
@@ -128,6 +129,13 @@ public static class ModelLoader
                 case "fixture":
                     fixture = n.Arg(0);
                     break;
+                case "levels":
+                    if (levels != null) Problem(n, $"levels: the model names its levels already in line {levels.Line}");
+                    levels = n;
+                    if (n.Args.Count == 0 || n.Props.Count > 0 || n.Children.Count > 0 || n.Args.Any(x => x is not string)) Problem(n, "levels takes the names of the levels the model has to run at: levels \"classes\" \"api\" \"ui\"");
+                    foreach (var odd in n.StringArgs().Where(x => !Level.All.Contains(x))) Problem(n, $"levels: '{odd}' is no level (expected {string.Join(", ", Level.All)})");
+                    foreach (var twice in n.StringArgs().GroupBy(x => x).Where(g => g.Count() > 1)) Problem(n, $"levels: '{twice.Key}' is named twice");
+                    break;
                 case "actor":
                     var role = n.Prop("role");
                     if (n.Arg(0) is not { } actorName || role == null) Problem(n, "an actor needs a name and role=\"...\"");
@@ -143,12 +151,13 @@ public static class ModelLoader
                     machines.Add(ReadMachine(n, Problem, invariantNodes));
                     break;
                 default:
-                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, include, machine, record, actor, invariant, eventually or variant)");
+                    Problem(n, $"unknown node '{n.Name}' (expected model, fixture, levels, include, machine, record, actor, invariant, eventually or variant)");
                     break;
             }
         }
         if (name == null) problems.Add($"{file}: the model needs a name: model \"...\"");
         if (machines.Count == 0) problems.Add($"{file}: the model declares no machine");
+        if (levels != null && kind == ModelKind.Concept) Problem(levels, "levels: a concept model is of no application, so it has no levels to run at");
 
         Duplicates(machines.Select(m => m.Name), "machine", problems, file);
         Duplicates(machines.SelectMany(m => m.Instances).Select(i => i.Name), "instance", problems, file);
@@ -177,7 +186,7 @@ public static class ModelLoader
         Duplicates(eventually.Select(e => e.Name).Concat(invariants.Select(i => i.Name).Distinct()), "rule", problems, file);
 
         machines = [.. machines.Select(m => Referring(m, machines, actors, file, problems))];
-        var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Kind = kind, Eventually = eventually };
+        var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Kind = kind, Levels = [.. Level.All.Where(l => levels?.StringArgs().Contains(l) == true)], Eventually = eventually };
         if (problems.Count == 0) model = new Resolver(model, problems).Run();
         if (problems.Count == 0) Validate(model, problems);
         // An expression over records is written out once for each: what is wrong with it is wrong once.

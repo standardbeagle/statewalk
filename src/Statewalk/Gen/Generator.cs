@@ -32,11 +32,11 @@ public static class Generator
 
     /// <summary>
     /// What one binder has to show, by paths of the actions it performs: the transitions, refusals and parameter values
-    /// placed there, its wiring, and every transition after which an invariant placed there has to be judged.
+    /// placed there, its wiring, and every transition after which an invariant placed there has to be judged; at a level, the pairs too.
     /// </summary>
     public static Generated ForBinder(Placement placement, BinderSpace b)
     {
-        var sb = Header(b.Model, $"binder {b.Binder.Name}", "What is placed at this binder, reached by the actions it performs.");
+        var sb = Header(b.Model, $"binder {b.Binder.Name}", placement.Level is { } level ? $"Level {level}: {Level.Depth(level)}, reached by the actions it performs." : "What is placed at this binder, reached by the actions it performs.");
         var wanted = placement.For(b).ToList();
         HashSet<string> Keys(ObligationKind k) => wanted.Where(o => o.Kind == k).Select(o => o.Key).ToHashSet(StringComparer.Ordinal);
         var steps = new HashSet<Edge>(ReferenceEqualityComparer.Instance);
@@ -51,6 +51,14 @@ public static class Generator
             var name = LocalTransition.Of(b.Model, e.From, e.Step).ToString();
             sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
             WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)), b.Binder.CanObserve);
+            sb.AppendLine();
+            count++;
+        }
+        foreach (var pair in Keys(ObligationKind.Pair))
+        {
+            var (first, second) = b.Pairs[pair];
+            sb.AppendLine($"Scenario: {pair}");
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, first.From).Append(WithActor(b.Model, first.Step)).Append(WithActor(b.Model, second.Step)), b.Binder.CanObserve);
             sb.AppendLine();
             count++;
         }

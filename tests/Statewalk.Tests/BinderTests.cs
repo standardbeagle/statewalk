@@ -169,7 +169,7 @@ public class BinderTests
         Assert.Contains(steps, r => r.Outcome == Outcome.Error && r.Failure!.Kind == "driver-fault" && r.Failure.Message.Contains("declares that it performs Claim.take"));
         var (attempts, shown, _) = await Run(p, "domain", f => f.Unsupported.Add("take:eve"));
         Assert.All(attempts, r => Assert.Equal(Outcome.Passed, r.Outcome));
-        Assert.Equal("the driver answered unsupported", Rows(p, shown).Single(r => r.What == "Claim.take c1@Idle by guest (role)").Note);
+        Assert.Equal("the driver answered unsupported: no surface", Rows(p, shown).Single(r => r.What == "Claim.take c1@Idle by guest (role)").Note);
     }
 
     [Fact]
@@ -379,13 +379,13 @@ public class BinderCliTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("statewalk-binders-").FullName;
     private readonly string _binders;
-    private static readonly string Order = Models.Sample("samples/order/order.kdl");
+    private readonly string Order;
 
     public BinderCliTests()
     {
-        // The sample's own binders, with the driver of this build.
-        var built = Path.Combine(Models.RepoRoot, "samples", "order", "Order.Driver", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Order.Driver.dll");
-        _binders = Write("binders.kdl", File.ReadAllText(Models.Sample("samples/order/binders.kdl")).Replace("samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll", built.Replace('\\', '/')));
+        // The sample as a model that names no levels, so each obligation goes to the cheapest of its two binders (LevelTests has the other way).
+        Order = Write("order.kdl", Models.OrderWithoutLevels);
+        _binders = Write("binders.kdl", string.Concat(new[] { "domain", "api" }.Select(b => $"binder \"{b}\" driver=\"dotnet {Models.OrderDriver} {b}\" {{ performs \"Order.*\"; observes \"Order\"; }}\n")));
     }
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
@@ -432,7 +432,7 @@ public class BinderCliTests : IDisposable
         Assert.All(whole["rows"]!.AsArray(), r => Assert.Equal("checked", r!["status"]!.GetValue<string>()));
 
         // Another version of the model: what was shown of the old one counts for nothing.
-        var changed = Write("order.kdl", File.ReadAllText(Order).Replace("<= 2", "<= 3"));
+        var changed = Write("changed.kdl", File.ReadAllText(Order).Replace("<= 2", "<= 3"));
         var (_, stale) = await Cli("place", changed, cov, "--binders", _binders);
         Assert.Equal(0, stale["counts"]!["checked"]!.GetValue<int>());
         Assert.Equal(2, stale["warnings"]!.AsArray().Count);

@@ -5,16 +5,17 @@ using Statewalk.Scenarios;
 
 namespace Statewalk.Binders;
 
-public enum ObligationKind { Transition, Refusal, Param, Invariant, Wait }
+public enum ObligationKind { Transition, Refusal, Param, Invariant, Wait, Pair }
 
 /// <summary>
-/// Something the model says that a run has to show: a transition, a refusal, a parameter's value, an invariant or a wait.
+/// Something the model says that a run has to show: a transition, a refusal, a parameter's value, an invariant, a wait or, at a level
+/// (<see cref="Level"/>), two transitions one after the other.
 /// <see cref="Key"/> is the name coverage gives it; <see cref="Reason"/> and
-/// <see cref="Code"/> (null when the model names none) are a refusal's.
+/// <see cref="Code"/> (null when the model names none) are a refusal's. A value that is refused has the reason <c>param</c>.
 /// </summary>
 public sealed record Obligation(ObligationKind Kind, string Key, string? Reason = null, string? Code = null)
 {
-    public static readonly string[] KindNames = ["transition", "refusal", "param", "invariant", "wait"];
+    public static readonly string[] KindNames = ["transition", "refusal", "param", "invariant", "wait", "pair"];
 
     public static ObligationKind? KindNamed(string name) => Array.IndexOf(KindNames, name) is >= 0 and var i ? (ObligationKind)i : null;
 
@@ -46,6 +47,25 @@ public sealed class BinderSpace
     /// nothing here can disturb is not checked here at all.
     /// </summary>
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, Edge>> Invariants { get; }
+
+    private IReadOnlyDictionary<string, (Edge First, Edge Second)>? _pairs;
+
+    /// <summary>The transitions of <see cref="Transitions"/> it can take one after the other, by key, each with the first steps that do. Found when asked for: only a level runs them.</summary>
+    public IReadOnlyDictionary<string, (Edge First, Edge Second)> Pairs => _pairs ??= PairsIn(Space, e => Transitions.ContainsKey(LocalTransition.Of(Model, e.From, e.Step).ToString()));
+
+    public static string PairKey(LocalTransition first, LocalTransition second) => $"{first}, then {second}";
+
+    internal static Dictionary<string, (Edge First, Edge Second)> PairsIn(StateSpace space, Func<Edge, bool>? wanted = null)
+    {
+        var edges = space.Edges.Where(e => wanted?.Invoke(e) != false).Select(e => (Edge: e, Of: LocalTransition.Of(space.Model, e.From, e.Step))).ToList();
+        var from = edges.ToLookup(e => e.Edge.From);
+        var seen = new HashSet<(LocalTransition, LocalTransition)>();
+        var pairs = new Dictionary<string, (Edge, Edge)>(StringComparer.Ordinal);
+        foreach (var first in edges)
+        foreach (var second in from[first.Edge.To])
+            if (seen.Add((first.Of, second.Of))) pairs.Add(PairKey(first.Of, second.Of), (first.Edge, second.Edge));
+        return pairs;
+    }
 
     /// <summary>A scenario is a binder's when it performs every step of it and observes every machine it speaks of.</summary>
     public bool Takes(Scenario s) =>
@@ -134,6 +154,7 @@ public sealed class BinderSpace
         ObligationKind.Refusal => Refusals.ContainsKey(o.Key),
         ObligationKind.Param => Params.Contains(o.Key),
         ObligationKind.Wait => Waits.ContainsKey(o.Key),
+        ObligationKind.Pair => Pairs.ContainsKey(o.Key),
         _ => Invariants.ContainsKey(o.Key),
     };
 }
@@ -153,6 +174,7 @@ public sealed class ModelObligations
     private readonly StateSpace _space;
     private readonly Dictionary<string, LocalTransition> _transitions;
     private readonly Dictionary<string, Probe> _refusals, _waits;
+    private readonly Lazy<Dictionary<string, (Edge First, Edge Second)>> _pairs;
 
     public Model.Model Model { get; }
     public IReadOnlyList<Obligation> All { get; }
@@ -171,15 +193,26 @@ public sealed class ModelObligations
         [
             .. _transitions.Keys.Select(k => new Obligation(ObligationKind.Transition, k)),
             .. _refusals.Values.Select(p => new Obligation(ObligationKind.Refusal, p.Key, p.Reason, p.ExpectedCode())),
-            .. Coverage.ParamTargets(model).Select(k => new Obligation(ObligationKind.Param, k)),
+            .. Values(model),
             .. _waits.Keys.Select(k => new Obligation(ObligationKind.Wait, k)),
             .. model.Invariants.Select(i => new Obligation(ObligationKind.Invariant, i.Name)),
         ];
+        _pairs = new(() => BinderSpace.PairsIn(_space));
     }
 
+    private static IEnumerable<Obligation> Values(Model.Model model) => model.Actions
+        .SelectMany(a => a.Params.SelectMany(p => Params.Variants(p).Select(v => new Obligation(ObligationKind.Param, Coverage.ParamKey(a, p, v.Value), v.InDomain ? null : "param"))))
+        .DistinctBy(o => o.Key);
+
+    /// <summary>What one level has to show (<see cref="Level.Depth"/>).</summary>
+    public IEnumerable<Obligation> At(string level) => level == Level.Ui
+        ? All.Where(o => o.Kind is ObligationKind.Transition or ObligationKind.Refusal || o is { Kind: ObligationKind.Param, Reason: not null })
+        : All.Concat(_pairs.Value.Keys.Select(k => new Obligation(ObligationKind.Pair, k)));
+
     /// <summary>Why none of these binders can check the obligation.</summary>
-    public string WhyNot(Obligation o, IReadOnlyList<BinderDef> binders)
+    public string WhyNot(Obligation o, IReadOnlyList<BinderSpace> spaces)
     {
+        var binders = spaces.Select(s => s.Binder).ToList();
         string Action(ActionDef a, IReadOnlySet<string> machines)
         {
             var performing = binders.Where(b => b.CanPerform(a)).ToList();
@@ -199,13 +232,22 @@ public sealed class ModelObligations
                 var t = _transitions[o.Key];
                 var a = Def(t.Machine, t.Action);
                 if (a.Follows) return $"{a.Machine}.{a.Name} follows by itself, and no binder that gets to what it follows observes all that changes";
-                return Action(a, Changed(a, Semantics.Touches(Model, a, t.From), t));
+                var changed = Changed(a, Semantics.Touches(Model, a, t.From), t);
+                // As the binder has it: in a configuration the part that serves the action says whether it has a surface.
+                return spaces.Where(s => s.Binder.CanPerform(a) && changed.All(s.Binder.CanObserve)).ToList() is { Count: > 0 } able
+                       && able.All(s => !Semantics.HasSurface(s.Model.Machine(a.Machine).Actions.First(x => x.SameAs(a)), t.From, s.Binder.Adapter))
+                    ? $"the model gives it no surface on {string.Join(", ", able.Select(s => $"'{s.Binder.Adapter}'"))}"
+                    : Action(a, changed);
             case ObligationKind.Refusal:
                 var p = _refusals[o.Key];
                 return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(Model, p.Step.Action));
             case ObligationKind.Wait:
                 var held = _waits[o.Key].Step.Action;
                 return Action(held, Semantics.Touches(Model, held));
+            case ObligationKind.Pair:
+                var both = _pairs.Value[o.Key];
+                var lacks = new[] { both.First, both.Second }.Select(e => new Obligation(ObligationKind.Transition, LocalTransition.Of(Model, e.From, e.Step).ToString())).FirstOrDefault(x => !spaces.Any(s => s.CanCheck(x)));
+                return lacks == null ? "no binder that performs both gets from the one to the other" : $"{lacks.Key}: {WhyNot(lacks, spaces)}";
             case ObligationKind.Param:
                 var of = Model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
                 return Action(of, Changed(of, Semantics.Touches(Model, of)));
@@ -224,11 +266,17 @@ public sealed class ModelObligations
 /// </summary>
 public sealed class Placement
 {
-    public Model.Model Model { get; }
+    /// <summary>All there is to place, whatever the level asks of it.</summary>
+    public ModelObligations Of { get; }
+
+    public Model.Model Model => Of.Model;
     public BinderFile File { get; }
     public IReadOnlyList<BinderSpace> Binders { get; }
     public IReadOnlyList<Placed> Obligations { get; }
     public IReadOnlyList<Wiring> Wirings { get; }
+
+    /// <summary>The level this is, when the model names levels: then the one binder here has to show all that is asked there.</summary>
+    public string? Level { get; }
 
     /// <summary>Some exploration stopped at the state limit: what lies past it is not in the report.</summary>
     public bool Truncated { get; }
@@ -243,7 +291,7 @@ public sealed class Placement
     /// <param name="of">What there is to place. Several placements of one model share it, so the model is explored once.</param>
     public Placement(ModelObligations of, BinderFile file)
     {
-        Model = of.Model;
+        Of = of;
         File = file;
         Binders = [.. file.Binders.Select(b => new BinderSpace(b, Model))];
         Truncated = of.Truncated || Binders.Any(b => b.Space.Truncated);
@@ -257,9 +305,10 @@ public sealed class Placement
                 start = Binders.ToList().FindIndex(b => b.Binder.Name == rule.At);
             }
             if (Binders.Skip(start).FirstOrDefault(b => b.CanCheck(o)) is { } at) return new Placed(o, at);
-            return new Placed(o, null, start > 0 && Binders.Any(b => b.CanCheck(o)) ? $"a place rule puts it at '{Binders[start].Binder.Name}', and no binder from there on gets to it" : of.WhyNot(o, file.Binders));
+            return new Placed(o, null, start > 0 && Binders.Any(b => b.CanCheck(o)) ? $"a place rule puts it at '{Binders[start].Binder.Name}', and no binder from there on gets to it" : of.WhyNot(o, Binders));
         }
-        Obligations = [.. of.All.Select(Place)];
+        Level = file.Binders is [var only] ? file.LevelOf(only) : null;
+        Obligations = [.. (Level == null ? of.All : of.At(Level)).Select(Place)];
         IdleRules = [.. file.Rules.Where(r => !used.Contains(r))];
         Wirings = [.. Binders.Skip(1).SelectMany(Wire)];
     }

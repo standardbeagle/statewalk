@@ -77,6 +77,8 @@ public sealed class Coverage
     public HashSet<string> Refusals { get; } = [];
     /// <summary>Refusal probes the driver answered <c>unsupported</c>.</summary>
     public HashSet<string> Unsupported { get; } = [];
+    /// <summary>What the driver said when it answered an attempt <c>unsupported</c>, by <see cref="Binders.Obligation.Id"/>.</summary>
+    public Dictionary<string, string> UnsupportedWhy { get; } = new(StringComparer.Ordinal);
     /// <summary>Attempts the product left waiting, as the model says, and that changed nothing.</summary>
     public HashSet<string> Waits { get; } = [];
     /// <summary>The same the driver answered <c>unsupported</c>.</summary>
@@ -301,6 +303,7 @@ public sealed class Coverage
         Refusals.UnionWith(other.Refusals);
         Unsupported.UnionWith(other.Unsupported);
         UnsupportedSteps.UnionWith(other.UnsupportedSteps);
+        foreach (var (id, why) in other.UnsupportedWhy) UnsupportedWhy.TryAdd(id, why);
         Waits.UnionWith(other.Waits);
         WaitsUnsupported.UnionWith(other.WaitsUnsupported);
         NoRoute.UnionWith(other.NoRoute);

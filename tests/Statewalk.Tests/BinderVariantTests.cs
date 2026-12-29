@@ -305,7 +305,7 @@ public class BinderVariantCliTests : IDisposable
     public BinderVariantCliTests()
     {
         _model = Path.Combine(_dir, "order.kdl");
-        File.WriteAllText(_model, File.ReadAllText(Models.Sample("samples/order/order.kdl")) + "\nvariant \"no-way-back\" expect=\"deadlock\" {\n    change \"Order.draft\" { creates #null; }\n    remove \"Order.revise\"\n    remove \"Order.cancel\" \"move\" from=\"Rejected\"\n}\n");
+        File.WriteAllText(_model, Models.OrderWithoutLevels + "\nvariant \"no-way-back\" expect=\"deadlock\" {\n    change \"Order.draft\" { creates #null; }\n    remove \"Order.revise\"\n    remove \"Order.cancel\" \"move\" from=\"Rejected\"\n}\n");
         _driver = "dotnet " + Path.Combine(Models.RepoRoot, "samples", "order", "Order.Driver", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Order.Driver.dll");
     }
 

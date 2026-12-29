@@ -172,6 +172,19 @@ checked like any other.
 no route, allowed steps the driver cannot perform and codes the adapter cannot see are each listed
 separately: they were not checked.
 
+## Levels
+
+One model runs through the classes, the API and the UI, each with a driver of its own. The same step at each level gives the same
+answer or a fault, and because a level is built on the one below it, the lowest that disagrees is where the fault first shows.
+
+- **The model names its levels**, so forgetting one is an error and not a gap nobody sees.
+- **A level is a binder placed alone.** What it can reach, why it cannot reach the rest and what its run showed are worked out as for any
+  binder ([docs/design/binders.md](docs/design/binders.md)). Evidence never crosses levels: an API that is right says nothing about the page.
+- **The depth is fixed.** Classes and API are asked for all moves, pairs and refusals, the UI for each move and each refusal once: a page is slow, and
+  which orders are allowed is decided below it.
+- **Nothing is left out unsaid.** Whatever did not run at a level is in the report with its reason: the model gives a role no route or a move no surface there,
+  no binder performs the action, or the driver answered `unsupported` and said why.
+
 ## The integrity rule: bindings belong to the grader
 
 A driver's bindings decide what "perform approve" and "observe o1" mean. A driver written by the people

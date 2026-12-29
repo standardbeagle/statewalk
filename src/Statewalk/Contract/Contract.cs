@@ -19,6 +19,7 @@ public static class ContractView
         var sb = new StringBuilder();
         sb.AppendLine($"contract: {model.Name}{(model.Fixture == null ? "" : $" (fixture {model.Fixture})")}");
         sb.AppendLine($"kind: {model.KindName}");
+        if (model.Levels.Count > 0) sb.AppendLine($"levels: {string.Join(", ", model.Levels)}");
         if (model.Actors.Count > 0) sb.AppendLine($"actors: {string.Join(", ", model.Actors.Select(a => $"{a.Name} ({a.Role})"))}");
         foreach (var m in model.Machines)
         {
@@ -239,6 +240,7 @@ public static class ContractView
                 .Select(i => (JsonNode?)new JsonObject { ["name"] = i.Name, ["text"] = i.Text }).ToArray()),
         };
         // Only where there is one: any other contract keeps the shape it always had.
+        if (model.Levels.Count > 0) contract["levels"] = Arr(model.Levels);
         if (model.Eventually.Count > 0)
             contract["eventually"] = new JsonArray(model.Eventually.Select(e => (JsonNode?)new JsonObject { ["name"] = e.Name, ["text"] = e.Text, ["within"] = e.Within }).ToArray());
         return contract;

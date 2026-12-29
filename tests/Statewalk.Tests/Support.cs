@@ -18,6 +18,12 @@ public static class Models
 
     public static string Sample(string relative) => Path.Combine(RepoRoot, relative);
 
+    /// <summary>The order sample as a model that names no levels: a concept can name none, and one binder of a file is then enough.</summary>
+    public static string OrderWithoutLevels => File.ReadAllText(Sample("samples/order/order.kdl")).Replace("levels \"classes\" \"api\" \"ui\"\n", "");
+
+    /// <summary>The order sample's driver, as this build made it.</summary>
+    public static string OrderDriver => Path.Combine(RepoRoot, "samples", "order", "Order.Driver", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Order.Driver.dll").Replace('\\', '/');
+
     /// <summary>An invitation lifecycle with a cross-machine effect, a machine-wide effect, a guard, a creating and an environment action.</summary>
     public const string Invitation = """
         model "invite"

@@ -220,6 +220,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         }
         ctx.Transitions = LocalTransition.All(model, before, step);
         ctx.Attempting = [.. ctx.Transitions.Select(x => Obligation.IdOf(ObligationKind.Transition, x.ToString())), .. ParamIds(step, args)];
+        // Two steps in a row are asked for only at the levels a model names.
+        if (model.Levels.Count > 0 && ctx.LastTransition is { } last) ctx.Attempting.Add(Obligation.IdOf(ObligationKind.Pair, BinderSpace.PairKey(last, ctx.Transitions[0])));
         var reply = await driver.SendAsync(PerformRequest(before, step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
@@ -305,7 +307,11 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             case "waiting":
                 throw new Stop(Outcome.Failed, "waited", $"the product waits at {probe.Step}, which the model has it refuse ({probe.Reason}: {Why(probe, world)})", world, probe.Step, true);
             case "unsupported":
-                if (!ctx.Replaying) coverage.Unsupported.Add(probe.Key);
+                if (!ctx.Replaying)
+                {
+                    coverage.Unsupported.Add(probe.Key);
+                    if (reply.Message != null) coverage.UnsupportedWhy.TryAdd(Obligation.IdOf(ObligationKind.Refusal, probe.Key), reply.Message);
+                }
                 // Nothing was attempted, so nothing changed and nothing was learned: the attempt is listed as
                 // not checked on the result and in the coverage, and the scenario goes on.
                 if (fromScenario && !ctx.Replaying) ctx.NotChecked.Add($"{probe.Step}: {reply.Message}");
@@ -351,6 +357,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 if (!ctx.Replaying)
                 {
                     coverage.WaitsUnsupported.Add(probe.Key);
+                    if (reply.Message != null) coverage.UnsupportedWhy.TryAdd(Obligation.IdOf(ObligationKind.Wait, probe.Key), reply.Message);
                     ctx.NotChecked.Add($"{step}: {reply.Message}");
                 }
                 return;
