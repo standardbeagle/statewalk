@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Statewalk.Driver;
 using Statewalk.Engine;
@@ -158,6 +159,109 @@ public class JobsTests
         Assert.Equal(scenarios.Select(s => s.Name), Opened(four.Log));
         // Refusal probes are claimed once per run across workers, so coverage is the serial run's.
         Assert.Equal(serialCoverage.Json(space), four.Run.Coverage.Json(space));
+    }
+
+    /// <summary>Many actions, each with a parameter its guard reads: what a run first asks of them is worked out by whichever worker comes first.</summary>
+    private static Model.Model Fresh() => Models.Load($$"""
+        model "box"
+        actor "ann" role="user"
+        machine "Box" {
+            state "Open" initial=#true
+            state "Closed" terminal=#true
+            instance "box"
+            field "left" type="int" min=0 max=8 initial=5
+            action "close" {
+                move from="Open" to="Closed"
+                roles "user"
+            }
+        {{string.Concat(Enumerable.Range(1, 30).Select(n => $$"""
+            action "take{{n}}" {
+                param "size" type="int" min=1 max=8 default=1
+                move from="Open" to="Open"
+                roles "user"
+                requires "size <= left"
+            }
+
+        """))}}
+        }
+        """);
+
+    [Fact]
+    public async Task Many_drivers_on_a_model_nothing_has_asked_yet_make_the_probes_of_one()
+    {
+        const int workers = 8;
+        var scenarios = Parse(string.Join("\n", Enumerable.Range(0, workers).Select(i => $"Scenario: s{i}\n  Do close on box as ann")));
+        async Task<(List<string> Sent, List<string> Refusals)> Run(int jobs)
+        {
+            // Read anew each time, so that no earlier run has filled what it keeps.
+            var model = Fresh();
+            var sent = new ConcurrentQueue<string>();
+            var together = new Together(jobs);
+            var drivers = Enumerable.Range(0, jobs).Select(_ => (IDriver)new Recording(new ModelFake(model), together, sent)).ToList();
+            var run = await new ScenarioScheduler(model, new RunOptions { Refusals = true }, new StringWriter()).RunAsync(scenarios, drivers, null);
+            Assert.All(run.Results, r => Assert.Equal(Outcome.Passed, r.Outcome));
+            return ([.. sent.Order(StringComparer.Ordinal)], [.. run.Coverage.Refusals.Order(StringComparer.Ordinal)]);
+        }
+
+        var one = await Run(1);
+        // Every size over 5 of every action, tried once in the run, beside each scenario's own step.
+        Assert.Equal(30 * 3, one.Sent.Count(s => s.StartsWith("take", StringComparison.Ordinal) && Regex.IsMatch(s, "size=(6|7|8)$")));
+        for (var round = 0; round < 40; round++)
+        {
+            var many = await Run(workers);
+            Assert.Equal(one.Sent, many.Sent);
+            Assert.Equal(one.Refusals, many.Refusals);
+        }
+    }
+
+    [Fact]
+    public async Task Whoever_asks_first_everybody_gets_the_same_bindings()
+    {
+        // Refusals tells the first attempt from the others by identity, so equal lists are not enough.
+        for (var round = 0; round < 20; round++)
+        {
+            var model = Fresh();
+            var takes = model.Actions.Where(a => a.Name != "close").ToList();
+            using var start = new Barrier(8);
+            var seen = await Task.WhenAll(Enumerable.Range(0, start.ParticipantCount).Select(_ => Task.Factory.StartNew(() =>
+            {
+                start.SignalAndWait();
+                return takes.Select(model.Bindings).ToList();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+            for (var a = 0; a < takes.Count; a++) Assert.All(seen, s => Assert.Same(seen[0][a], s[a]));
+        }
+    }
+
+    /// <summary>Completes once so many have come to it.</summary>
+    private sealed class Together(int count)
+    {
+        private readonly TaskCompletionSource _all = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _waiting = count;
+
+        public Task Arrive()
+        {
+            if (Interlocked.Decrement(ref _waiting) == 0) _all.TrySetResult();
+            return _all.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+    }
+
+    /// <summary>Holds its first observe, which the first probes follow, until every driver has one, and notes each action it is sent.</summary>
+    private sealed class Recording(IDriver inner, Together together, ConcurrentQueue<string> sent) : IDriver
+    {
+        private bool _arrived;
+
+        public async Task<Reply> SendAsync(Request request, CancellationToken ct = default)
+        {
+            if (request.Op == "observe" && !_arrived)
+            {
+                _arrived = true;
+                await together.Arrive();
+            }
+            if (request.Action != null) sent.Enqueue($"{request.Action} {string.Join(" ", (request.Args ?? []).Select(a => $"{a.Key}={a.Value}"))}");
+            return await inner.SendAsync(request, ct);
+        }
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 
     /// <summary>Holds the first reset until <c>release</c> completes.</summary>
