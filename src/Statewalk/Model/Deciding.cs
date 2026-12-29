@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace Statewalk.Model;
 
 /// <summary>
@@ -9,7 +11,8 @@ internal sealed class Deciding
     private readonly Model _model;
     private readonly HashSet<(string Machine, string Field)> _fields = [];
     private readonly Dictionary<(string Machine, string Action), IReadOnlyList<ParamDef>> _params = [];
-    private readonly Dictionary<(string Machine, string Action), IReadOnlyList<ActionDef>> _bindings = [];
+    /// <summary>Filled as actions are asked for, by every worker of a run: whoever comes first, all get the one list (<see cref="Engine.Refusals"/> compares by identity).</summary>
+    private readonly ConcurrentDictionary<(string Machine, string Action), IReadOnlyList<ActionDef>> _bindings = new();
     private readonly HashSet<(string Machine, string Action)> _byActor = [];
 
     public bool Any { get; }
@@ -77,7 +80,7 @@ internal sealed class Deciding
         // Those who may come first: a refusal that has nothing to do with who asks is tried with the first.
         IEnumerable<List<(string, object)>> all = ReadsActor(a) ? _model.Actors.OrderBy(x => a.AllowsRole(x.Role) ? 0 : 1).Select(x => new List<(string, object)> { (ActionDef.Actor, x.Name) }) : [[]];
         foreach (var p in ps) all = all.SelectMany(sofar => ValuesOf(p).Select(v => sofar.Append((p.Name, v)).ToList()));
-        return _bindings[(a.Machine, a.Name)] = [.. all.Select(v => a with { Bound = new ArgValues(v) })];
+        return _bindings.GetOrAdd((a.Machine, a.Name), [.. all.Select(v => a with { Bound = new ArgValues(v) })]);
     }
 
     /// <summary>Every value of a parameter that decides something: which one matters is for the model to say, not for a sample.</summary>

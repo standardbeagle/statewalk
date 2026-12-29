@@ -10,6 +10,8 @@
 - **What a driver says with `unsupported` is kept.** The note of such a row in `place` was `the driver answered unsupported` and now goes on with the driver's message, which is
   in the coverage file as `unsupportedWhy`.
 - `samples/order` runs at all three levels, with a fault to switch on in each.
+- **`run --refusals --jobs N` no longer crashes on a model whose parameters decide something.** Its workers filled one unguarded cache of the model at the same time, which could
+  end the run with "Operations that change non-concurrent collections must have exclusive access".
 
 ## 1.9.0 (2026-12-29)
 

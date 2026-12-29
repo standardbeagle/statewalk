@@ -420,6 +420,7 @@ public sealed record Model(
     /// <summary>Whether a rule of that name can break: an invariant, or what must come true in the end.</summary>
     public bool HasRule(string name) => Invariants.Any(i => i.Name == name) || Eventually.Any(e => e.Name == name);
 
+    // Made when first asked for. The workers of a run share the model, so whoever comes first, all get the one that was kept.
     private Dictionary<string, int>? _instanceIndex;
     private Dictionary<(string, string), int>? _slotIndex;
 
@@ -453,7 +454,7 @@ public sealed record Model(
     /// Settled when the model is read, and kept by every copy of it with fewer actions or rules (what one binder performs):
     /// a step means the same in all of them.
     /// </summary>
-    private Deciding Deciding => _deciding ??= new Deciding(this);
+    private Deciding Deciding => _deciding ?? LazyInitializer.EnsureInitialized(ref _deciding, () => new Deciding(this));
 
     /// <summary>
     /// Whether data decides what happens: a guard, a case, a view or an eventually reads a field or a parameter, or a field
@@ -486,15 +487,15 @@ public sealed record Model(
 
     public int IndexOf(string instance)
     {
-        _instanceIndex ??= Instances.Select((inst, i) => (inst.Name, i)).ToDictionary(p => p.Name, p => p.i, StringComparer.Ordinal);
-        return _instanceIndex.TryGetValue(instance, out var i) ? i : -1;
+        var index = _instanceIndex ?? LazyInitializer.EnsureInitialized(ref _instanceIndex, () => Instances.Select((inst, i) => (inst.Name, i)).ToDictionary(p => p.Name, p => p.i, StringComparer.Ordinal));
+        return index.TryGetValue(instance, out var i) ? i : -1;
     }
 
     /// <summary>The data slot of an instance's field, or -1.</summary>
     public int SlotOf(string instance, string field)
     {
-        _slotIndex ??= DataSlots.Select((s, i) => (s, i)).ToDictionary(p => (p.s.Instance.Name, p.s.Field.Name), p => p.i);
-        return _slotIndex.TryGetValue((instance, field), out var i) ? i : -1;
+        var index = _slotIndex ?? LazyInitializer.EnsureInitialized(ref _slotIndex, () => DataSlots.Select((s, i) => (s, i)).ToDictionary(p => (p.s.Instance.Name, p.s.Field.Name), p => p.i));
+        return index.TryGetValue((instance, field), out var i) ? i : -1;
     }
 
     public ActorDef? Actor(string name) => Actors.FirstOrDefault(a => a.Name == name);
