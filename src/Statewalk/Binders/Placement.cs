@@ -147,6 +147,77 @@ public sealed record Placed(Obligation Obligation, BinderSpace? At, string? Why 
 /// </summary>
 public sealed record Wiring(BinderSpace At, string Action, bool Refused, Obligation? Obligation);
 
+/// <summary>All that a model says a run has to show, whichever binder shows it.</summary>
+public sealed class ModelObligations
+{
+    private readonly StateSpace _space;
+    private readonly Dictionary<string, LocalTransition> _transitions;
+    private readonly Dictionary<string, Probe> _refusals, _waits;
+
+    public Model.Model Model { get; }
+    public IReadOnlyList<Obligation> All { get; }
+
+    /// <summary>The exploration stopped at the state limit: what lies past it is not listed.</summary>
+    public bool Truncated => _space.Truncated;
+
+    public ModelObligations(Model.Model model)
+    {
+        Model = model;
+        _space = StateSpace.Explore(model);
+        _transitions = _space.LocalTransitions().ToDictionary(t => t.ToString(), StringComparer.Ordinal);
+        _refusals = Coverage.RefusalProbes(_space).ToDictionary(p => p.Key, StringComparer.Ordinal);
+        _waits = Coverage.WaitProbes(_space).ToDictionary(p => p.Key, StringComparer.Ordinal);
+        All =
+        [
+            .. _transitions.Keys.Select(k => new Obligation(ObligationKind.Transition, k)),
+            .. _refusals.Values.Select(p => new Obligation(ObligationKind.Refusal, p.Key, p.Reason, p.ExpectedCode())),
+            .. Coverage.ParamTargets(model).Select(k => new Obligation(ObligationKind.Param, k)),
+            .. _waits.Keys.Select(k => new Obligation(ObligationKind.Wait, k)),
+            .. model.Invariants.Select(i => new Obligation(ObligationKind.Invariant, i.Name)),
+        ];
+    }
+
+    /// <summary>Why none of these binders can check the obligation.</summary>
+    public string WhyNot(Obligation o, IReadOnlyList<BinderDef> binders)
+    {
+        string Action(ActionDef a, IReadOnlySet<string> machines)
+        {
+            var performing = binders.Where(b => b.CanPerform(a)).ToList();
+            if (performing.Count == 0) return $"no binder performs {a.Machine}.{a.Name}";
+            return performing.Any(b => machines.All(b.CanObserve))
+                ? $"no binder that performs {a.Machine}.{a.Name} gets there"
+                : $"no binder performs {a.Machine}.{a.Name} and observes {string.Join(", ", machines.Order(StringComparer.Ordinal))}";
+        }
+        // With what follows it, wherever the action (or this transition of it) is taken.
+        HashSet<string> Changed(ActionDef a, HashSet<string> own, LocalTransition? only = null) => !Model.HasFollows ? own :
+            [.. own, .. _space.Edges.Where(e => e.Step.Action == a && (only == null || LocalTransition.Of(Model, e.From, e.Step) == only))
+                .SelectMany(e => Semantics.Touches(Model, Semantics.Take(Model, e.From, e.Step.Action, e.Step.Instance)))];
+        ActionDef Def(string machine, string action) => Model.Machine(machine).Actions.First(a => a.Name == action);
+        switch (o.Kind)
+        {
+            case ObligationKind.Transition:
+                var t = _transitions[o.Key];
+                var a = Def(t.Machine, t.Action);
+                if (a.Follows) return $"{a.Machine}.{a.Name} follows by itself, and no binder that gets to what it follows observes all that changes";
+                return Action(a, Changed(a, Semantics.Touches(Model, a, t.From), t));
+            case ObligationKind.Refusal:
+                var p = _refusals[o.Key];
+                return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(Model, p.Step.Action));
+            case ObligationKind.Wait:
+                var held = _waits[o.Key].Step.Action;
+                return Action(held, Semantics.Touches(Model, held));
+            case ObligationKind.Param:
+                var of = Model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
+                return Action(of, Changed(of, Semantics.Touches(Model, of)));
+            default:
+                var reads = Model.Invariants.First(i => i.Name == o.Key).Reads(Model);
+                return binders.Any(b => reads.All(b.CanObserve))
+                    ? "no binder that observes what it reads does anything to it"
+                    : $"no binder observes {string.Join(", ", reads.Order(StringComparer.Ordinal))}";
+        }
+    }
+}
+
 /// <summary>
 /// Which binder checks what. Each obligation goes to the first binder of the file that can check it, so a fault that
 /// does not exist in domain code moves to the next binder by itself: the domain's binder does not list the action.
@@ -165,57 +236,17 @@ public sealed class Placement
     /// <summary>The place rules that decide nothing: no obligation is like that, or an earlier rule takes them all.</summary>
     public IReadOnlyList<PlaceRule> IdleRules { get; }
 
-    public Placement(Model.Model model, BinderFile file)
+    public Placement(Model.Model model, BinderFile file) : this(new ModelObligations(model), file)
     {
-        Model = model;
+    }
+
+    /// <param name="of">What there is to place. Several placements of one model share it, so the model is explored once.</param>
+    public Placement(ModelObligations of, BinderFile file)
+    {
+        Model = of.Model;
         File = file;
-        Binders = [.. file.Binders.Select(b => new BinderSpace(b, model))];
-        var space = StateSpace.Explore(model);
-        Truncated = space.Truncated || Binders.Any(b => b.Space.Truncated);
-        var transitions = space.LocalTransitions().ToDictionary(t => t.ToString(), StringComparer.Ordinal);
-        var refusals = Coverage.RefusalProbes(space).ToDictionary(p => p.Key, StringComparer.Ordinal);
-
-        var waits = Coverage.WaitProbes(space).ToDictionary(p => p.Key, StringComparer.Ordinal);
-
-        string WhyNot(Obligation o)
-        {
-            string Action(ActionDef a, IReadOnlySet<string> machines)
-            {
-                var performing = file.Binders.Where(b => b.CanPerform(a)).ToList();
-                if (performing.Count == 0) return $"no binder performs {a.Machine}.{a.Name}";
-                return performing.Any(b => machines.All(b.CanObserve))
-                    ? $"no binder that performs {a.Machine}.{a.Name} gets there"
-                    : $"no binder performs {a.Machine}.{a.Name} and observes {string.Join(", ", machines.Order(StringComparer.Ordinal))}";
-            }
-            // With what follows it, wherever the action (or this transition of it) is taken.
-            HashSet<string> Changed(ActionDef a, HashSet<string> own, LocalTransition? only = null) => !model.HasFollows ? own :
-                [.. own, .. space.Edges.Where(e => e.Step.Action == a && (only == null || LocalTransition.Of(model, e.From, e.Step) == only))
-                    .SelectMany(e => Semantics.Touches(model, Semantics.Take(model, e.From, e.Step.Action, e.Step.Instance)))];
-            ActionDef Def(string machine, string action) => model.Machine(machine).Actions.First(a => a.Name == action);
-            switch (o.Kind)
-            {
-                case ObligationKind.Transition:
-                    var t = transitions[o.Key];
-                    var a = Def(t.Machine, t.Action);
-                    if (a.Follows) return $"{a.Machine}.{a.Name} follows by itself, and no binder that gets to what it follows observes all that changes";
-                    return Action(a, Changed(a, Semantics.Touches(model, a, t.From), t));
-                case ObligationKind.Refusal:
-                    var p = refusals[o.Key];
-                    return p.NoRoute ? $"the model gives role '{p.Role}' no route to it" : Action(p.Step.Action, Semantics.Touches(model, p.Step.Action));
-                case ObligationKind.Wait:
-                    var held = waits[o.Key].Step.Action;
-                    return Action(held, Semantics.Touches(model, held));
-                case ObligationKind.Param:
-                    var of = model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
-                    return Action(of, Changed(of, Semantics.Touches(model, of)));
-                default:
-                    var reads = model.Invariants.First(i => i.Name == o.Key).Reads(model);
-                    return file.Binders.Any(b => reads.All(b.CanObserve))
-                        ? "no binder that observes what it reads does anything to it"
-                        : $"no binder observes {string.Join(", ", reads.Order(StringComparer.Ordinal))}";
-            }
-        }
-
+        Binders = [.. file.Binders.Select(b => new BinderSpace(b, Model))];
+        Truncated = of.Truncated || Binders.Any(b => b.Space.Truncated);
         var used = new HashSet<PlaceRule>();
         Placed Place(Obligation o)
         {
@@ -226,15 +257,9 @@ public sealed class Placement
                 start = Binders.ToList().FindIndex(b => b.Binder.Name == rule.At);
             }
             if (Binders.Skip(start).FirstOrDefault(b => b.CanCheck(o)) is { } at) return new Placed(o, at);
-            return new Placed(o, null, start > 0 && Binders.Any(b => b.CanCheck(o)) ? $"a place rule puts it at '{Binders[start].Binder.Name}', and no binder from there on gets to it" : WhyNot(o));
+            return new Placed(o, null, start > 0 && Binders.Any(b => b.CanCheck(o)) ? $"a place rule puts it at '{Binders[start].Binder.Name}', and no binder from there on gets to it" : of.WhyNot(o, file.Binders));
         }
-
-        var all = transitions.Keys.Select(k => new Obligation(ObligationKind.Transition, k))
-            .Concat(refusals.Values.Select(p => new Obligation(ObligationKind.Refusal, p.Key, p.Reason, p.ExpectedCode())))
-            .Concat(Coverage.ParamTargets(model).Select(k => new Obligation(ObligationKind.Param, k)))
-            .Concat(waits.Keys.Select(k => new Obligation(ObligationKind.Wait, k)))
-            .Concat(model.Invariants.Select(i => new Obligation(ObligationKind.Invariant, i.Name)));
-        Obligations = [.. all.Select(Place)];
+        Obligations = [.. of.All.Select(Place)];
         IdleRules = [.. file.Rules.Where(r => !used.Contains(r))];
         Wirings = [.. Binders.Skip(1).SelectMany(Wire)];
     }
