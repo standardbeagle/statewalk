@@ -206,6 +206,19 @@ JVM. It reports each invariant violation and deadlock with the shortest trace TL
 `check` covers the same ground and should agree with TLC's distinct-state count; TLC is the independent
 second opinion.
 
+## Large drivers
+
+A driver translates. Whatever else it does is work the application left to it: it remembers or infers a state the application
+does not name, waits for or moves a time the application does not expose, or stands in for a part it cannot do without. A
+driver's size is therefore a measure of the application, and `testability` reports it as a finding about the application.
+
+- **It is never a verdict.** A large driver may test perfectly well, so no exit code depends on its size. A limit that failed
+  would be met by moving code into helpers, which hides the finding and leaves the application as it was.
+- **It is counted by driver, not by file.** One file may hold several.
+- **The reasons are signs in the text of the source**, found without compiling it: a driver may be in any language and need not build
+  where statewalk runs. A sign says where to look. A person decides whether the application should take that work over.
+- **The driver does not report its own size.** The source is named on the command line, so the protocol stays about the product.
+
 ## What it does not do (yet)
 
 - **Unbounded data.** Model checking tries boundary values, not every value, and stops at each field's
