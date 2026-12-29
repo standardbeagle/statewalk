@@ -56,7 +56,7 @@ public sealed record Pass(IReadOnlyDictionary<string, string> Cast, int Row, Jso
                 problems.Add($"{Where(name)}: the model has no such field or param (a name for the driver alone has no dot)");
         }
         if (problems.Count > 0) throw new ModelException(problems);
-        var made = new Model.Model(model.Name, model.Fixture, machines, model.Actors, model.Invariants, model.SourceFile) { Kind = model.Kind, Eventually = model.Eventually, Variants = model.Variants };
+        var made = new Model.Model(model.Name, model.Fixture, machines, model.Actors, model.Invariants, model.SourceFile) { Kind = model.Kind, Levels = model.Levels, Eventually = model.Eventually, Variants = model.Variants };
         // What a record starts with can make data decide that did not before, so the row's model is held to all that a model read from a file is.
         return ModelLoader.ProblemsOf(made) is { Count: > 0 } wrong ? throw new ModelException([.. wrong.Select(p => $"row {Row}: {p}")]) : made;
     }

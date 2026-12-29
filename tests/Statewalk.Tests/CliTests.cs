@@ -233,7 +233,7 @@ public class CliTests : IDisposable
     [InlineData("concept", " kind=\"concept\"")]
     public async Task Every_command_reports_the_kind_of_its_model(string kind, string said)
     {
-        var order = await File.ReadAllTextAsync(Models.Sample("samples/order/order.kdl"));
+        var order = Models.OrderWithoutLevels;
         var model = Write("order.kdl", order.Replace("model \"order\"", $"model \"order\"{said}"));
         var binders = Write("binders.kdl", "binder \"api\" driver=\"exit 9\" { performs \"Order.*\"; observes \"Order\"; }\n");
         var trace = Write("t.jsonl", """{"sees": ["Order.*", "Order"]}""" + "\n");
@@ -265,7 +265,7 @@ public class CliTests : IDisposable
     [InlineData("concept", "concept model: ")]
     public async Task A_run_against_a_driver_reports_the_kind_in_text_json_and_junit(string kind, string says)
     {
-        var order = await File.ReadAllTextAsync(Models.Sample("samples/order/order.kdl"));
+        var order = Models.OrderWithoutLevels;
         var model = Write("order.kdl", order.Replace("model \"order\"", $"model \"order\" kind=\"{kind}\""));
         var scenarios = Write("s.feature", "Scenario: x\n  Do draft on o1 as cara\n");
         var junit = Path.Combine(_dir, "junit.xml");

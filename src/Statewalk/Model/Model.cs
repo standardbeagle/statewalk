@@ -380,6 +380,20 @@ public enum ModelKind
     Concept,
 }
 
+/// <summary>
+/// The levels of an application that one model can run through, lowest first: each is built on the one before it, so the first at which the
+/// product differs from the model is where a fault is.
+/// </summary>
+public static class Level
+{
+    public const string Classes = "classes", Api = "api", Ui = "ui";
+
+    public static readonly IReadOnlyList<string> All = [Classes, Api, Ui];
+
+    /// <summary>How much of the model runs there. A user interface is slow, and shows few refusals.</summary>
+    public static string Depth(string level) => level == Ui ? "every move once, and the refusals a user can see" : "every move, every pair of moves and every refusal";
+}
+
 /// <summary>A typed model of one or more lifecycles: the single source the checks, exports and runner read.</summary>
 public sealed record Model(
     string Name,
@@ -394,6 +408,9 @@ public sealed record Model(
 
     /// <summary>The kind as the model language and the JSON write it.</summary>
     public string KindName => Kind == ModelKind.Concept ? "concept" : "application";
+
+    /// <summary>The <see cref="Level"/>s the model has to run at, lowest first; empty when each obligation is checked once, wherever that is cheapest.</summary>
+    public IReadOnlyList<string> Levels { get; init; } = [];
 
     /// <summary>The variants the model's file declares; none on a variant itself.</summary>
     public IReadOnlyList<VariantDef> Variants { get; init; } = [];

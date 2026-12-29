@@ -16,6 +16,9 @@ public sealed record BinderDef(string Name, string Driver, string? Adapter, IRea
     /// <summary>For a configuration, the binders it is made of, in order; empty for a binder with a driver of its own.</summary>
     public IReadOnlyList<PartUse> Parts { get; init; } = [];
 
+    /// <summary>The <see cref="Level"/> it says it is at (<c>level=</c>); null when its name has to tell (<see cref="BinderFile.AtLevel"/>).</summary>
+    public string? Level { get; init; }
+
     public bool IsConfiguration => Parts.Count > 0;
 
     /// <summary>Of everything that decides what a run of it shows; the order names stand in does not.</summary>
@@ -78,14 +81,27 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
     /// <summary>The rows of data every scenario runs with.</summary>
     public IReadOnlyList<System.Text.Json.Nodes.JsonObject> Rows { get; init; } = [];
 
+    /// <summary>The levels the model names, lowest first, and who is at each; empty for a model that names none.</summary>
+    public IReadOnlyList<(string Level, BinderDef Binder)> Levels { get; init; } = [];
+
+    /// <summary>Which level a binder is, of those the model names; null when it is none of them.</summary>
+    public string? LevelOf(BinderDef b) => Levels.FirstOrDefault(l => l.Binder.Name == b.Name).Level;
+
+    /// <summary>The binders a model with levels has no use for: at none of them, and part of nothing that is.</summary>
+    public IEnumerable<BinderDef> BesideTheLevels => Levels.Count == 0 ? [] : Binders.Where(b => LevelOf(b) == null && !Levels.Any(l => l.Binder.Parts.Any(p => p.Binder.Name == b.Name)));
+
+    /// <summary>Who says that it is at that level or, when nobody does, who is called like it.</summary>
+    private static BinderDef? AtLevel(IReadOnlyList<BinderDef> binders, string level) => binders.FirstOrDefault(b => b.Level == level) ?? binders.FirstOrDefault(b => b.Level == null && b.Name == level);
+
     /// <summary>
-    /// What is placed apart: the binders that are nobody's part, cheapest first, and each configuration alone. What one
-    /// configuration showed says nothing about another.
+    /// What is placed apart: each level alone when the model names levels. Otherwise the binders that are nobody's part, cheapest first, and
+    /// each configuration alone. What one level or configuration showed says nothing about another.
     /// </summary>
     public IReadOnlyList<BinderFile> Groups
     {
         get
         {
+            if (Levels.Count > 0) return [.. Levels.Select(l => Alone(l.Binder))];
             var plain = Binders.Where(b => !b.IsConfiguration && !Binders.Any(c => c.Parts.Any(p => p.Binder.Name == b.Name))).ToList();
             return [.. plain.Count == 0 ? [] : new[] { this with { Binders = plain } }, .. Binders.Where(b => b.IsConfiguration).Select(Alone)];
         }
@@ -164,8 +180,17 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             if (binders.FirstOrDefault(b => b.Name == r.At) is not { } at) Problem(n, $"place: at names '{r.At}', which is no binder of this file");
             else if (at.IsConfiguration || binders.Any(b => b.Parts.Any(p => p.Binder.Name == r.At)))
                 Problem(n, $"place: at names '{r.At}', {(at.IsConfiguration ? "a configuration" : "which is part of a configuration")}: each configuration answers for all it can reach, so nothing is placed at one");
+        foreach (var n in nodes.Where(n => n.Name is "binder" or "configuration" && n.Prop("level") is { } l && nodes.First(x => x.Prop("level") == l) != n))
+            Problem(n, $"level '{n.Prop("level")}' has a binder already ('{nodes.First(x => x.Prop("level") == n.Prop("level")).Arg(0)}'): join the two in a configuration, and give that the level");
+        var levels = new List<(string, BinderDef)>();
+        foreach (var level in model.Levels)
+            if (AtLevel(binders, level) is { } at) levels.Add((level, at));
+            // Said when nothing else is wrong: a binder that could not be read may be the one.
+            else if (problems.Count == 0) problems.Add($"{file}: the model has to run at level '{level}', and no binder is at it: call one \"{level}\", or give it level=\"{level}\"");
+        if (model.Levels.Count > 0)
+            foreach (var (n, _) in rules) Problem(n, "place: the model names its levels, and each level checks all it can reach, so nothing is placed at one");
         if (problems.Count > 0) throw new ModelException(problems);
-        return new BinderFile(binders, [.. rules.Select(r => r.Rule)]) { Casts = casts, Rows = rows };
+        return new BinderFile(binders, [.. rules.Select(r => r.Rule)]) { Casts = casts, Rows = rows, Levels = levels };
     }
 
     private static void KnownProps(KdlNode n, Action<KdlNode, string> problem, params string[] known)
@@ -180,9 +205,16 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
         if (n.Args.Count > 1) problem(n, $"{n.Name} takes one name, and has {n.Args.Count}: {string.Join(", ", n.StringArgs().Select(a => $"'{a}'"))}");
     }
 
+    private static string? LevelNamed(KdlNode n, Action<KdlNode, string> problem)
+    {
+        if (n.Props.ContainsKey("level") && !Level.All.Contains(n.Prop("level"))) problem(n, $"{n.Name}: '{n.Prop("level")}' is no level (expected {string.Join(", ", Level.All)})");
+        return n.Prop("level");
+    }
+
     private static BinderDef? ReadBinder(KdlNode n, Model.Model model, Action<KdlNode, string> problem)
     {
-        KnownProps(n, problem, "driver", "adapter");
+        KnownProps(n, problem, "driver", "adapter", "level");
+        var level = LevelNamed(n, problem);
         OnlyName(n, problem);
         if (n.Arg(0) is not { Length: > 0 } name || n.Prop("driver") is not { Length: > 0 } driver)
         {
@@ -230,7 +262,7 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             }
         }
         if (n.Children.All(c => c.Name != "observes")) problem(n, $"binder '{name}' says no machine it observes");
-        var made = new BinderDef(name, driver, n.Prop("adapter"), performs, observes) { Binds = binds };
+        var made = new BinderDef(name, driver, n.Prop("adapter"), performs, observes) { Binds = binds, Level = level };
         foreach (var b in binds.Where(b => b.Of != NodeBind.Reset && !observes.Contains(b.Of) && !model.Actions.Any(a => b.About(a) && made.CanPerform(a))))
             problem(n, $"binder '{name}' binds '{b.Of}', which it neither performs nor observes");
         return made;
@@ -269,7 +301,8 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
     /// <summary><c>configuration "server" { use "browser" "Week.approve"; use "api"; }</c>: the first that serves a step gets it.</summary>
     private static BinderDef? ReadConfiguration(KdlNode n, Model.Model model, IReadOnlyList<BinderDef> binders, Action<KdlNode, string> problem)
     {
-        KnownProps(n, problem);
+        KnownProps(n, problem, "level");
+        var level = LevelNamed(n, problem);
         OnlyName(n, problem);
         if (n.Arg(0) is not { Length: > 0 } name || n.Children.Count == 0)
         {
@@ -290,7 +323,7 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             else parts.Add(new PartUse(binder, [.. args.Skip(1)]));
         }
         if (parts.Count == 0) return null;
-        var made = BinderDef.Of(name, parts, model);
+        var made = BinderDef.Of(name, parts, model) with { Level = level };
         if (made.Performs.Count == 0) problem(n, $"configuration '{name}': none of its binders performs anything");
         return made;
     }
@@ -305,9 +338,9 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             problem(n, "place needs a kind and at=\"<binder>\": place \"refusal\" reason=\"role\" at=\"api\"");
             return null;
         }
-        if (Obligation.KindNamed(text) is not { } kind)
+        if (Obligation.KindNamed(text) is not { } kind || kind == ObligationKind.Pair)
         {
-            problem(n, $"place: '{text}' is no kind of obligation ({string.Join(", ", Obligation.KindNames)})");
+            problem(n, $"place: '{text}' is no kind of obligation that is placed ({string.Join(", ", Obligation.KindNames.Where(k => k != Obligation.KindNames[(int)ObligationKind.Pair]))})");
             return null;
         }
         var reason = n.Prop("reason");

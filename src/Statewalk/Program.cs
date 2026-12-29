@@ -43,7 +43,7 @@ public static class Program
           statewalk tlc <model.kdl> [--variant NAME] [--out DIR] [--image IMAGE] [--memory SIZE] [--json]
               Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
               tman.run=$TMAN_RUN_ID) of at most SIZE memory (512m, 2g; default 1024m). Reports invariant violations and deadlocks with the shortest trace.
-          statewalk gen <model.kdl> [--variant NAME] [--binders FILE --binder NAME] --out DIR [--json]
+          statewalk gen <model.kdl> [--variant NAME] [--binders FILE [--binder NAME]] --out DIR [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
@@ -55,15 +55,19 @@ public static class Program
           statewalk run <model.kdl> [<scenarios.feature|DIR>...] --binders FILE --binder NAME [the options above]
               Run as one binder of the file, with its driver: what is placed there or, of the scenarios
               named, those whose steps it performs. Its --coverage file is what place reads.
+          statewalk run <model.kdl> --binders FILE [the options above]
+              Run a model that names its levels (levels "classes" "api" "ui") at every one of them, lowest
+              first, and say per level what ran, what did not and why, and at which the product first differs.
           statewalk run <model.kdl> --variants (--driver "<command>" [--adapter NAME] | --binders FILE --binder NAME)
                         [--junit FILE] [--deadline SECONDS] [--json]
               Test the driver: where each variant breaks its rule, it must report that the product differs.
           statewalk place <model.kdl> [<coverage.json|DIR>...] --binders FILE [--variant NAME] [--json]
               Print where each transition, refusal, parameter value and invariant is checked: checked,
-              not checked, or not bindable.
+              not checked, or not bindable. A model that names its levels asks each of them for all it can
+              reach; one that has not run, or where the product disagreed, fails.
           statewalk serve <model.kdl|DIR>... --driver "<command>" [--adapter NAME] [--build PATH]... [--parallel]
                        [--scenarios FILE|DIR]... [--refusals] [--no-confirm] [--deadline SECONDS] [--only ID]
-          statewalk serve <model.kdl> --binders FILE --binder NAME [the same options]
+          statewalk serve <model.kdl> --binders FILE [--binder NAME] [the same options]
               Speak testwalk's driver protocol on stdin and stdout: each scenario is a test that testwalk lists,
               orders, runs and resumes (tier: driver-command "statewalk" "serve" ...). The scenarios are what
               `gen` writes, or those of --scenarios. --build names what the driver is built to, so a result
@@ -417,6 +421,7 @@ public static class Program
         var o = Out;
         o.WriteLine($"model {model.Name}: {model.Machines.Count} machines, {model.Instances.Count} instances, {model.Actions.Count()} actions, {model.Invariants.Count} invariants{(model.Eventually.Count > 0 ? $", {model.Eventually.Count} eventually" : "")}, {model.DataSlots.Count} data fields");
         SayKind(model, NothingRan);
+        if (model.Levels.Count > 0) o.WriteLine($"levels it has to run at: {string.Join(", ", model.Levels)}");
         o.WriteLine($"explored {space.States.Count} reachable states, {space.Edges.Count} steps{(space.Truncated ? " (truncated at the state limit)" : "")}");
         if (data != null)
             o.WriteLine($"explored {data.States.Count} reachable states with data, {data.Steps} steps, {data.OutOfBound} past a field's bound{(data.Truncated ? " (truncated at the state limit)" : "")}");
@@ -469,6 +474,7 @@ public static class Program
             };
             // Only where it was asked for: the report of a plain check stays as it was.
             if (variants.Json != null) report["variants"] = variants.Json;
+            if (model.Levels.Count > 0) report["levels"] = Strings(model.Levels);
             Emit(report);
         }
         _status.Done(violations.Count > 0 ? $"{model.Name}: violation found: {violations[0].Rule}"
@@ -540,7 +546,7 @@ public static class Program
         var model = LoadModel(a.Positional[0], a["--variant"]);
         Directory.CreateDirectory(a["--out"]!);
         var written = new JsonArray();
-        foreach (var g in PlacementFor(a, model) is { } at ? [Generator.ForBinder(at.Placement, at.Binder)] : Generator.Generate(model))
+        foreach (var g in PlacementsFor(a, model) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model))
         {
             var path = Path.Combine(a["--out"]!, g.FileName);
             File.WriteAllText(path, g.Text);
@@ -552,20 +558,20 @@ public static class Program
         return ExitPass;
     }
 
-    /// <summary>The binder that --binders and --binder name, placed in its file; null when neither is given.</summary>
-    private static (Placement Placement, BinderSpace Binder)? PlacementFor(Args a, Model.Model model)
+    /// <summary>The binder that --binders and --binder name, placed in its file; without --binder the one at each level the model names. Null when neither is given.</summary>
+    private static IReadOnlyList<(Placement Placement, BinderSpace Binder)>? PlacementsFor(Args a, Model.Model model)
     {
         if (!a.Has("--binders") && !a.Has("--binder")) return null;
-        if (a["--binders"] is not { } path || a["--binder"] is not { } name) throw new UsageException("--binder NAME and --binders FILE go together");
+        if (a["--binders"] is not { } path || !a.Has("--binder") && model.Levels.Count == 0) throw new UsageException("--binder NAME and --binders FILE go together (only a model that names its levels runs as all of them)");
         var file = LoadBinders(path, model);
-        var binder = Named(file, name, path);
-        return Placed(model, file.GroupOf(binder), binder.Name);
+        var of = new ModelObligations(model);
+        return [.. (a["--binder"] is { } name ? [Named(file, name, path)] : file.Levels.Select(l => l.Binder)).Select(b => Placed(of, file.GroupOf(b), b.Name))];
     }
 
     /// <summary>Where the binder's obligations are, once it is known that no step of its flow lacks something another has to give.</summary>
-    private static (Placement Placement, BinderSpace Binder) Placed(Model.Model model, BinderFile group, string name)
+    private static (Placement Placement, BinderSpace Binder) Placed(ModelObligations of, BinderFile group, string name)
     {
-        var placement = new Placement(model, group);
+        var placement = new Placement(of, group);
         var at = placement.Binder(name);
         return Handed.Lacks(at) is { Count: > 0 } lacks ? throw new ModelException(lacks) : (placement, at);
     }
@@ -597,36 +603,45 @@ public static class Program
             if (!folder && !File.Exists(p)) throw new UsageException($"no coverage file or directory '{p}'");
             foreach (var f in folder ? Directory.GetFiles(p, "*.json").Order(StringComparer.Ordinal).ToArray() : [p])
             {
-                if (Evidence.Read(File.ReadAllText(f)) is not { } e)
+                var shown = Evidence.ReadAll(File.ReadAllText(f));
+                if (shown.Count == 0)
                 {
                     if (!folder) throw new UsageException($"'{f}' is not the coverage of a binder's run (run --binder NAME --coverage FILE)");
                     warnings.Add($"{f} is not the coverage of a binder's run: left out");
                 }
-                else if (e.Digest != digest) warnings.Add($"{f} is from another version of the model: left out");
-                else if (spaces.All(b => b.Binder.Name != e.Binder)) warnings.Add($"{f} is of binder '{e.Binder}', which {path} does not have: left out");
-                else if (file.DigestOf(spaces.First(b => b.Binder.Name == e.Binder).Binder) != e.BinderDigest) warnings.Add($"{f} is of binder '{e.Binder}' as it was declared before {path} changed: left out");
-                else if (evidence.TryGetValue(e.Binder, out var before)) before.Add(e);
-                else evidence[e.Binder] = e;
+                foreach (var e in shown)
+                {
+                    if (e.Digest != digest) warnings.Add($"{f} is from another version of the model: left out");
+                    else if (spaces.All(b => b.Binder.Name != e.Binder)) warnings.Add($"{f} is of binder '{e.Binder}', which {path} does not have: left out");
+                    else if (file.DigestOf(spaces.First(b => b.Binder.Name == e.Binder).Binder) != e.BinderDigest) warnings.Add($"{f} is of binder '{e.Binder}' as it was declared before {path} changed: left out");
+                    else if (evidence.TryGetValue(e.Binder, out var before)) before.Add(e);
+                    else evidence[e.Binder] = e;
+                }
             }
         }
         warnings.AddRange(spaces.SelectMany(Handed.Lacks));
         if (file.Rows.Count > 0) warnings.AddRange(evidence.Values.SelectMany(e => e.BesideTheModel(placements)));
         warnings.AddRange(placements.SelectMany(p => p.IdleRules).Select(r => $"{r} decides nothing: no obligation is like that, or an earlier rule takes it"));
+        warnings.AddRange(file.BesideTheLevels.Select(b => $"binder '{b.Name}' is at no level the model names: nothing asks for it"));
+        var levels = placements.Where(p => p.Level != null).Select(p => LevelReport.Of(p, evidence.GetValueOrDefault(p.Binders[0].Binder.Name))).ToList();
         var truncated = placements.Any(p => p.Truncated);
         if (truncated) warnings.Add("the exploration stopped at the state limit: what lies past it is not listed");
         // A configuration answers for itself: what it cannot reach is not another's to check.
         var rows = placements.SelectMany(p => PlaceReport.Rows(p, evidence).Select(r => r.Binder == null && p.Binders is [{ Binder: { IsConfiguration: true } alone }] ? r with { Binder = alone.Name } : r)).ToList();
         var obligations = placements.Sum(p => p.Obligations.Count);
         var o = Out;
-        var wide = Math.Max("binder".Length, spaces.Max(b => b.Binder.Name.Length));
-        o.WriteLine($"{"status",-12}  {"binder".PadRight(wide)}  {"kind",-10}  obligation");
+        // A level is named as the model names it, whatever its binder is called.
+        string Who(string binder) => levels.FirstOrDefault(l => l.Binder == binder)?.Level ?? binder;
+        var wide = Math.Max("binder".Length, spaces.Max(b => Who(b.Binder.Name).Length));
+        o.WriteLine($"{"status",-12}  {(levels.Count > 0 ? "level" : "binder").PadRight(wide)}  {"kind",-10}  obligation");
         foreach (var r in rows)
-            o.WriteLine($"{r.Status,-12}  {(r.Binder ?? "-").PadRight(wide)}  {r.Kind,-10}  {r.What}{(r.Note == null ? "" : $"  ({r.Note})")}");
+            o.WriteLine($"{r.Status,-12}  {(r.Binder is { } at ? Who(at) : "-").PadRight(wide)}  {r.Kind,-10}  {r.What}{(r.Note == null ? "" : $"  ({r.Note})")}");
         o.WriteLine();
         int Count(string status, bool wiring) => rows.Count(r => r.Status == status && r.Wiring == wiring);
         o.WriteLine($"model {model.Name}: {obligations} obligations: {Count(PlaceReport.Checked, false)} checked, {Count(PlaceReport.NotChecked, false)} not checked, {Count(PlaceReport.NotBindable, false)} not bindable");
         SayKind(model, "an obligation counts as checked only where a run with the application's driver checked it");
-        foreach (var b in spaces)
+        LevelReport.WriteAll(o, levels);
+        foreach (var b in spaces.Where(_ => levels.Count == 0))
         {
             var here = rows.Where(r => r.Binder == b.Binder.Name).ToList();
             var wiring = here.Where(r => r.Wiring).ToList();
@@ -634,9 +649,10 @@ public static class Program
                         (wiring.Count > 0 ? $", wiring {wiring.Count(r => r.Status == PlaceReport.Checked)}/{wiring.Count}" : ""));
         }
         foreach (var w in warnings) o.WriteLine($"warning: {w}");
-        var exit = truncated ? ExitFailures : ExitPass;
+        var exit = truncated || levels.Any(l => l.Outcome != LevelReport.Passed) ? ExitFailures : ExitPass;
         if (_json)
-            Emit(new JsonObject
+        {
+            var report = new JsonObject
             {
                 ["schema"] = "statewalk.place/1",
                 ["ok"] = exit == ExitPass,
@@ -661,8 +677,17 @@ public static class Program
                     ["note"] = r.Note,
                 }).ToArray()),
                 ["warnings"] = Strings(warnings),
-            });
+            };
+            if (levels.Count > 0) AddLevels(report, levels);
+            Emit(report);
+        }
         return exit;
+    }
+
+    private static void AddLevels(JsonObject report, IReadOnlyList<LevelReport> levels)
+    {
+        report["firstFailedLevel"] = LevelReport.FirstFailed(levels)?.Level;
+        report["levels"] = new JsonArray(levels.Select(l => (JsonNode?)l.ToJson()).ToArray());
     }
 
     private static int Explain(string[] argv)
@@ -801,6 +826,12 @@ public static class Program
     private sealed record PlannedRun(Model.Model Model, string Digest, (Placement Placement, BinderSpace Binder)? Placed, IReadOnlyList<Round> Rounds, long PassesLeftOut, IReadOnlyList<string> LeftOut)
     {
         public BinderDef? Binder => Placed?.Binder.Binder;
+
+        /// <summary>The level it is a run of, when the model names levels.</summary>
+        public string? Level => Placed?.Placement.Level;
+
+        /// <summary>Somebody named the scenarios, so they may be fewer than the binder has to show.</summary>
+        public bool Partial { get; init; }
     }
 
     /// <summary>How a run is done, whichever binder it is of.</summary>
@@ -809,6 +840,15 @@ public static class Program
     /// <summary>What a run showed.</summary>
     private sealed record FinishedRun(PlannedRun Plan, string? Driver, string? Adapter, int Workers, IReadOnlyList<ScenarioResult> Results, Coverage Coverage, StateSpace Space, Evidence? Evidence)
     {
+        /// <summary>What ran at the level it is a run of, and what did not.</summary>
+        public LevelReport? Level { get; } = Plan.Level == null ? null
+            : (Results.FirstOrDefault(r => r.Outcome == Outcome.Failed) ?? Results.FirstOrDefault(r => r.Outcome == Outcome.Error)) is { } bad
+                ? LevelReport.Of(Plan.Placed!.Value.Placement, Evidence, bad.Outcome == Outcome.Failed ? LevelReport.Failed : LevelReport.Error, bad.Failure?.Message)
+                : LevelReport.Of(Plan.Placed!.Value.Placement, Evidence, partial: Plan.Partial);
+
+        /// <summary>A level the model names and that was not run through has failed, though nothing disagreed there.</summary>
+        public int Exit => ExitOf(Results) is var exit && exit == ExitPass && Level?.Outcome == LevelReport.Incomplete ? ExitFailures : exit;
+
         public JsonObject CoverageJson()
         {
             var c = Coverage.ToJson(Space);
@@ -827,7 +867,7 @@ public static class Program
         var rounds = passes.Select(pass =>
         {
             var on = pass.Of(model);
-            var at = pass.Data == null || placed is not { } p ? placed : Placed(on, p.Placement.File, p.Binder.Binder.Name);
+            var at = pass.Data == null || placed is not { } p ? placed : Placed(new ModelObligations(on), p.Placement.File, p.Binder.Binder.Name);
             var toRun = files ?? [];
             if (at is { } to && files == null)
             {
@@ -843,7 +883,7 @@ public static class Program
             return new Round(pass, narrow.Binder.Model, [.. split[true]], at);
         }).ToList();
         if (problems.Count > 0) throw new ScenarioException([.. problems.Distinct()]);
-        return new PlannedRun(placed?.Binder.Model ?? model, digest, placed, rounds, passesLeftOut, leftOut);
+        return new PlannedRun(placed?.Binder.Model ?? model, digest, placed, rounds, passesLeftOut, leftOut) { Partial = files != null };
     }
 
     /// <summary>Starts the drivers of one planned run, runs its scenarios and ends the drivers.</summary>
@@ -863,6 +903,8 @@ public static class Program
         string? driverName;
         var drivers = new List<IDriver>();
         void Progress(int over) => _status.Working($"{model.Name}: {results.Count + over} of {total} scenarios", (results.Count + over) * 100 / Math.Max(1, total));
+        // The level before this one had a status of its own.
+        _status.Dispose();
         _status = ProgramStatus.Begin($"{model.Name}: starting the driver");
         try
         {
@@ -910,12 +952,80 @@ public static class Program
         if (results.Sum(r => r.Disagreements.Count) is > 0 and var differ)
             o.WriteLine($"{differ} finding{(differ == 1 ? "" : "s")} ({Disagreement.Kind}) in {results.Count(r => r.Disagreements.Count > 0)} scenarios: what the product shows is not what it holds inside. No verdict changes by it.");
         o.WriteLine(run.Coverage.Summary(run.Space));
+        if (binder == null && model.Levels.Count > 0) o.WriteLine($"the model has to run at the levels {string.Join(", ", model.Levels)}, and this run counts for none of them: name their binders with --binders FILE");
         if (run.Evidence is not { } evidence) return;
         var placement = run.Plan.Placed!.Value.Placement;
-        var here = PlaceReport.Rows(placement, new Dictionary<string, Evidence> { [binder!.Name] = evidence }).Where(r => r.Binder == binder.Name).ToList();
-        o.WriteLine($"binder {binder.Name}: {here.Count(r => r.Status == PlaceReport.Checked)} of the {here.Count} obligations and wiring placed here checked");
-        foreach (var r in here.Where(r => r.Status != PlaceReport.Checked)) o.WriteLine($"  {r.Status}: {r.Kind} {r.What} ({r.Note})");
+        if (run.Level is { } level) level.Write(o);
+        else
+        {
+            var here = PlaceReport.Rows(placement, new Dictionary<string, Evidence> { [binder!.Name] = evidence }).Where(r => r.Binder == binder.Name).ToList();
+            o.WriteLine($"binder {binder.Name}: {here.Count(r => r.Status == PlaceReport.Checked)} of the {here.Count} obligations and wiring placed here checked");
+            foreach (var r in here.Where(r => r.Status != PlaceReport.Checked)) o.WriteLine($"  {r.Status}: {r.Kind} {r.What} ({r.Note})");
+        }
         if (placement.File.Rows.Count > 0) foreach (var x in evidence.BesideTheModel([placement])) o.WriteLine($"  {x}");
+    }
+
+    /// <summary>Runs one model at each of its levels, lowest first. A level whose driver does not start is an error there, and the others still run.</summary>
+    private static async Task<int> RunLevelsAsync(Args a, IReadOnlyList<PlannedRun> plans, RunSettings settings, DriverReport? testability, StopSignal stop)
+    {
+        var o = Out;
+        var model = plans[0].Placed!.Value.Placement.Model;
+        var runs = new List<FinishedRun>();
+        foreach (var plan in plans)
+        {
+            o.WriteLine($"{(runs.Count == 0 ? "" : "\n")}== level {plan.Level} (binder {plan.Binder!.Name}): {Level.Depth(plan.Level!)}");
+            try
+            {
+                runs.Add(await ExecuteAsync(plan, settings, stop));
+                WriteRun(o, runs[^1]);
+            }
+            catch (FaultException e) when (stop.Exit == null)
+            {
+                var fault = new ScenarioResult($"level {plan.Level}", $"binder-{plan.Binder.Name}.feature", Outcome.Error, new Failure("driver-fault", e.Message, null, [], [], [], null, []), [], TimeSpan.Zero);
+                o.WriteLine(Reports.Text(fault));
+                runs.Add(new FinishedRun(plan, null, plan.Binder.Adapter, 0, [fault], new Coverage(), plan.Placed!.Value.Binder.Space, null));
+            }
+        }
+        var levels = runs.Select(r => r.Level!).ToList();
+        o.WriteLine();
+        LevelReport.WriteAll(o, levels);
+        foreach (var b in plans[0].Placed!.Value.Placement.File.BesideTheLevels) o.WriteLine($"warning: binder '{b.Name}' is at no level the model names: nothing asks for it");
+        if (testability != null)
+        {
+            o.WriteLine();
+            testability.Write(o);
+        }
+        WriteJUnit(a, runs.Select(r => (r.Plan.Model, r.Plan.Binder, r.Plan.Level, r.Results)));
+        if (a["--coverage"] is { } cov) File.WriteAllText(cov, Evidence.OfLevels(runs.Where(r => r.Evidence != null).Select(r => (r.Plan.Level!, r.CoverageJson()))).ToJsonString(Indented));
+        var results = runs.SelectMany(r => r.Results).ToList();
+        // As for scenarios: a disagreement outweighs a fault of the driver.
+        var exits = runs.Select(r => r.Exit).ToList();
+        var exit = exits.Contains(ExitFailures) ? ExitFailures : exits.Max();
+        if (_json)
+        {
+            var report = RunJson(model, null, null, runs.Max(r => r.Workers), results, exit);
+            report["scenarios"] = new JsonArray(runs.SelectMany(r => r.Results.Select(x =>
+            {
+                var s = ScenarioJson(x);
+                s["level"] = r.Plan.Level;
+                return (JsonNode?)s;
+            })).ToArray());
+            // Each level has its own.
+            report["coverage"] = null;
+            AddLevels(report, levels);
+            foreach (var (r, l) in runs.Zip(report["levels"]!.AsArray()))
+            {
+                l!["driver"] = r.Driver;
+                l["adapter"] = r.Adapter;
+                l["leftOut"] = Strings(r.Plan.LeftOut);
+                l["coverage"] = r.CoverageJson();
+            }
+            if (testability != null) report["testability"] = testability.ToJson();
+            Emit(report);
+        }
+        if (LevelReport.FirstFailed(levels) is { } first) _status.Done($"{model.Name}: the product first differs at level {first.Level}");
+        else Ended(model.Name, results, "scenarios");
+        return exit;
     }
 
     private static async Task<int> RunAsync(string[] argv, StopSignal stop)
@@ -925,9 +1035,9 @@ public static class Program
         var asBinder = a.Has("--binders") || a.Has("--binder");
         if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
         if (a.Positional.Count < (asBinder ? 1 : 2) || !asBinder && a["--driver"] == null)
-            throw new UsageException("run takes a model, one or more scenario files or directories, and --driver \"<command>\"; or a model, --binders FILE and --binder NAME");
+            throw new UsageException("run takes a model, one or more scenario files or directories, and --driver \"<command>\"; or a model, --binders FILE and --binder NAME (without it, a model runs at all its levels)");
         var (model, digest) = LoadWithDigest(a.Positional[0], a["--variant"]);
-        var placed = PlacementFor(a, model);
+        var placed = PlacementsFor(a, model);
         var files = new List<string>();
         foreach (var p in a.Positional.Skip(1))
         {
@@ -935,13 +1045,17 @@ public static class Program
             else if (File.Exists(p)) files.Add(p);
             else throw new UsageException($"no scenario file or directory '{p}'");
         }
-        var plan = PlanRun(model, digest, placed, a.Positional.Count == 1 ? null : [.. files.Select(ScenarioParser.Load)]);
+        IReadOnlyList<ScenarioFile>? named = a.Positional.Count == 1 ? null : [.. files.Select(ScenarioParser.Load)];
+        List<PlannedRun> plans = placed == null ? [PlanRun(model, digest, null, named)] : [.. placed.Select(p => PlanRun(model, digest, p, named))];
         var deadline = Deadline(a);
         if (!int.TryParse(a["--jobs"] ?? "1", NumberStyles.None, CultureInfo.InvariantCulture, out var jobs) || jobs is < 1 or > ScenarioScheduler.MaxJobs)
             throw new UsageException($"--jobs takes a whole number of drivers from 1 to {ScenarioScheduler.MaxJobs}");
         // Read before the driver starts, so that a wrong path is told at once.
         var testability = a.Has("--driver-source") ? ReadDrivers(a.All("--driver-source")) : null;
-        var run = await ExecuteAsync(plan, new RunSettings(a["--driver"], a["--adapter"], deadline, jobs, a.Has("--refusals"), !a.Has("--no-confirm")), stop);
+        var settings = new RunSettings(a["--driver"], a["--adapter"], deadline, jobs, a.Has("--refusals"), !a.Has("--no-confirm"));
+        if (asBinder && !a.Has("--binder")) return await RunLevelsAsync(a, plans, settings, testability, stop);
+        var plan = plans[0];
+        var run = await ExecuteAsync(plan, settings, stop);
         var o = Out;
         WriteRun(o, run);
         if (testability != null)
@@ -949,15 +1063,16 @@ public static class Program
             o.WriteLine();
             testability.Write(o);
         }
-        WriteJUnit(a, plan.Model, plan.Binder, run.Results);
+        WriteJUnit(a, [(plan.Model, plan.Binder, plan.Level, run.Results)]);
         if (a["--coverage"] is { } cov) File.WriteAllText(cov, run.CoverageJson().ToJsonString(Indented));
-        var exit = ExitOf(run.Results);
+        var exit = run.Exit;
         if (_json)
         {
-            var report = RunJson(plan.Model, run.Driver, run.Adapter, run.Workers, run.Results);
+            var report = RunJson(plan.Model, run.Driver, run.Adapter, run.Workers, run.Results, exit);
             report["coverage"] = run.CoverageJson();
             // Only in a binder's run: the report of any other stays as it was.
             if (plan.Binder != null) report["leftOut"] = Strings(plan.LeftOut);
+            if (run.Level != null) AddLevels(report, [run.Level]);
             if (testability != null) report["testability"] = testability.ToJson();
             if (plan.Rounds.Count > 1)
             {
@@ -995,7 +1110,7 @@ public static class Program
             var file = LoadBinders(path, model);
             foreach (var (actor, players) in file.Casts) cast[actor] = players[0];
             binder = Named(file, name, path);
-            if (binder.HasBinds) Placed(model, file.GroupOf(binder), name);
+            if (binder.HasBinds) Placed(new ModelObligations(model), file.GroupOf(binder), name);
         }
         var command = binder?.Driver ?? a["--driver"] ?? throw new UsageException("run --variants takes --driver \"<command>\", or --binders FILE and --binder NAME");
         var adapter = binder?.Adapter ?? a["--adapter"];
@@ -1029,9 +1144,9 @@ public static class Program
         }
         SayKind(model, "this tests the driver");
         stop.Over();
-        WriteJUnit(a, model, binder, results);
+        WriteJUnit(a, [(model, binder, null, results)]);
         var exit = ExitOf(results);
-        if (_json) Emit(RunJson(model, driverName, adapter, 1, results));
+        if (_json) Emit(RunJson(model, driverName, adapter, 1, results, exit));
         Ended(model.Name, results, "broken rules");
         return exit;
     }
@@ -1061,12 +1176,14 @@ public static class Program
         foreach (var path in paths)
         {
             var (model, digest) = LoadWithDigest(path, null);
-            var placed = PlacementFor(a, model);
-            if (placed is { } p && (p.Placement.File.Casts.Count > 0 || p.Placement.File.Rows.Count > 0)) throw new UsageException($"serve runs each scenario once, and {a["--binders"]} has casts or rows to run them with: use run");
-            var served = new ServedModel(model, digest, a["--driver"] ?? "", a["--adapter"], placed, scenarios, () => rest.Value);
-            if (models.Any(m => m.Name == served.Name)) throw new UsageException($"two of the models are called '{served.Name}', the second in {path}: their scenarios would have the same ids");
-            models.Add(served);
-            if (model.Kind == ModelKind.Concept) Console.Error.WriteLine($"{served.Name}: {ConceptOnly}");
+            foreach (var placed in PlacementsFor(a, model)?.Select(p => ((Placement Placement, BinderSpace Binder)?)p) ?? [null])
+            {
+                if (placed is { } p && (p.Placement.File.Casts.Count > 0 || p.Placement.File.Rows.Count > 0)) throw new UsageException($"serve runs each scenario once, and {a["--binders"]} has casts or rows to run them with: use run");
+                var served = new ServedModel(model, digest, a["--driver"] ?? "", a["--adapter"], placed, scenarios, () => rest.Value);
+                if (models.Any(m => m.Name == served.Name)) throw new UsageException($"two of the models are called '{served.Name}', the second in {path}: their scenarios would have the same ids");
+                models.Add(served);
+                if (model.Kind == ModelKind.Concept) Console.Error.WriteLine($"{served.Name}: {ConceptOnly}");
+            }
         }
         async Task<StartedDriver> Start(ServedModel m)
         {
@@ -1133,23 +1250,27 @@ public static class Program
         return hello;
     }
 
-    private static void WriteJUnit(Args a, Model.Model model, BinderDef? binder, IReadOnlyList<ScenarioResult> results)
+    private static void WriteJUnit(Args a, IEnumerable<(Model.Model Model, BinderDef? Binder, string? Level, IReadOnlyList<ScenarioResult> Results)> runs)
     {
         if (a["--junit"] is not { } junit) return;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(junit))!);
-        var report = Reports.JUnit(binder == null ? model.Name : $"{model.Name}@{binder.Name}", results);
-        foreach (var suite in report.Descendants("testsuite").ToList())
-            suite.AddFirst(new XElement("properties", new XElement("property", new XAttribute("name", "kind"), new XAttribute("value", model.KindName))));
-        report.Save(junit);
+        static XElement Property(string name, string value) => new("property", new XAttribute("name", name), new XAttribute("value", value));
+        var suites = new XElement("testsuites");
+        foreach (var (model, binder, level, results) in runs)
+        foreach (var suite in Reports.JUnit(binder == null ? model.Name : $"{model.Name}@{binder.Name}", results).Descendants("testsuite"))
+        {
+            suite.AddFirst(new XElement("properties", Property("kind", model.KindName), level == null ? null : Property("level", level)));
+            suites.Add(suite);
+        }
+        new XDocument(suites).Save(junit);
     }
 
     private static int ExitOf(IReadOnlyList<ScenarioResult> results) =>
         results.Any(r => r.Outcome == Outcome.Failed) ? ExitFailures : results.Any(r => r.Outcome == Outcome.Error) ? ExitFault : ExitPass;
 
-    private static JsonObject RunJson(Model.Model model, string? driver, string? adapter, int jobs, IReadOnlyList<ScenarioResult> results)
+    private static JsonObject RunJson(Model.Model model, string? driver, string? adapter, int jobs, IReadOnlyList<ScenarioResult> results, int exit)
     {
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
-        var exit = ExitOf(results);
         return new JsonObject
         {
             ["schema"] = "statewalk.run/1",

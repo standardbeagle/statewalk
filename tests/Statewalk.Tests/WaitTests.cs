@@ -230,7 +230,7 @@ public class WaitTests
             return PlaceReport.Rows(p, new Dictionary<string, Evidence> { ["db"] = Evidence.Of(b.Binder, "x", coverage) }).Single(r => $"{r.Kind} {r.What}" == id);
         }
         Assert.Equal(PlaceReport.Checked, (await Row(new ModelFake(M))).Status);
-        Assert.Equal("the driver answered unsupported", (await Row(new NoWaits(new ModelFake(M)))).Note);
+        Assert.Equal("the driver answered unsupported: cannot see a wait", (await Row(new NoWaits(new ModelFake(M)))).Note);
         var refusing = new ModelFake(M);
         refusing.RefuseInsteadOfWaiting.Add("write");
         Assert.Equal("the product disagreed here", (await Row(refusing)).Note);
