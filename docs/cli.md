@@ -34,6 +34,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
 | `statewalk serve <model.kdl\|DIR>... (--driver "<cmd>" \| --binders FILE --binder NAME) [options]` | Serve every scenario as a test of its own over testwalk's driver protocol. See "Serving scenarios to testwalk". |
 | `statewalk explain <model.kdl> <trace.jsonl\|DIR>...` | Say whether executions somebody else drove are ones the model allows. See "Explaining a trace". |
+| `statewalk testability <FILE\|DIR>... [--threshold N]` | Say how large each driver is and why the large ones are. See "Large drivers". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
 | `statewalk --version` | Version and driver protocol version. |
@@ -50,6 +51,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `--deadline SECONDS` | Per-request deadline for the driver (default 120). A late reply is a fault. |
 | `--jobs N` | Run the scenarios on N driver processes at once, 1 to 64 (default 1). See below. |
 | `--no-confirm` | Do not replay a failure's shortest path to confirm it. |
+| `--driver-source FILE\|DIR` | Add to the report what `testability` says of this source, with its default threshold. May be given more than once. Not with `--variants`. It never fails the run. |
 
 Every command takes `--json`. An unknown option is a usage error.
 
@@ -272,6 +274,47 @@ test harness writes what happened as JSON lines, and statewalk looks for a path 
 wrong. The search of one trace visits at most `--limit N` places (default 200,000), and says so when it gives up.
 A rule with too many instances to try out is listed as not judged.
 
+### Large drivers
+
+A large driver is a finding about the application, not a fault of the driver. Where the application's state is explicit, a driver is one call for an action and
+one read for a look. Where it is implicit, the driver does the rest, and its size shows how hard the application is to test.
+
+```
+$ statewalk testability tests/Drivers
+123 drivers, median 124 lines, 13 over 200
+...
+FollowDriver: 318 lines (tests/Drivers/Follow/FollowDriver.cs:33)
+  state it had to work out:
+    _started: remembered from what the driver did, and observe answers from it (line 79)
+    ObserveAsync: observe puts the state together under 35 conditions (lines 283, 288, ...)
+  timing it had to control:
+    StartAgentAsync: Advance (line 82)
+```
+
+`--threshold N` changes what counts as large: more than N lines, 200 by default. The exit code is 0 whatever is found.
+
+| reason | the driver | what the application lacks |
+|---|---|---|
+| state it had to work out | sets a field when it acts and answers observe from it, or puts the observed state together under three or more conditions | a state it says by name |
+| timing it had to control | sleeps, polls, waits with a time limit, holds a thread at a point, or moves a fake clock outside `advance` | an event or an answer that says when it is done |
+| setup it had to fake | plays an interface of the application, uses a fake, mock or stub, or writes files, SQL, environment variables or private members | a direct way into the state |
+
+**What to do about it.** Do not shorten the driver: with the same work moved into helpers it looks better, and the application is as hard to test as before.
+For each place the application should take over:
+
+1. Look in the application's project for an open task about it.
+2. If there is none, open one of its own: make this state explicit, and give it a direct way in. Name the driver, the member and the lines.
+3. When it is done, take out of the driver what the application now does.
+
+**How it reads the source**
+
+- In C#, a driver is a class with a `Perform` and an `Observe` method (or `...Async`), whatever its interface is called, or a class that inherits from one. A file may hold several, and a partial class is
+  one. Its size is the lines from its declaration to its closing brace, blank lines and comments included.
+- In Python, JavaScript and TypeScript, a file that names both `perform` and `observe` is one driver, and all its lines count. State is not judged there.
+- In a folder, `bin`, `obj`, `node_modules`, links and folders that begin with a dot are left out. When no driver is found, that is a usage error (exit 2).
+- The places are signs found in the text; nothing is compiled. One can be harmless, and a large driver without any is listed as such.
+- What a driver moved into classes of its own is not in its size. Shared helpers that host or fake the application say the same about it.
+
 ## Exit codes
 
 | code | meaning |
@@ -418,6 +461,8 @@ Each scenario also has `findings`, one per difference between the driver's two r
 `{ "kind": "probe-disagrees", "what": "o1.total", "shown": "12", "inside": "11", "after": "after pay o1 by cara" }`. `summary.findings` counts them.
 They change no `outcome` and no exit code. `serve` writes them to stderr.
 
+With `--driver-source` the object also has `testability`: `threshold`, `summary` and `drivers` as in `statewalk.testability/1`. It is not counted in `summary.findings`.
+
 `failure.kind` is one of `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
 `refusal-changed-data`, `wait-changed-state`, `wait-changed-data`, `did-not-wait`, `waited`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
 `unsupported`, `fixture-unsupported`, `no-surface`, `driver-fault`, `invalid-scenario`.
@@ -505,6 +550,18 @@ refused); `counts` leaves the wiring out.
 `outcome` is `explained`, `broken`, `not_explained`, `not_judged` (with the `reason`) or `empty`.
 A trace's `notJudged` lists rules. `broken` lists `rule`, `line` and `seen`. A step of `path` whose `line` is null was
 not in the trace. `ids` is empty when all ids were judged together.
+
+### `statewalk.testability/1`
+
+```json
+{ "schema": "statewalk.testability/1", "ok": true, "exitCode": 0, "threshold": 200,
+  "summary": { "drivers": 123, "medianLines": 124, "large": 13 },
+  "drivers": [ { "name": "FollowDriver", "file": "tests/Drivers/Follow/FollowDriver.cs", "line": 33, "lines": 318, "large": true,
+    "places": [ { "reason": "timing", "file": "tests/Drivers/Follow/FollowDriver.cs", "member": "StartAgentAsync", "what": "Advance", "lines": [82] } ] } ] }
+```
+
+`drivers` has every driver, the largest first, with its places whether it is large or not. `reason` is `state`, `timing` or `setup`. `ok` is always true: this
+is no verdict.
 
 ### `statewalk.contract/1`
 

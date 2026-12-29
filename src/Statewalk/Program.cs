@@ -15,6 +15,7 @@ using Statewalk.Runner;
 using Statewalk.Scenarios;
 using Statewalk.Serve;
 using Statewalk.Terminal;
+using Statewalk.Testability;
 using Statewalk.Tlc;
 using Statewalk.Traces;
 
@@ -46,9 +47,11 @@ public static class Program
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
-                        [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm] [--json]
+                        [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm]
+                        [--driver-source FILE|DIR]... [--json]
               Run scenarios against the driver; --jobs N runs them on N driver processes at once (1-64,
-              default 1), reporting in scenario order.
+              default 1), reporting in scenario order. --driver-source adds what `testability` says of
+              the driver's source, which never fails the run.
           statewalk run <model.kdl> [<scenarios.feature|DIR>...] --binders FILE --binder NAME [the options above]
               Run as one binder of the file, with its driver: what is placed there or, of the scenarios
               named, those whose steps it performs. Its --coverage file is what place reads.
@@ -70,6 +73,10 @@ public static class Program
               Say whether executions somebody else drove are ones the model allows: explained, broken (what
               was seen breaks a rule by itself), or not explained, which is neither pass nor failure. Up to
               --unseen steps in a row (default 5) may be missing between two events.
+          statewalk testability <FILE|DIR>... [--threshold N] [--json]
+              Read the source of drivers: how many lines each has and, for one of more than N (default 200),
+              why: state it had to work out, timing it had to control, setup it had to fake. A large driver
+              is a finding about the application, which is hard to test. The exit code stays 0.
           statewalk expand <model.kdl> [--variant NAME] [--json]
               Print the model, or that variant of it, as plain KDL that loads by itself.
           statewalk contract <model.kdl> [--variant NAME] [--json]
@@ -117,6 +124,7 @@ public static class Program
                 "place" => Place(args[1..]),
                 "serve" => await StoppableAsync(stop => ServeAsync(args[1..], stop)),
                 "explain" => Explain(args[1..]),
+                "testability" => TestabilityCmd(args[1..]),
                 _ => throw new UsageException($"unknown command '{args[0]}'\n{Usage}"),
             };
         }
@@ -744,6 +752,34 @@ public static class Program
         return exit;
     }
 
+    /// <summary>Reports how large drivers are, and why. That is no verdict: whatever it finds, the exit code is 0.</summary>
+    private static int TestabilityCmd(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--threshold"]);
+        if (a.Positional.Count == 0) throw new UsageException("testability takes the source files of drivers, or folders of them");
+        var threshold = DriverReport.DefaultThreshold;
+        if (a["--threshold"] is { } n && !int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out threshold))
+            throw new UsageException("--threshold takes a whole number of lines");
+        var report = ReadDrivers(a.Positional, threshold);
+        if (_json)
+        {
+            var json = report.ToJson();
+            json.Insert(0, "schema", "statewalk.testability/1");
+            json.Insert(1, "ok", true);
+            json.Insert(2, "exitCode", ExitPass);
+            Emit(json);
+        }
+        else report.Write(Console.Out);
+        return ExitPass;
+    }
+
+    private static DriverReport ReadDrivers(IReadOnlyList<string> paths, int threshold = DriverReport.DefaultThreshold)
+    {
+        if (paths.FirstOrDefault(p => !File.Exists(p) && !Directory.Exists(p)) is { } missing) throw new UsageException($"no driver source file or folder '{missing}'");
+        var report = DriverReport.Read(paths, threshold);
+        return report.Drivers.Count > 0 ? report : throw new UsageException($"no driver found in {string.Join(", ", paths)}: a driver has a perform and an observe");
+    }
+
     private static int ContractCmd(string[] argv)
     {
         var a = Args.Parse(argv, ["--variant"]);
@@ -756,7 +792,7 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] argv, StopSignal stop)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder"], "--refusals", "--no-confirm", "--variants");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder", "--driver-source"], "--refusals", "--no-confirm", "--variants");
         if (a.Has("--variants")) return await RunVariantsAsync(a, stop);
         var asBinder = a.Has("--binders") || a.Has("--binder");
         if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
@@ -800,6 +836,8 @@ public static class Program
         var deadline = Deadline(a);
         if (!int.TryParse(a["--jobs"] ?? "1", NumberStyles.None, CultureInfo.InvariantCulture, out var jobs) || jobs is < 1 or > ScenarioScheduler.MaxJobs)
             throw new UsageException($"--jobs takes a whole number of drivers from 1 to {ScenarioScheduler.MaxJobs}");
+        // Read before the driver starts, so that a wrong path is told at once.
+        var testability = a.Has("--driver-source") ? ReadDrivers(a.All("--driver-source")) : null;
         var total = rounds.Sum(r => r.Scenarios.Count);
         var o = Out;
         foreach (var name in leftOut) o.WriteLine($"not for binder {binder!.Name}: {name}");
@@ -862,6 +900,11 @@ public static class Program
             foreach (var r in here.Where(r => r.Status != PlaceReport.Checked)) o.WriteLine($"  {r.Status}: {r.Kind} {r.What} ({r.Note})");
             if (placed.Value.Placement.File.Rows.Count > 0) foreach (var x in evidence.BesideTheModel([placed!.Value.Placement])) o.WriteLine($"  {x}");
         }
+        if (testability != null)
+        {
+            o.WriteLine();
+            testability.Write(o);
+        }
         JsonObject CoverageJson()
         {
             var c = coverage.ToJson(space);
@@ -877,6 +920,7 @@ public static class Program
             report["coverage"] = CoverageJson();
             // Only in a binder's run: the report of any other stays as it was.
             if (binder != null) report["leftOut"] = Strings(leftOut);
+            if (testability != null) report["testability"] = testability.ToJson();
             if (passes.Count > 1)
             {
                 report["passes"] = new JsonArray(rounds.Select(r => (JsonNode?)new JsonObject { ["name"] = r.Pass.ToString(), ["scenarios"] = r.Scenarios.Count }).ToArray());
@@ -901,7 +945,7 @@ public static class Program
     private static async Task<int> RunVariantsAsync(Args a, StopSignal stop)
     {
         if (a.Positional.Count != 1) throw new UsageException("run --variants takes a model and no scenarios: the variants give the paths");
-        foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm" })
+        foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm", "--driver-source" })
             if (a.Has(no)) throw new UsageException($"{no} does not go with run --variants");
         var model = LoadModel(a.Positional[0]);
         BinderDef? binder = null;
