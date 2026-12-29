@@ -55,6 +55,43 @@ public class ModelLoaderTests
         Assert.Equal("Invalid", m.Machine("Invitation").State("Void").ObserveAs);
     }
 
+    private const string Guarded = """
+        actor "ann" role="user"
+        machine "Job" {
+            state "Idle" initial=#true
+            state "Done" terminal=#true
+            instance "j1"
+            action "finish" { move from="Idle" to="Done"; requires "count(Job, Done) == 0"; }
+        }
+        invariant "one" "count(Job, Done) <= 1"
+        variant "free" expect="one" { remove "Job.finish" "requires" from="count(Job, Done) == 0"; }
+        """;
+
+    [Theory]
+    [InlineData("model \"m\"", ModelKind.Application)]
+    [InlineData("model \"m\" kind=\"application\"", ModelKind.Application)]
+    [InlineData("model \"m\" kind=\"concept\"", ModelKind.Concept)]
+    public void A_model_is_of_the_application_unless_it_says_it_is_a_concept_and_so_is_each_variant(string node, ModelKind kind)
+    {
+        var text = $"{node}\n{Guarded}";
+        Assert.Equal(kind, ModelLoader.Parse(text).Kind);
+        Assert.Equal(("m-free", kind), (ModelLoader.Parse(text, variant: "free").Name, ModelLoader.Parse(text, variant: "free").Kind));
+        // What expand prints is a model of its own, of the same kind.
+        Assert.Equal(kind, ModelLoader.Parse(KdlWriter.Write(ModelLoader.ExpandText(text, "m.kdl", "free"))).Kind);
+    }
+
+    [Theory]
+    [InlineData("\"Concept\"")]
+    [InlineData("\"design\"")]
+    [InlineData("#null")]
+    [InlineData("#true")]
+    public void An_unknown_kind_is_a_problem_with_its_line(string kind)
+    {
+        var e = Assert.Throws<ModelException>(() => ModelLoader.Parse($"// first\nmodel \"m\" kind={kind}\n{Guarded}", "m.kdl"));
+        Assert.Contains("is neither application nor concept", Assert.Single(e.Problems));
+        Assert.StartsWith("m.kdl:2: ", e.Problems[0]);
+    }
+
     [Fact]
     public void Reports_every_problem_at_once()
     {

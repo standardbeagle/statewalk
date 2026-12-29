@@ -16,6 +16,17 @@ and the rules that must always hold. From it, statewalk can:
 Nothing about it is probabilistic. Exploration is breadth-first in declaration order, so the same model
 always generates the same scenarios and the same shortest paths.
 
+## What a model proves
+
+A sound model says nothing about the product: `check` and `tlc` never start it. Counted together, models that were only checked read as test
+coverage they are not. So a model has a kind. An **application** model is evidence about the application once a driver has run it against the real code; a
+**concept** model is evidence about a design and never about the application, whatever driver it runs with.
+
+- The kind is stated, not worked out from the files. Whether a driver runs the real code cannot be seen from here, and a model that should have a driver looks
+  the same as one that needs none.
+- Left out, it is `application`. The mistake is then a model that asks for a driver it does not need, not one that quietly counts for nothing.
+- It changes no verdict: the same model has the same states and violations. Which kinds a project requires to be driven is the test runner's rule (testwalk's models tier).
+
 ## Model semantics
 
 - A **world** is the state of every declared instance. The initial world puts each instance in its
