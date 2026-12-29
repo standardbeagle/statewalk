@@ -52,10 +52,32 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `--coverage FILE` | Write the coverage object (the same as `coverage` in `run --json`). |
 | `--deadline SECONDS` | Per-request deadline for the driver (default 120). A late reply is a fault. |
 | `--jobs N` | Run the scenarios on N driver processes at once, 1 to 64 (default 1). See below. |
-| `--no-confirm` | Do not replay a failure's shortest path to confirm it. |
+| `--no-confirm` | Do not replay a failure: neither to confirm it nor to make it smaller. |
+| `--shrink-limit N` | How many times one failure is replayed at most to make it smaller (default 100). 0 only confirms the model's shortest path. See "Smaller failures". Not with `--page` or `--variants`. |
 | `--driver-source FILE\|DIR` | Add to the report what `testability` says of this source, with its default threshold. May be given more than once. Not with `--variants`. It never fails the run. |
 
 Every command takes `--json`. An unknown option is a usage error.
+
+### Smaller failures
+
+A failed scenario is replayed with fewer steps and simpler values, and the smallest path that still fails is what is printed:
+
+```
+FAILED  a busy afternoon  (orders.feature, 0.4 s)
+  refused-allowed: the product refused put on c1 as cara (too_many: at most 50), which the model allows
+  at: orders.feature:13: Do put on c1 as cara with quantity=93, wrap=ribbon, note=leave it at the door
+  smallest path that fails (24 attempts): reset → open on c1 as cara → put on c1 as cara with quantity=51  [reproduced by replaying this path]
+```
+
+- Each attempt starts with a `reset` and goes against the real product. It is kept only when it fails in the same way: the same `failure.kind`, action,
+  and refusal code, invariant or mismatched instances and fields. The message and the mismatches stay those of the scenario itself.
+- A value moves towards its parameter's default. One place is 1 for a number, one position in the list for a choice, and one character for a text.
+  Actors and instances stay. A parameter the path does not name has its default.
+- A path the model does not allow is never sent.
+- "Smallest" means that leaving out any single step, or moving any single value one place, no longer fails. When `--shrink-limit` or a driver fault ends the search
+  first, the line reads `shortened path` and says why it may not be the smallest.
+- A failure that does not come back when the same path is replayed is reported as `not reproduced`, and is not made smaller.
+- The same model, scenario and driver give the same path. A failing scenario takes longer by its attempts; a passing one does not.
 
 ### What a result proves
 
@@ -286,7 +308,7 @@ tier "orders" {
 
 | option | meaning |
 |---|---|
-| `--driver`, `--adapter`, `--binders`, `--binder`, `--deadline`, `--no-confirm` | As for `run`. A binder belongs to one model. |
+| `--driver`, `--adapter`, `--binders`, `--binder`, `--deadline`, `--no-confirm`, `--shrink-limit` | As for `run`. A binder belongs to one model. |
 | `--scenarios FILE\|DIR` | Serve these scenario files, not the ones `gen` would write. May be repeated; for one model. Those a binder cannot perform or see are left out and named on stderr. |
 | `--build PATH` | A file or folder the driver is built to; may be repeated. It becomes part of each test's `inputs`; links in it are followed. |
 | `--refusals` | As for `run`, but each scenario tries every forbidden attempt on its way. `run` tries each once per run. |
@@ -497,8 +519,15 @@ With `--variants`, `variants` holds one object per variant: `name`, `model` (the
         "kind": "data-mismatch", "message": "…", "at": "stop e1 by olive with elapsed=25",
         "mismatches": [ { "instance": "e1.minutes", "expected": "25", "observed": "50" } ],
         "path": ["start e1 by olive", "stop e1 by olive with elapsed=25"],
-        "shortestPath": ["start e1 by olive", "stop e1 by olive with elapsed=25"],
-        "reproduced": "the run took this path",
+        "shortestPath": ["start e1 by olive", "stop e1 by olive"],
+        "reproduced": "reproduced by replaying this path",
+        "shrunk": {
+          "path": [
+            { "machine": "Entry", "action": "start", "instance": "e1", "actor": "olive", "args": {}, "expect": "done", "code": null },
+            { "machine": "Entry", "action": "stop", "instance": "e1", "actor": "olive", "args": { "elapsed": "25" }, "expect": "done", "code": null }
+          ],
+          "attempts": 3, "minimal": true
+        },
         "action": { "machine": "Entry", "action": "stop", "instance": "e1", "actor": "olive",
                     "role": "owner", "from": "Running", "forbidden": false },
         "artifacts": [ { "kind": "screenshot", "path": "…", "note": "…" } ]
@@ -576,9 +605,14 @@ probe, `Expect refused` or `Expect waiting`). `from` is the instance's model sta
 expected refusal the driver answered `unsupported`, a probe for a role the model marks `no-route`, or a
 refusal whose code the adapter could not see (`uncoded`).
 
-`reproduced` is `null` when not replayed (`--no-confirm`), else a sentence: whether the shortest path
-from a fresh reset fails the same way. For a data failure the path is the one the run took (data depends
-on the values used), and it reads `the run took this path`.
+`shortestPath` is the smallest path that was found ("Smaller failures"), and `failure.shrunk` has the same path as fields. `args` has every parameter of
+the action, each as the text the driver is sent. `expect` is `done`, `refused` or `waiting`, and `code` the refusal code the scenario named for that attempt, else null.
+`attempts` counts the replays. `minimal` is true when the search went through, and false when the limit or a driver fault ended it. `shrunk` is null when the
+failure did not come back (`shortestPath` is then the path the run took), when the scenario is no `fail`, in a run of a page, and with `--no-confirm` or `--shrink-limit 0`.
+
+`reproduced` is `null` when nothing was replayed (`--no-confirm`), else a sentence: whether the path from a fresh reset fails the same way, and
+what ended the search if it was not through. With `--shrink-limit 0` and in a run of a page, `shortestPath` is the model's shortest path to the failing step, or, for a data
+failure, the path the run took (data depends on the values used), and `reproduced` reads `the run took this path`.
 
 #### `coverage` (also written by `--coverage FILE`)
 

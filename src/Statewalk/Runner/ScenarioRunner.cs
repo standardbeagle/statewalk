@@ -16,6 +16,15 @@ public sealed record RunOptions
     /// <summary>On a failure, replay the model's shortest path to it to confirm it reproduces.</summary>
     public bool ConfirmRepro { get; init; } = true;
 
+    /// <summary>
+    /// How many times a failure is replayed at most to make its path smaller (<see cref="Shrinker"/>), when it is confirmed at all;
+    /// 0 confirms the model's shortest path and shrinks nothing. A run with a <see cref="ReadBack"/> is not shrunk.
+    /// </summary>
+    public int ShrinkLimit { get; init; }
+
+    /// <summary>The <see cref="ShrinkLimit"/> of the commands that take one.</summary>
+    public const int DefaultShrinkLimit = 100;
+
     /// <summary>The adapter the driver runs (<c>--adapter</c>): a move whose declared surface leaves it out is never sent.</summary>
     public string? Adapter { get; init; }
 
@@ -68,6 +77,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public readonly List<string> NotChecked = [];
         public readonly List<Step> Path = [];
         public readonly List<IReadOnlyDictionary<string, string>> PathArgs = [];
+        /// <summary>Everything that was sent, with the attempts the model forbids and the step the scenario stopped at, which <see cref="Path"/> leaves out.</summary>
+        public readonly List<PathStep> Sent = [];
         public LocalTransition? LastTransition;
         /// <summary>The last step's own transition and those that followed it.</summary>
         public IReadOnlyList<LocalTransition> Transitions = [];
@@ -94,6 +105,8 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public Step? Failing { get; } = failing;
         public bool FailingIsProbe { get; } = failingIsProbe;
         public IReadOnlyList<Mismatch> Mismatches { get; } = mismatches ?? [];
+        /// <summary>The refusal code, or the invariant, the failure is about.</summary>
+        public string? Detail { get; init; }
     }
 
     public async Task<ScenarioResult> RunAsync(Scenario s, CancellationToken ct = default)
@@ -127,8 +140,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                         var st = new Step(model.Bind(action, d.Args, d.Actor) ?? action, d.Instance, d.Actor);
                         if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep r)
                         {
-                            var reason = Refusals.ReasonFor(model, ctx.World, st, d.Args) ?? "scenario";
-                            await ProbeAsync(ctx, new Probe(st, reason, ctx.World[model.IndexOf(d.Instance)], model.Actor(d.Actor)!.Role).In(model, ctx.World), d.Args, r.Code, ct, fromScenario: true);
+                            await ProbeAsync(ctx, ProbeOf(ctx.World, st, d.Args), d.Args, r.Code, ct, fromScenario: true);
                             k++;
                         }
                         else if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectWaitingStep)
@@ -153,6 +165,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             return new ScenarioResult(s.Name, s.File, stop.Outcome, failure, ctx.Performed, clock.Elapsed, ctx.NotChecked) { Disagreements = ctx.Disagreements };
         }
     }
+
+    private Probe ProbeOf(World world, Step step, IReadOnlyDictionary<string, string> args) =>
+        new Probe(step, Refusals.ReasonFor(model, world, step, args) ?? "scenario", world[model.IndexOf(step.Instance)], model.Actor(step.Actor!)!.Role).In(model, world);
 
     private async Task ResetAsync(Ctx ctx, CancellationToken ct)
     {
@@ -217,6 +232,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private async Task PerformAsync(Ctx ctx, Step step, IReadOnlyDictionary<string, string> args, CancellationToken ct)
     {
         var before = ctx.World;
+        ctx.Sent.Add(PathStep.Of(model, before, step, args, Expected.Done));
         var move = Semantics.MoveIn(model, before, step.Action, step.Instance)!;
         if (!move.HasSurface(options.Adapter))
         {
@@ -247,7 +263,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         var reply = await driver.SendAsync(PerformRequest(model, before, step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
-        log?.WriteLine($"  {step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        if (!ctx.Replaying) log?.WriteLine($"  {step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
         switch (reply.Result)
         {
             case "done":
@@ -255,7 +271,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             case "refused" when step.Action.Clock != null:
                 throw new Stop(Outcome.Error, "driver-fault", $"{step}: the driver answered refused to time passing, which cannot be refused ({reply.Code}: {reply.Message})", before, step, false);
             case "refused":
-                throw new Stop(Outcome.Failed, "refused-allowed", $"the product refused {step} ({reply.Code}: {reply.Message}), which the model allows", before, step, false);
+                throw new Stop(Outcome.Failed, "refused-allowed", $"the product refused {step} ({reply.Code}: {reply.Message}), which the model allows", before, step, false) { Detail = reply.Code };
             case "waiting" when step.Action.Clock == null:
                 throw new Stop(Outcome.Failed, "waited", $"the product waits at {step}, which the model lets through ({reply.Message})", before, step, false);
             case "unsupported" when options.Binder is { } b:
@@ -301,13 +317,14 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             }
             return;
         }
+        ctx.Sent.Add(PathStep.Of(model, world, probe.Step, args, Expected.Refused, expectedCode));
         // Only the value that is refused is shown by the refusal: the others were never accepted.
         var outside = probe.Reason == "param" ? Params.FirstOutOfDomain(probe.Step.Action, args) : null;
         ctx.Attempting = [Obligation.IdOf(ObligationKind.Refusal, probe.Key), .. ParamIds(probe.Step, args, p => p == outside)];
         var reply = await driver.SendAsync(PerformRequest(model, world, probe.Step, args), ct);
         Collect(ctx, reply);
         ctx.Performed.Add($"{probe.Step} (forbidden: {probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
-        log?.WriteLine($"  probe {probe.Step} ({probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        if (!ctx.Replaying) log?.WriteLine($"  probe {probe.Step} ({probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
         switch (reply.Result)
         {
             case "refused":
@@ -319,7 +336,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 else if (expected != null)
                 {
                     if (reply.Code != expected)
-                        throw new Stop(Outcome.Failed, "wrong-refusal", $"{probe.Step} was refused '{reply.Code}', not '{expected}' as the model names ({reply.Message})", world, probe.Step, true);
+                        throw new Stop(Outcome.Failed, "wrong-refusal", $"{probe.Step} was refused '{reply.Code}', not '{expected}' as the model names ({reply.Message})", world, probe.Step, true) { Detail = $"{reply.Code}, not {expected}" };
                     if (!ctx.Replaying) coverage.CodesChecked.Add(probe.Key);
                 }
                 if (!ctx.Replaying) RecordParams(probe.Step, args);
@@ -363,12 +380,13 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         if (Semantics.MoveIn(model, world, step.Action, step.Instance) is { } move && !move.HasSurface(options.Adapter))
             throw new Stop(Outcome.NotChecked, "no-surface", $"{step} has no surface on adapter '{options.Adapter}' (surface {string.Join(", ", move.Surface!)})", world, step, true);
         ctx.Waiting = true;
+        ctx.Sent.Add(PathStep.Of(model, world, step, args, Expected.Waiting));
         ctx.Attempting = [Obligation.IdOf(ObligationKind.Wait, probe.Key)];
         var reply = await driver.SendAsync(PerformRequest(model, world, step, args), ct);
         Collect(ctx, reply);
         var answer = $"{reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}";
         ctx.Performed.Add($"{step} (has to wait) → {answer}");
-        log?.WriteLine($"  {step} (has to wait) → {answer}");
+        if (!ctx.Replaying) log?.WriteLine($"  {step} (has to wait) → {answer}");
         switch (reply.Result)
         {
             case "waiting":
@@ -471,7 +489,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             }
             if (!ctx.Replaying) coverage.Disagreed.Add(Obligation.IdOf(ObligationKind.Invariant, inv.Name));
             var over = model.HasData ? $"{resolved.Describe(model)}; {seen.Describe(model)}" : resolved.Describe(model);
-            throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck);
+            throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck) { Detail = inv.Name };
         }
         if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
     }
@@ -655,6 +673,11 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         var performedPath = ctx.Path.Select(p => p.ToString()).ToList();
         if (stop.Outcome != Outcome.Failed)
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [], null, ctx.Artifacts.ToList()) { Action = Failing(stop) };
+        if (options is { ConfirmRepro: true, ShrinkLimit: > 0, ReadBack: null })
+        {
+            var small = await new Shrinker(model, options.ShrinkLimit, ReplayAsync).ShrinkAsync([.. ctx.Sent], Same(ctx, stop), ct);
+            return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [.. small.Path.Select(s => s.ToString())], small.Reproduced, ctx.Artifacts.ToList()) { Action = Failing(stop), Shrunk = small.Shrunk };
+        }
         var expected = ctx.Waiting ? " (expect waiting)" : " (expect refused)";
         if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData || stop.Kind is ReadBack.NotReached or ReadBack.SavedWrong)
         {
@@ -675,9 +698,35 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             if (shortest.Count >= performedCount && prefix.SequenceEqual(ctx.Path.Take(prefix.Count)))
                 reproduced = "the run took this path";
             else
-                reproduced = await ReplayAsync(prefix, stop, ctx.Waiting, ct);
+                reproduced = await ReplayShortestAsync(prefix, stop, ctx.Waiting, ct);
         }
         return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, shortestText, reproduced, ctx.Artifacts.ToList()) { Action = Failing(stop) };
+    }
+
+    /// <summary>What another failure has to share with this one to be the same.</summary>
+    private static SameFailure Same(Ctx ctx, Stop stop) => new(stop.Kind, stop.Failing?.Action.Machine, stop.Failing?.Action.Name, stop.Failing == null ? null : ctx.Sent[^1].Forbidden, stop.Detail,
+        string.Join(", ", stop.Mismatches.Select(m => m.Instance).Order(StringComparer.Ordinal)));
+
+    /// <summary>Sends a path from a reset, comparing after every step as a scenario does, and says how it ended. It counts for no coverage.</summary>
+    private async Task<Replayed> ReplayAsync(IReadOnlyList<PathStep> path, CancellationToken ct)
+    {
+        var ctx = new Ctx { Replaying = true };
+        try
+        {
+            await ResetAsync(ctx, ct);
+            foreach (var s in path)
+            {
+                var step = s.Bound(model);
+                if (s.Expect == Expected.Done) await PerformAsync(ctx, step, s.Args, ct);
+                else if (s.Expect == Expected.Waiting) await WaitAsync(ctx, step, s.Args, ct);
+                else await ProbeAsync(ctx, ProbeOf(ctx.World, step, s.Args), s.Args, s.Code, ct);
+            }
+            return new Replayed(Outcome.Passed, null, path.Count, null);
+        }
+        catch (Stop stop)
+        {
+            return new Replayed(stop.Outcome, stop.Outcome == Outcome.Failed ? Same(ctx, stop) : null, ctx.Sent.Count, stop.Message);
+        }
     }
 
     private FailingStep? Failing(Stop stop) => stop.Failing is not { } f
@@ -689,7 +738,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         args.Count == 0 ? "" : " with " + string.Join(", ", args.Select(kv => $"{kv.Key}={kv.Value}"));
 
     /// <summary>Replays the shortest path from a reset and says whether the same kind of failure happens at its last step.</summary>
-    private async Task<string> ReplayAsync(IReadOnlyList<Step> prefix, Stop original, bool waits, CancellationToken ct)
+    private async Task<string> ReplayShortestAsync(IReadOnlyList<Step> prefix, Stop original, bool waits, CancellationToken ct)
     {
         var ctx = new Ctx { Replaying = true };
         try

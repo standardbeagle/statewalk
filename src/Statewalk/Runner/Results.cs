@@ -41,6 +41,9 @@ public sealed record Failure(
 {
     /// <summary>The step the scenario stopped at (the one refused, unsupported, mismatched or accepted), when there is one.</summary>
     public FailingStep? Action { get; init; }
+
+    /// <summary>The path made smaller, which <see cref="ShortestPath"/> then says in words; null when it was not shrunk.</summary>
+    public ShrunkPath? Shrunk { get; init; }
 }
 
 /// <summary>A failing step, structured: the machine and action, the instance, the actor and whether it was an attempt the model forbids.</summary>
@@ -347,7 +350,7 @@ public static class Reports
             if (r.Outcome is Outcome.Error or Outcome.NotChecked)
                 sb.AppendLine($"  path taken: reset{string.Concat(f.Path.Select(s => " → " + s))}");
             else
-                sb.AppendLine($"  shortest path: reset{string.Concat(f.ShortestPath.Select(s => " → " + s))}" + (f.Reproduced == null ? "" : $"  [{f.Reproduced}]"));
+                sb.AppendLine($"  {(f.Shrunk is not { } small ? "shortest path" : small.Minimal ? $"smallest path that fails ({small.Attempts} attempts)" : "shortened path")}: reset{string.Concat(f.ShortestPath.Select(s => " → " + s))}" + (f.Reproduced == null ? "" : $"  [{f.Reproduced}]"));
             foreach (var a in f.Artifacts) sb.AppendLine($"  artifact {a.Kind}: {a.Path}{(a.Note == null ? "" : $" ({a.Note})")}");
         }
         return sb.ToString().TrimEnd();
