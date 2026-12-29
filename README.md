@@ -40,6 +40,7 @@ statewalk gen      <model.kdl> --out DIR          transitions, pairs, refusals a
 statewalk run      <model.kdl> --binders FILE     the model through the classes, the API and the UI, each with its driver
 statewalk run      <model.kdl> <features|DIR>... --driver "<command>" [--adapter NAME]
                    [--refusals] [--junit FILE] [--coverage FILE] [--deadline S] [--jobs N] [--no-confirm]
+                   [--shrink-limit N]
 statewalk contract <model.kdl>                    the public contract: observations, codes, controls
 statewalk --version
 ```

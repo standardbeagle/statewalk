@@ -132,9 +132,7 @@ observed is unknown, and an unknown read neither holds nor breaks.
    permitted the world: TLC and `check` exist to catch that before a run.
 5. On the first disagreement the runner stops the scenario and reports:
    - what was expected and what was observed;
-   - the BFS shortest path from the fixture to the world before the failing step, plus that step;
-   - whether replaying that path from a fresh reset fails the same way. "Reproduced" means the defect
-     depends on the state, not on the history.
+   - the smallest path that still fails, and whether the failure came back at all (see below).
 
 The runner never sleeps and never retries. A driver must answer each request by its deadline, or the
 reply is a fault. A fault ends the scenario as an Error, which is never a pass. `unsupported` for a step
@@ -153,6 +151,28 @@ scenario writes `Expect refused <code>`. A driver whose adapter cannot see the c
 sentence, a disabled control) says `uncoded`, and the code is listed as not checked while the refusal
 itself still is. An adapter that can map the sentence to the spec's code should, and then the code is
 checked like any other.
+
+## Making a failure smaller
+
+`Shrinker` starts from everything the scenario sent up to the failure, refused attempts included, and replays it from a reset. If the
+same failure does not come back, the report says so and nothing is shrunk: the product, or something around it, does not depend on the
+path alone.
+
+- **The same failure** has the same kind, the same action, the same reason the model forbids it (if it does), and the same refusal code,
+  invariant or set of mismatched instances and fields. Expected and observed values are left out: they change with the parameters.
+- **Only what the model allows is sent.** Each candidate is walked through the model first. A step on the way that is no longer allowed, or
+  no longer forbidden for the same reason, goes too, so leaving out `submit` takes `reject` and `revise` with it. The last step has to stay
+  what it was. A candidate dropped here costs no attempt.
+- **Order of the search:** without the refused attempts; the model's BFS shortest path to the world before the last step; then halves,
+  quarters and single steps left out; then each value, by bisection between its default and where it is. Steps and values are gone through again
+  until nothing changes, so in the end every single step and every move of one place has failed to reproduce it. That is a local minimum: a
+  smaller path that needs two values to change at once is not looked for.
+- **The simplest value** is the parameter's default, which every parameter has to declare. Actors and instances are not changed.
+- **It ends early** at the limit of attempts or when the driver faults, since a driver that has ended would let every candidate look
+  harmless. The path so far is then reported as one that may not be the smallest.
+
+Replays count for no coverage. With `--shrink-limit 0`, and in a run of a page, whose way to the page is not the scenario's, the runner
+only confirms the BFS shortest path plus the failing step; for a failure that depends on data it reports the path the run took.
 
 ## Coverage
 

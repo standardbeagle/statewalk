@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A failure is made smaller before it is reported.** `run` and `serve` replay a failed scenario with fewer steps and with parameter values nearer to their defaults, and keep what still fails
+  in the same way, until no single step can be left out and no value moved one place. Every attempt starts from a `reset`, and a path the model does not allow is never sent. `shortestPath` is that
+  path, and the new `failure.shrunk` has it as fields (`machine`, `action`, `instance`, `actor`, `args`), with the number of `attempts` and whether it is `minimal`. `--shrink-limit N` sets
+  the number of attempts (default 100, 0 for the report as it was); a search the limit ends says so. A failure that does not come back is reported as not reproduced and is not shrunk.
 - **One model runs through each level of the application: classes, API and UI.** The model names them (`levels "classes" "api" "ui"`), and `binders.kdl` has a
   driver for each. `statewalk run <model> --binders FILE` runs them all, and names the level at which the product first differs from the model. The classes and the API
   are asked for every move, pair and refusal, the UI for every move once and the refusals a user can see. A level without a binder is an input error, and one that was not
