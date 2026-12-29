@@ -107,6 +107,7 @@ public static class ModelLoader
         void Problem(KdlNode n, string message) => problems.Add($"{n.File ?? file}:{n.Line}: {message}");
 
         string? name = null;
+        var kind = ModelKind.Application;
         string? fixture = null;
         var machines = new List<MachineDef>();
         var actors = new List<ActorDef>();
@@ -118,6 +119,11 @@ public static class ModelLoader
             {
                 case "model":
                     name = n.Arg(0);
+                    if (n.Props.ContainsKey("kind"))
+                    {
+                        if (n.Prop("kind") == "concept") kind = ModelKind.Concept;
+                        else if (n.Prop("kind") != "application") Problem(n, $"model: kind '{n.Prop("kind")}' is neither application nor concept");
+                    }
                     break;
                 case "fixture":
                     fixture = n.Arg(0);
@@ -171,7 +177,7 @@ public static class ModelLoader
         Duplicates(eventually.Select(e => e.Name).Concat(invariants.Select(i => i.Name).Distinct()), "rule", problems, file);
 
         machines = [.. machines.Select(m => Referring(m, machines, actors, file, problems))];
-        var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Eventually = eventually };
+        var model = new Model(name ?? "", fixture, machines, actors, invariants, file) { Kind = kind, Eventually = eventually };
         if (problems.Count == 0) model = new Resolver(model, problems).Run();
         if (problems.Count == 0) Validate(model, problems);
         // An expression over records is written out once for each: what is wrong with it is wrong once.

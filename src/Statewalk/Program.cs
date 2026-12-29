@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Statewalk.Binders;
 using Statewalk.Contract;
 using Statewalk.Driver;
@@ -257,6 +258,14 @@ public static class Program
         return Path.Combine(cache, "statewalk", "out", $"{name}-{Convert.ToHexStringLower(path)[..8]}");
     }
 
+    private const string NothingRan = "no application code ran; 'statewalk run' with the application's driver tests it";
+
+    /// <summary>Says which kind of model this is, so that nobody counts a design, or a model no driver has run, as a test of the application.</summary>
+    private static void SayKind(Model.Model model, string ifApplication) =>
+        Out.WriteLine(model.Kind == ModelKind.Concept ? ConceptOnly : $"application model: {ifApplication}");
+
+    private const string ConceptOnly = "concept model: it is about a design, and nothing here tests the application";
+
     private static Model.Model LoadModel(string path, string? variant = null)
     {
         if (!File.Exists(path)) throw new UsageException($"no model file '{path}'");
@@ -277,7 +286,7 @@ public static class Program
         if (a.Positional.Count != 1) throw new UsageException("expand takes one model file");
         var model = LoadModel(a.Positional[0], a["--variant"]);
         var text = KdlWriter.Write(ModelLoader.Expand(a.Positional[0], a["--variant"]));
-        if (_json) Emit(new JsonObject { ["schema"] = "statewalk.expand/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["variant"] = a["--variant"], ["text"] = text });
+        if (_json) Emit(new JsonObject { ["schema"] = "statewalk.expand/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["kind"] = model.KindName, ["variant"] = a["--variant"], ["text"] = text });
         else Console.Write(text);
         return ExitPass;
     }
@@ -399,6 +408,7 @@ public static class Program
         var truncated = space.Truncated || data?.Truncated == true;
         var o = Out;
         o.WriteLine($"model {model.Name}: {model.Machines.Count} machines, {model.Instances.Count} instances, {model.Actions.Count()} actions, {model.Invariants.Count} invariants{(model.Eventually.Count > 0 ? $", {model.Eventually.Count} eventually" : "")}, {model.DataSlots.Count} data fields");
+        SayKind(model, NothingRan);
         o.WriteLine($"explored {space.States.Count} reachable states, {space.Edges.Count} steps{(space.Truncated ? " (truncated at the state limit)" : "")}");
         if (data != null)
             o.WriteLine($"explored {data.States.Count} reachable states with data, {data.Steps} steps, {data.OutOfBound} past a field's bound{(data.Truncated ? " (truncated at the state limit)" : "")}");
@@ -425,6 +435,7 @@ public static class Program
                 ["ok"] = exit == ExitPass,
                 ["exitCode"] = exit,
                 ["model"] = model.Name,
+                ["kind"] = model.KindName,
                 ["counts"] = new JsonObject
                 {
                     ["machines"] = model.Machines.Count,
@@ -479,6 +490,7 @@ public static class Program
             throw new FaultException($"TLC could not run: {e.Message}");
         }
         Out.Write(TlcRunner.Report(result));
+        SayKind(model, NothingRan);
         if (model.Eventually.Count > 0) Out.WriteLine($"not in the TLA+ module, checked by 'statewalk check' alone: eventually {string.Join(", ", model.Eventually.Select(e => e.Name))}");
         var output = Path.Combine(outDir, "tlc.out");
         Out.WriteLine($"TLC output: {output}");
@@ -490,6 +502,7 @@ public static class Program
                 ["ok"] = exit == ExitPass,
                 ["exitCode"] = exit,
                 ["model"] = model.Name,
+                ["kind"] = model.KindName,
                 ["completed"] = result.Completed,
                 ["tlcExitCode"] = result.ExitCode,
                 ["statesGenerated"] = result.StatesGenerated,
@@ -526,7 +539,8 @@ public static class Program
             Out.WriteLine($"wrote {path}: {g.Scenarios} scenarios");
             written.Add(new JsonObject { ["path"] = path, ["scenarios"] = g.Scenarios });
         }
-        if (_json) Emit(new JsonObject { ["schema"] = "statewalk.gen/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["files"] = written });
+        SayKind(model, NothingRan);
+        if (_json) Emit(new JsonObject { ["schema"] = "statewalk.gen/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["kind"] = model.KindName, ["files"] = written });
         return ExitPass;
     }
 
@@ -602,6 +616,7 @@ public static class Program
         o.WriteLine();
         int Count(string status, bool wiring) => rows.Count(r => r.Status == status && r.Wiring == wiring);
         o.WriteLine($"model {model.Name}: {obligations} obligations: {Count(PlaceReport.Checked, false)} checked, {Count(PlaceReport.NotChecked, false)} not checked, {Count(PlaceReport.NotBindable, false)} not bindable");
+        SayKind(model, "an obligation counts as checked only where a run with the application's driver checked it");
         foreach (var b in spaces)
         {
             var here = rows.Where(r => r.Binder == b.Binder.Name).ToList();
@@ -618,6 +633,7 @@ public static class Program
                 ["ok"] = exit == ExitPass,
                 ["exitCode"] = exit,
                 ["model"] = model.Name,
+                ["kind"] = model.KindName,
                 ["modelDigest"] = digest,
                 ["binders"] = Strings(spaces.Select(b => b.Binder.Name)),
                 ["counts"] = new JsonObject
@@ -686,6 +702,7 @@ public static class Program
         o.WriteLine();
         o.WriteLine($"model {model.Name}: {results.Count} traces: {Count(TraceResult.IsExplained)} explained, {Count(TraceResult.IsBroken)} broken, {Count(TraceResult.IsNotExplained)} not explained, {Count(TraceResult.IsNotJudged)} not judged, " +
                     $"{Count(TraceResult.IsEmpty)} empty (up to {unseen} unseen steps in a row)");
+        SayKind(model, "judged by what the traces say the application did");
         var exit = Count(TraceResult.IsBroken) > 0 ? ExitFailures : ExitPass;
         if (_json)
             Emit(new JsonObject
@@ -694,6 +711,7 @@ public static class Program
                 ["ok"] = exit == ExitPass,
                 ["exitCode"] = exit,
                 ["model"] = model.Name,
+                ["kind"] = model.KindName,
                 ["unseen"] = unseen,
                 ["limit"] = limit,
                 ["counts"] = new JsonObject
@@ -830,6 +848,7 @@ public static class Program
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
         o.WriteLine($"{results.Count} scenarios: {Count(Outcome.Passed)} passed, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked" +
                     (notCheckedRefusals > 0 ? $"; {notCheckedRefusals} distinct expected refusals{(model.Actions.Any(x => x.RequiresWaits) ? " and waits" : "")} not checked" : ""));
+        SayKind(model, "what passed says as much about the application as the driver runs of its real code");
         if (results.Sum(r => r.Disagreements.Count) is > 0 and var differ)
             o.WriteLine($"{differ} finding{(differ == 1 ? "" : "s")} ({Disagreement.Kind}) in {results.Count(r => r.Disagreements.Count > 0)} scenarios: what the product shows is not what it holds inside. No verdict changes by it.");
         o.WriteLine(coverage.Summary(space));
@@ -854,7 +873,7 @@ public static class Program
         var exit = ExitOf(results);
         if (_json)
         {
-            var report = RunJson(model.Name, driverName, adapter, workers, results);
+            var report = RunJson(model, driverName, adapter, workers, results);
             report["coverage"] = CoverageJson();
             // Only in a binder's run: the report of any other stays as it was.
             if (binder != null) report["leftOut"] = Strings(leftOut);
@@ -926,10 +945,11 @@ public static class Program
             o.WriteLine();
             o.WriteLine($"{results.Count} rules broken by variants: {Count(Outcome.Passed)} seen, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked");
         }
+        SayKind(model, "this tests the driver");
         stop.Over();
         WriteJUnit(a, model, binder, results);
         var exit = ExitOf(results);
-        if (_json) Emit(RunJson(model.Name, driverName, adapter, 1, results));
+        if (_json) Emit(RunJson(model, driverName, adapter, 1, results));
         Ended(model.Name, results, "broken rules");
         return exit;
     }
@@ -964,6 +984,7 @@ public static class Program
             var served = new ServedModel(model, digest, a["--driver"] ?? "", a["--adapter"], placed, scenarios, () => rest.Value);
             if (models.Any(m => m.Name == served.Name)) throw new UsageException($"two of the models are called '{served.Name}', the second in {path}: their scenarios would have the same ids");
             models.Add(served);
+            if (model.Kind == ModelKind.Concept) Console.Error.WriteLine($"{served.Name}: {ConceptOnly}");
         }
         async Task<StartedDriver> Start(ServedModel m)
         {
@@ -1034,13 +1055,16 @@ public static class Program
     {
         if (a["--junit"] is not { } junit) return;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(junit))!);
-        Reports.JUnit(binder == null ? model.Name : $"{model.Name}@{binder.Name}", results).Save(junit);
+        var report = Reports.JUnit(binder == null ? model.Name : $"{model.Name}@{binder.Name}", results);
+        foreach (var suite in report.Descendants("testsuite").ToList())
+            suite.AddFirst(new XElement("properties", new XElement("property", new XAttribute("name", "kind"), new XAttribute("value", model.KindName))));
+        report.Save(junit);
     }
 
     private static int ExitOf(IReadOnlyList<ScenarioResult> results) =>
         results.Any(r => r.Outcome == Outcome.Failed) ? ExitFailures : results.Any(r => r.Outcome == Outcome.Error) ? ExitFault : ExitPass;
 
-    private static JsonObject RunJson(string model, string? driver, string? adapter, int jobs, IReadOnlyList<ScenarioResult> results)
+    private static JsonObject RunJson(Model.Model model, string? driver, string? adapter, int jobs, IReadOnlyList<ScenarioResult> results)
     {
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
         var exit = ExitOf(results);
@@ -1049,7 +1073,8 @@ public static class Program
             ["schema"] = "statewalk.run/1",
             ["ok"] = exit == ExitPass,
             ["exitCode"] = exit,
-            ["model"] = model,
+            ["model"] = model.Name,
+            ["kind"] = model.KindName,
             ["driver"] = driver,
             ["adapter"] = adapter,
             ["jobs"] = jobs,

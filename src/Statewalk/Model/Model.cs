@@ -370,6 +370,16 @@ public sealed record InvariantDef(string Name, string Text, Expr Expr, string? M
 /// </summary>
 public sealed record EventuallyDef(string Name, string Text, Expr Expr, long Within);
 
+/// <summary>What a model is for, and so what a result of it proves.</summary>
+public enum ModelKind
+{
+    /// <summary>Describes the application, and is driven against its real code. Until a driver has run it, nothing of the application is tested.</summary>
+    Application,
+
+    /// <summary>Thinks a design through, on its own or with an abstract driver. No result of it says anything about the application.</summary>
+    Concept,
+}
+
 /// <summary>A typed model of one or more lifecycles: the single source the checks, exports and runner read.</summary>
 public sealed record Model(
     string Name,
@@ -379,6 +389,12 @@ public sealed record Model(
     IReadOnlyList<InvariantDef> Invariants,
     string SourceFile)
 {
+    /// <summary>An application model unless its file says otherwise, so a model nobody has sorted yet is never taken for one that needs no driver.</summary>
+    public ModelKind Kind { get; init; } = ModelKind.Application;
+
+    /// <summary>The kind as the model language and the JSON write it.</summary>
+    public string KindName => Kind == ModelKind.Concept ? "concept" : "application";
+
     /// <summary>The variants the model's file declares; none on a variant itself.</summary>
     public IReadOnlyList<VariantDef> Variants { get; init; } = [];
 
