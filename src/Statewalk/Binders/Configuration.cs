@@ -162,20 +162,38 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
                 }
                 return new Reply { Result = "ok", Artifacts = artifacts.Count == 0 ? null : artifacts };
             case "perform" or "advance":
-                var action = _model.Machine(request.Machine!).Actions.First(a => a.Name == request.Action);
-                var serves = _parts.First(p => p.Use.Serves(action));
-                return await AskAsync(serves, serves.Use.Binder.BindOf(action), request, ct);
+                return await AskAsync(_parts.First(p => p.Use.Serves(ActionOf(request))), request, ct);
             case "observe":
-                var looks = _parts.First(p => p.Use.Binder.CanObserve(request.Machine!));
-                return await AskAsync(looks, looks.Use.Binder.BindOf(request.Machine!), request, ct);
+                return await AskAsync(_parts.First(p => p.Use.Binder.CanObserve(request.Machine!)), request, ct);
             default:
                 var all = await Task.WhenAll(_parts.Select(p => SendAsync(p, request, ct)));
                 return all.FirstOrDefault(r => !r.Is("ok")) ?? all[0];
         }
     }
 
-    private async Task<Reply> AskAsync((PartUse Use, IDriver Driver) part, NodeBind? bind, Request request, CancellationToken ct)
+    private ActionDef ActionOf(Request request) => _model.Machine(request.Machine!).Actions.First(a => a.Name == request.Action);
+
+    /// <summary>One part, asked whatever the others serve, with the values all of them gave. What it saves holds those of the records, and what it restores brings them back.</summary>
+    public IDriver Through(BinderDef binder) => new OnePart(this, _parts.First(p => p.Use.Binder == binder));
+
+    private sealed class OnePart(ConfiguredDriver all, (PartUse Use, IDriver Driver) part) : IDriver
     {
+        public async Task<Reply> SendAsync(Request request, CancellationToken ct = default)
+        {
+            if (request.Op is "perform" or "advance" or "observe") return await all.AskAsync(part, request, ct);
+            var reply = await ConfiguredDriver.SendAsync(part, request.Op == "hello" ? request with { Adapter = part.Use.Binder.Adapter } : request, ct);
+            // Who acts signs in anew at every reset: a session of the run that saved is none of this one.
+            if (reply.Is("ok") && request.Op == "save") return reply with { Gives = all._held.Where(h => all._model.IndexOf(Handed.Split(h.Key).Owner) >= 0).ToDictionary(h => h.Key, h => h.Value) };
+            if (reply.Is("ok") && request.Op == "restore") foreach (var (key, value) in request.Given ?? []) all._held[key] = value;
+            return reply;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private async Task<Reply> AskAsync((PartUse Use, IDriver Driver) part, Request request, CancellationToken ct)
+    {
+        var bind = request.Op == "observe" ? part.Use.Binder.BindOf(request.Machine!) : part.Use.Binder.BindOf(ActionOf(request));
         string Key(string name) => Handed.Split(name) is var (owner, value) && owner == "self" ? $"{request.Instance}.{value}" : owner == "actor" ? $"{request.Actor}.{value}" : $"{request.Args![owner]}.{value}";
         var given = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
         foreach (var need in bind?.Needs ?? [])

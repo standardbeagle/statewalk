@@ -58,6 +58,12 @@ public static class Program
           statewalk run <model.kdl> --binders FILE [the options above]
               Run a model that names its levels (levels "classes" "api" "ui") at every one of them, lowest
               first, and say per level what ran, what did not and why, and at which the product first differs.
+          statewalk run <model.kdl> --binders FILE --page NAME [--checkpoint FILE [--save-checkpoint] --build PATH...]
+                        [--junit FILE] [--deadline SECONDS] [--no-confirm] [--json]
+              Walk one page (page "NAME" in the model) through the UI alone: the API gets to the states it
+              starts from, or --checkpoint restores them, and the API reads what the page saved.
+              --save-checkpoint writes the checkpoint from such a walk. One made from another model,
+              --build or format of the data is refused.
           statewalk run <model.kdl> --variants (--driver "<command>" [--adapter NAME] | --binders FILE --binder NAME)
                         [--junit FILE] [--deadline SECONDS] [--json]
               Test the driver: where each variant breaks its rule, it must report that the product differs.
@@ -1030,7 +1036,9 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] argv, StopSignal stop)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder", "--driver-source"], "--refusals", "--no-confirm", "--variants");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder", "--driver-source", "--page", "--checkpoint", "--build"], "--refusals", "--no-confirm", "--variants", "--save-checkpoint");
+        if (a.Has("--page")) return await RunPageAsync(a, stop);
+        if (new[] { "--checkpoint", "--save-checkpoint", "--build" }.FirstOrDefault(a.Has) is { } ofPage) throw new UsageException($"{ofPage} belongs to a run of one page: --page NAME");
         if (a.Has("--variants")) return await RunVariantsAsync(a, stop);
         var asBinder = a.Has("--binders") || a.Has("--binder");
         if (asBinder && (a.Has("--driver") || a.Has("--adapter"))) throw new UsageException("a binder names its own driver and adapter: --binder does not go with --driver or --adapter");
@@ -1084,6 +1092,90 @@ public static class Program
         Ended(plan.Model.Name, run.Results, "scenarios");
         return exit;
     }
+
+    /// <summary>Walks one page through the UI, from where the API or a checkpoint gets it.</summary>
+    private static async Task<int> RunPageAsync(Args a, StopSignal stop)
+    {
+        string[] takes = ["--page", "--binders", "--checkpoint", "--save-checkpoint", "--build", "--junit", "--deadline", "--no-confirm", "--json"];
+        if (a.Options.Keys.FirstOrDefault(k => !takes.Contains(k)) is { } odd) throw new UsageException($"a run of one page takes no {odd}");
+        if (a.Positional.Count != 1 || a["--binders"] is not { } bindersFile) throw new UsageException("run --page takes a model and --binders FILE, and no scenarios: the page says what is walked");
+        var (path, saving) = (a["--checkpoint"], a.Has("--save-checkpoint"));
+        if (saving && path == null) throw new UsageException("--save-checkpoint needs --checkpoint FILE, the file to write");
+        if ((path != null) != a.Has("--build")) throw new UsageException("--checkpoint FILE and --build PATH go together: a checkpoint counts for one build of the application");
+        var (model, digest) = LoadWithDigest(a.Positional[0], null);
+        var file = LoadBinders(bindersFile, model);
+        if (file.Casts.Count > 0 || file.Rows.Count > 0) throw new UsageException($"a page is walked once, and {bindersFile} has casts or rows to run it with: use run without --page");
+        var page = new PageRun(model, file, a["--page"]!);
+        var deadline = Deadline(a);
+        CheckpointSource? source = path == null ? null : new(digest, page.Api.Digest, Evidence.Sha(string.Join('\n', BuildDigests(a.All("--build")))), "");
+        Checkpoint? from = null;
+        const string again = "make it again with --save-checkpoint";
+        void Refuse(CheckpointSource now)
+        {
+            if (from!.Source.ChangedIn(now) is { Count: > 0 } changed) throw new UsageException($"the checkpoint '{path}' is stale: {string.Join(" and ", changed)} changed since it was made; {again}");
+        }
+        if (path != null && !saving)
+        {
+            if (!File.Exists(path)) throw new UsageException($"no checkpoint '{path}': {again}");
+            from = Checkpoint.Read(File.ReadAllText(path)) ?? throw new UsageException($"'{path}' is no checkpoint as a run wrote it: {again}");
+            // The format is the driver's to say. All else is known before one starts.
+            Refuse(source! with { DataFormat = from.Source.DataFormat });
+            if (page.Starts.FirstOrDefault(s => !from.States.ContainsKey(s.Name)) is { } unsaved) throw new UsageException($"the checkpoint '{path}' has no state '{unsaved.Name}', which the page starts from now: {again}");
+        }
+        var o = Out;
+        PageResult result;
+        _status = ProgramStatus.Begin($"{model.Name}: starting the drivers");
+        await using (var drivers = new ConfiguredDriver(page.Both, model, b => ProcessDriver.Start(b.Driver, deadline, Console.Error, name: b.Name, stop: stop.Token)))
+        {
+            var api = await GreetAsync([drivers.Through(page.Api)], model.Name, page.Api.Adapter, ct: stop.Token);
+            var ui = await GreetAsync([drivers.Through(page.Ui)], model.Name, page.Ui.Adapter, ct: stop.Token);
+            if (source != null)
+            {
+                if (api.Capabilities?.Contains("checkpoint") != true || api.DataFormat == null) throw new FaultException($"the driver of binder '{page.Api.Name}' keeps no checkpoints: its hello has to list the capability 'checkpoint' and name its dataFormat");
+                source = source with { DataFormat = api.DataFormat };
+                if (from != null) Refuse(source);
+            }
+            var options = new RunOptions { ConfirmRepro = !a.Has("--no-confirm"), Clock = ui.Capabilities?.Contains("clock") == true };
+            result = await page.RunAsync(drivers, options, o, from, saving ? source : null, ct: stop.Token);
+        }
+        stop.Over();
+        if (result.Saved is { } made)
+        {
+            // Whole or not at all: another run may read it.
+            File.WriteAllText(path + ".new", made.Write());
+            File.Move(path + ".new", path!, overwrite: true);
+        }
+        var (report, results) = (result.Report, result.Results);
+        var ways = page.Starts.Sum(s => s.Way.Count * s.Scenarios.Count);
+        var exit = ExitOf(results) is var code && code == ExitPass && report.Outcome == LevelReport.Incomplete ? ExitFailures : code;
+        o.WriteLine();
+        o.WriteLine($"page {page.Page.Name}: {report.Outcome.ToUpperInvariant()}{(report.Message == null ? "" : $" ({report.Message})")}, {results.Count} scenarios from {page.Starts.Count} states");
+        report.Write(o);
+        o.WriteLine(string.Create(CultureInfo.InvariantCulture, $"getting there {result.Arriving.TotalSeconds:0.000} s, on the page {result.OnPage.TotalSeconds:0.000} s; {ways} steps before the page did not go through the UI"));
+        if (saving) o.WriteLine(result.Saved == null ? $"no checkpoint written: the run did not get to every state the page starts from" : $"checkpoint written: {path}");
+        SayKind(model, "what passed says as much about the application as the driver runs of its real code");
+        WriteJUnit(a, [(model, page.Ui, Level.Ui, results)]);
+        if (_json)
+        {
+            var json = RunJson(model, null, page.Ui.Adapter, 1, results, exit);
+            json["coverage"] = null;
+            var told = report.ToJson();
+            told["name"] = page.Page.Name;
+            told["from"] = from == null ? "api" : "checkpoint";
+            told["starts"] = new JsonArray(page.Starts.Select(s => (JsonNode?)new JsonObject { ["state"] = s.Name, ["steps"] = s.Way.Count, ["scenarios"] = s.Scenarios.Count }).ToArray());
+            told["arrivingSeconds"] = Math.Round(result.Arriving.TotalSeconds, 3);
+            told["pageSeconds"] = Math.Round(result.OnPage.TotalSeconds, 3);
+            told["stepsBesideUi"] = ways;
+            told["checkpointWritten"] = result.Saved != null;
+            json["page"] = told;
+            Emit(json);
+        }
+        Ended(model.Name, results, $"scenarios of page {page.Page.Name}");
+        return exit;
+    }
+
+    private static IEnumerable<string> BuildDigests(IReadOnlyList<string> build) =>
+        build.Select(p => File.Exists(p) || Directory.Exists(p) ? ServedModel.DigestOfPath(p) : throw new FaultException($"--build names '{p}', which does not exist: is the driver built?"));
 
     /// <summary>Tells the terminal how a run ended. Failed scenarios are its result; a driver that could not be judged is not one.</summary>
     private static void Ended(string model, IReadOnlyList<ScenarioResult> results, string what)
@@ -1170,7 +1262,7 @@ public static class Program
         var rest = new Lazy<IReadOnlyList<string>>(() =>
         [
             $"refusals={options.Refusals}",
-            .. build.Select(p => File.Exists(p) || Directory.Exists(p) ? ServedModel.DigestOfPath(p) : throw new FaultException($"--build names '{p}', which does not exist: is the driver built?")),
+            .. BuildDigests(build),
         ]);
         var models = new List<ServedModel>();
         foreach (var path in paths)

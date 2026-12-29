@@ -34,10 +34,11 @@ public static class Generator
     /// What one binder has to show, by paths of the actions it performs: the transitions, refusals and parameter values
     /// placed there, its wiring, and every transition after which an invariant placed there has to be judged; at a level, the pairs too.
     /// </summary>
-    public static Generated ForBinder(Placement placement, BinderSpace b)
+    /// <param name="shown">The obligations (<see cref="Obligation.Id"/>) something else shows already.</param>
+    public static Generated ForBinder(Placement placement, BinderSpace b, IReadOnlySet<string>? shown = null)
     {
         var sb = Header(b.Model, $"binder {b.Binder.Name}", placement.Level is { } level ? $"Level {level}: {Level.Depth(level)}, reached by the actions it performs." : "What is placed at this binder, reached by the actions it performs.");
-        var wanted = placement.For(b).ToList();
+        var wanted = placement.For(b).Where(o => shown?.Contains(o.Id) != true).ToList();
         HashSet<string> Keys(ObligationKind k) => wanted.Where(o => o.Kind == k).Select(o => o.Key).ToHashSet(StringComparer.Ordinal);
         var steps = new HashSet<Edge>(ReferenceEqualityComparer.Instance);
         foreach (var t in Keys(ObligationKind.Transition)) steps.Add(b.Transitions[t]);

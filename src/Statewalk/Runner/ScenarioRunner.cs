@@ -33,6 +33,16 @@ public sealed record RunOptions
     /// two readings of a field may be apart. Null when it is the one that is run.
     /// </summary>
     public Model.Model? Product { get; init; }
+
+    /// <summary>A second way to look at the product, asked after the reset and at the end of a scenario: what one way shows, the product need not have saved.</summary>
+    public ReadBack? ReadBack { get; init; }
+}
+
+/// <summary>Who reads the product again (<see cref="RunOptions.ReadBack"/>).</summary>
+public sealed record ReadBack(BinderDef Binder, IDriver Driver)
+{
+    /// <summary>The kinds of failure: it was not in the state the scenario starts from, or not in the one it ended in.</summary>
+    public const string NotReached = "page-not-reached", SavedWrong = "page-saved-wrong";
 }
 
 /// <summary>
@@ -133,6 +143,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                         break;
                 }
             }
+            await ReadBackAsync(ctx, ReadBack.SavedWrong, "after the last step", ct);
             return new ScenarioResult(s.Name, s.File, Outcome.Passed, null, ctx.Performed, clock.Elapsed, ctx.NotChecked) { Disagreements = ctx.Disagreements };
         }
         catch (Stop stop)
@@ -156,7 +167,17 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         if (reply.Is("unsupported"))
             throw new Stop(Outcome.NotChecked, "fixture-unsupported", $"fixture unsupported: {ResetLabel}: {reply.Message}", ctx.World, null, false);
         if (!reply.Is("ok")) throw new Stop(Outcome.Error, "driver-fault", $"reset: {reply.Message ?? reply.Result}", ctx.World, null, false);
+        await ReadBackAsync(ctx, ReadBack.NotReached, "at the start", ct);
         await CheckAsync(ctx, ctx.World, null, ct);
+    }
+
+    /// <summary>Compares what the second way shows with the model.</summary>
+    private async Task ReadBackAsync(Ctx ctx, string kind, string when, CancellationToken ct)
+    {
+        if (options.ReadBack is not { } back) return;
+        var read = await ReadAsync(ctx, ctx.World, null, when, ct, false, back);
+        if (read.Mismatches.Concat(read.DataMismatches).ToList() is { Count: > 0 } wrong)
+            throw new Stop(Outcome.Failed, kind, $"read through '{back.Binder.Name}' {when}, the product differs from the model", ctx.World, null, false, wrong);
     }
 
     private string ResetLabel => model.Fixture == null ? "reset" : $"reset (fixture {model.Fixture})";
@@ -459,7 +480,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private sealed record Reading(string[] Observed, object[] ObservedData, DataValues Data, IReadOnlyList<Mismatch> Mismatches, IReadOnlyList<Mismatch> DataMismatches);
 
     /// <summary>Observes every instance and compares it with the model. What a difference means is the caller's to say.</summary>
-    private async Task<Reading> ReadAsync(Ctx ctx, World before, Step? step, string what, CancellationToken ct, bool probeCheck)
+    private async Task<Reading> ReadAsync(Ctx ctx, World before, Step? step, string what, CancellationToken ct, bool probeCheck, ReadBack? through = null)
     {
         var observed = new string[model.Instances.Count];
         var mismatches = new List<Mismatch>();
@@ -469,14 +490,14 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         for (var i = 0; i < model.Instances.Count; i++)
         {
             var inst = model.Instances[i];
-            if (!Observes(inst.Machine))
+            if (!(through?.Binder.CanObserve(inst.Machine) ?? Observes(inst.Machine)))
             {
                 // Not this binder's to see: taken as the model has it, and no rule that reads it is judged here.
                 observed[i] = model.Machine(inst.Machine).State(ctx.World[i]).ObserveAs;
                 foreach (var f in model.Machine(inst.Machine).Fields) observedData[model.SlotOf(inst.Name, f.Name)] = Unknown.Value;
                 continue;
             }
-            var reply = await driver.SendAsync(new Request { Op = "observe", Machine = inst.Machine, Instance = inst.Name }, ct);
+            var reply = await (through?.Driver ?? driver).SendAsync(new Request { Op = "observe", Machine = inst.Machine, Instance = inst.Name }, ct);
             Collect(ctx, reply);
             var machine = model.Machine(inst.Machine);
             // A driver that shows the fields a view is made of has shown the state: naming it is the model's work, not the driver's.
@@ -635,10 +656,10 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         if (stop.Outcome != Outcome.Failed)
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [], null, ctx.Artifacts.ToList()) { Action = Failing(stop) };
         var expected = ctx.Waiting ? " (expect waiting)" : " (expect refused)";
-        if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData)
+        if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData || stop.Kind is ReadBack.NotReached or ReadBack.SavedWrong)
         {
             // Data depends on the parameters each step took, which the model's shortest control path does not
-            // carry: the path the run took, with its parameters, is the reproduction.
+            // carry: the path the run took, with its parameters, is the reproduction. What was read back is about the whole path too.
             var taken = ctx.Path.Select((p, i) => p + ArgsText(ctx.PathArgs[i])).ToList();
             if (stop.Failing != null && stop.FailingIsProbe) taken.Add(stop.Failing + expected);
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, taken, "the run took this path", ctx.Artifacts.ToList()) { Action = Failing(stop) };
