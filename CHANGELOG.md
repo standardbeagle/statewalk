@@ -10,6 +10,12 @@
   `observe-as` are the same text as before; regenerate committed ones of a model that has it.
 - **The React hooks kit checks a model once, not once per hook.** `hookModel` keeps what `check` and `gen` make of a model in `node_modules/.cache/statewalk-react-hooks`, for all tests and
   Vitest workers that use it. A changed model, included file or statewalk version makes it again, and a failed check is reported by every test of the model.
+- **A component's scenarios can run in its own test process.** `statewalk plan` writes scenarios with what must be seen after every step, and `planTests` of the React hooks kit plays them with no
+  statewalk running: a Vitest test for each scenario, many of them on one mount, and a failure played again from a fresh one. It also runs in a plain page. What it does not check, refusals
+  and roles above all, is listed as not checked ([docs/react-hooks.md](docs/react-hooks.md), "Playing a plan").
+- **The React hooks kit leaves no empty containers on the page.** Each scenario of `hookModel` left one until the test ended, which made every query of the document slower. `confirm: false`
+  runs a model without replaying its failures.
+- **The kit's socket fits under any `TMPDIR`**, and a socket that cannot be bound fails the test at once.
 
 ## 1.10.0 (2026-12-29)
 

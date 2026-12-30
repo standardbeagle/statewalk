@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
+import { faultyGrids } from './sample/stock-grid/faulty.ts';
 
 export default defineConfig({
+  plugins: [faultyGrids()],
   test: {
     environment: 'jsdom',
     include: ['sample/**/*.test.{ts,tsx}', 'test/**/*.test.{ts,tsx}'],

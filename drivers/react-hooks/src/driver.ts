@@ -11,7 +11,17 @@ import { resetTracker, tracker } from './react-instrument.ts';
 import { setReact, type RouterHarness } from './routers.tsx';
 
 const realSetImmediate: (fn: () => void) => unknown =
-  (globalThis as any).setImmediate?.bind(globalThis) ?? ((fn: () => void) => Promise.resolve().then(fn));
+  (globalThis as any).setImmediate?.bind(globalThis) ?? afterTasks;
+
+/** setImmediate where there is none, as in a page: once the tasks that are due now have run. */
+function afterTasks(fn: () => void): void {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => {
+    port1.close();
+    fn();
+  };
+  port2.postMessage(null);
+}
 
 // Captured at load, before any scenario fakes the timers.
 const realSetTimeout: (fn: () => void, ms: number) => unknown = globalThis.setTimeout.bind(globalThis);
@@ -165,6 +175,11 @@ function requestNumber(instance: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+function fault(e: unknown): ProtocolReply {
+  const f = e as Error;
+  return { result: 'fault', message: `${f?.name ?? 'Error'}: ${f?.message ?? String(e)}\n${f?.stack ?? ''}` };
+}
+
 const REQUEST_STATE: Record<string, string> = {
   pending: 'Pending',
   resolved: 'Resolved',
@@ -230,15 +245,25 @@ export class HookSession<P = any, R = any, S = any> {
         default:
           return { result: 'unsupported', message: `op ${(req as ProtocolRequest).op}` };
       }
-    } catch (fault) {
-      const f = fault as Error;
-      return { result: 'fault', message: `${f?.name ?? 'Error'}: ${f?.message ?? String(fault)}\n${f?.stack ?? ''}` };
+    } catch (e) {
+      return fault(e);
     }
+  }
+
+  /** Observes all of these at one moment: nothing runs between the first and the last. */
+  look(instances: ReadonlyArray<{ machine: string; instance: string }>): ProtocolReply[] {
+    return instances.map(({ machine, instance }) => {
+      try {
+        return this.observe(machine, instance);
+      } catch (e) {
+        return fault(e);
+      }
+    });
   }
 
   /** Unmounts, restores every patch and the real timers. */
   async close(): Promise<void> {
-    if (this.harness && this.phase === 'Mounted') {
+    if (this.harness && this.phase !== 'Unmounted') {
       try {
         await this.host.act(async () => this.harness!.unmount());
       } catch {
@@ -646,8 +671,12 @@ export class HookSession<P = any, R = any, S = any> {
    *
    * and the raw counts liveTimers, liveListeners, liveObservers, liveSubscriptions, inFlight,
    * effectRuns, effectCleanups.
+   *
+   * One that cannot be known here is left out, so that it reads as not observed and never as 0: those
+   * that need the tracked React (instrumentReact) without it, and those that need to know whose a
+   * resource is where the host cannot tell.
    */
-  private lifetimeFields(shown: number | null | undefined): Record<string, number> {
+  private lifetimeFields(shown: number | null | undefined): Record<string, number | undefined> {
     const t = tracker();
     const c = this.resources?.counts() ?? { timers: 0, intervals: 0, listeners: 0, duplicateListeners: 0, observers: 0, subscriptions: 0 };
     const unmounted = this.phase === 'Unmounted';
@@ -656,21 +685,23 @@ export class HookSession<P = any, R = any, S = any> {
     if (typeof shown === 'number' && shown > 0) {
       stale = this.kit!.requests.all().some((r) => r.n > shown && r.status === 'resolved' && !r.abortedByHook) ? 1 : 0;
     }
+    const tracked = (n: number) => (t.installed ? n : undefined);
+    const owned = (n: number) => (this.host.knowsSourceFiles ? n : undefined);
     return {
-      lateUpdates: t.lateUpdates.length,
-      leaks: unmounted ? live : 0,
-      duplicateListeners: c.duplicateListeners,
+      lateUpdates: tracked(t.lateUpdates.length),
+      leaks: owned(unmounted ? live : 0),
+      duplicateListeners: owned(c.duplicateListeners),
       stale,
-      cleanupFaults: t.cleanupFaults,
-      churn: this.churn,
+      cleanupFaults: tracked(t.cleanupFaults),
+      churn: tracked(this.churn),
       renderErrors: this.phase === 'Crashed' ? 1 : 0,
-      liveTimers: c.timers + c.intervals,
-      liveListeners: c.listeners,
-      liveObservers: c.observers,
+      liveTimers: owned(c.timers + c.intervals),
+      liveListeners: owned(c.listeners),
+      liveObservers: owned(c.observers),
       liveSubscriptions: c.subscriptions,
       inFlight: this.kit?.requests.inFlight() ?? 0,
-      effectRuns: t.effectRuns,
-      effectCleanups: t.effectCleanups,
+      effectRuns: tracked(t.effectRuns),
+      effectCleanups: tracked(t.effectCleanups),
     };
   }
 

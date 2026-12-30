@@ -28,6 +28,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--memory SIZE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most SIZE of memory (`512m`, `2g`; default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks no `eventually`, and says so. |
 | `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`. A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
+| `statewalk plan <model.kdl> [<file.feature\|DIR>...] --out FILE [--variant NAME]` | Write scenarios with what has to be seen after every step, for a player without an engine. See "Plans". |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE [options]` | Run a model that names its levels at every one of them. See "Levels". |
@@ -109,6 +110,21 @@ FAILED  a busy afternoon  (orders.feature, 0.4 s)
   first, the line reads `shortened path` and says why it may not be the smallest.
 - A failure that does not come back when the same path is replayed is reported as `not reproduced`, and is not made smaller.
 - The same model, scenario and driver give the same path. A failing scenario takes longer by its attempts; a passing one does not.
+
+### Plans
+
+`plan` writes one JSON file (`statewalk.plan/1`) that a player runs inside a component's test with no statewalk running: `planTests` of `drivers/react-hooks`
+is that player ([react-hooks.md](react-hooks.md), "Playing a plan"). A plan proves nothing by itself; what it leaves out is in its `notChecked`.
+
+- Without scenario files it holds what `gen` writes, in an order where a scenario can go on from the end of the one before it (`join`: the steps that lead there, and the first
+  of its own steps still to play). It is joined only where the model is in the same state with the same data, and only steps whose transitions, pairs, values and combined values
+  earlier scenarios showed are left out. `needs` are those scenarios by number: when one of them did not pass, the scenario has to be played whole. A step into a state
+  that looks like another one counts as shown only together with the steps after it that tell the two apart. The scenarios you name are kept in their order and played whole.
+- `requests` are the driver protocol's `perform` and `advance`, without `id` and `expect`. `looks` are what every instance has to show, in the order of `instances`. A step names one of each
+  by number (`do`, `see`), and `start` is the look after a reset.
+- `notChecked` lists each thing the plan cannot check as `{ what, why, count?, scenarios? }`: scenarios that need a refusal or a wait, roles, the model's levels, and every field whose value
+  only a run can know (it follows from what a driver reports, or is compared within a tolerance). Such a field is under `open` in the looks it is unknown in.
+- With `--json` the command answers `statewalk.planned/1`: `path`, `scenarios`, `walks` (how many of them start from a reset) and `notChecked`.
 
 ### What a result proves
 

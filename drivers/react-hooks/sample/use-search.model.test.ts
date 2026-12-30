@@ -2,7 +2,7 @@
 import { expect, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { defineHookDriver, hookModel, type StatewalkRun } from '../src/index.ts';
+import { defineHookDriver, hookModel, planTests, type StatewalkRun } from '../src/index.ts';
 import { useSearch, useSearchRacy, type SearchState } from './use-search.ts';
 
 // Every hook import from 'react' in the code under test goes through the kit's tracked hooks.
@@ -41,3 +41,6 @@ hookModel(searchDriver('use-search-racy', useSearchRacy), {
     expect(mismatched).toContain('h1.lateUpdates');
   },
 });
+
+// The same bindings, each scenario a Vitest test of its own with no statewalk running.
+planTests(searchDriver('use-search', useSearch), { model, name: 'useSearch played from a plan' });

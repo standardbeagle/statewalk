@@ -21,3 +21,7 @@ export { virtualRouter, memoryRouter, type RouterHarness, type VirtualRouterModu
 export { Requests, type Request, type RequestStatus, type DeferredOptions, type Emitter, type Store } from './requests.ts';
 export { defaultOwnCode, type OwnCode, type ResourceCounts } from './resources.ts';
 export { instrumentReact, tracker } from './react-instrument.ts';
+export { planTests, playerHost, type PlanTestsOptions } from './plan-tests.ts';
+export { PlanPlayer, describePlayFailure, type PlayedPlan, type PlayedScenario, type PlayFailure, type PlayerOptions } from './player/player.ts';
+export { pageHost, type FakeTimers } from './player/page-host.ts';
+export type { NotChecked, Plan } from './player/plan.ts';

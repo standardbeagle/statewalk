@@ -122,6 +122,84 @@ The `vi.mock('react', ...)` line is what lets the kit see state updates after un
 stopped warning about. It wraps only the hooks that modules Vitest transforms import, so React itself and
 libraries in node_modules keep the real ones.
 
+## Playing a plan
+
+`hookModel` is one Vitest test for a whole model, and every step goes to statewalk and back. For a component with hundreds of
+scenarios, such as a grid, `planTests` plays them in the test's own process instead:
+
+```ts
+planTests(gridDriver, { model: 'models/stock-grid.kdl' });
+```
+
+statewalk writes a plan before the tests start: the steps of each scenario, and everything that must be seen after each. The
+player sends the steps to the same bindings `hookModel` uses, reads every instance in one go and compares. It knows no rules
+of the model. The plan is kept in `node_modules/.cache` like the result of `check` and `gen`.
+
+- **Each scenario is a Vitest test**, so `-t` runs one and a debugger stops in one.
+- **Tests that follow one another share a mount.** This is a deliberate exception to the rule that tests are independent: the plan
+  joins scenarios into long walks on one mounted component. A test that is run alone, or follows a failure, mounts fresh and does
+  all of its own steps. So does one whose first steps were left to an earlier test that did not pass or was not run. `walks: false` mounts for every scenario.
+- **A failure in a walk is played again alone**, and that is what the test reports. When it passes alone, the test still fails and says
+  `only in the long walk`, with every step since the mount: something an earlier step left behind matters. Long walks find faults this way
+  that no fresh mount shows.
+- **Tests are not retried**, whatever the project's `retry`: a second try would mount fresh and hide such a failure.
+- **A project's own `afterEach` still runs between tests.** The player does not render through `@testing-library/react`, so its cleanup does
+  not unmount a walk, but a hook that empties `document.body` or resets a store the component reads does break one. Use `walks: false` there.
+- **What is not checked is listed** as skipped tests with the reason, and never counts as passed: refusals and roles, waits, levels, pairs of values `gen` had no room for, values only a run can
+  know, steps the binding answers `unsupported`, fields it never shows. Failures are not made smaller, as `hookModel` does.
+
+`features` plays scenarios you wrote, each one whole. `sample/stock-grid` is the worked example.
+
+### Which one to use
+
+| | shows | does not show |
+|---|---|---|
+| the player (`planTests`) | that the component does what the model says, in the most scenarios for the time | refusals, roles, anything about the real server |
+| the main driver (`hookModel`) | the same scenarios, refusals too with `refusals: true`, and the shortest path to a failure | anything about the real server |
+| the API level | that the real server keeps the rules, refusals and roles included | that a page shows it |
+| the real page (UI level) | that page, browser and server work together | rare orders and timings: too slow for all of them |
+
+A component test uses a stand-in for the server. It says what the component does when the server answers so, and proves nothing about
+the real one, however many scenarios pass. Neither the player nor `hookModel` counts as coverage of a level. Layout is not checked either.
+
+### In a page
+
+The player needs neither Node nor Vitest. `PlanPlayer` takes a spec, a plan and a host, and gives back results:
+
+```ts
+import { PlanPlayer } from './statewalk-react-hooks/src/player/player.ts';
+import { pageHost } from './statewalk-react-hooks/src/player/page-host.ts';
+const { ok, scenarios, notChecked } = await new PlanPlayer(spec, plan, pageHost({ React, createRoot, fakeTimers })).playAll();
+```
+
+`fakeTimers` is `@sinonjs/fake-timers`, and React has to be 18.3 or later, built for development, for its `act`. Import these files and not `src/index.ts`, which
+brings Vitest. In a bundle nobody can say whose a timer is and `react` is not tracked, so the lifetime fields that need either are left out of the
+observation and listed as not checked. `sample/stock-grid/page.tsx` is a page, and `faults.ts` plays it in Chromium.
+
+### How good it is at finding faults
+
+`sample/stock-grid` is a grid with sorting, filtering, paging, selection, cell editing and saves that come late, get lost or are refused. Its model has three rows
+and quantities of 0 and 1. It leaves out text that is no number, a second save while one is out, adding and removing rows, and more than two pages.
+
+After the model was finished, somebody else chose 12 faults without seeing it (`faults.json`). Put in one at a time, 8 were caught and 4 missed. The main driver, the player and the
+page in Chromium gave the same verdict on all 485 scenarios, with each fault and without. Three of the missed ones are in what the model leaves out. The fourth, a page number
+that stays past the last page, breaks a rule the model has, but `gen` covers moves and pairs of moves, and none of its scenarios gets there: write such a scenario yourself.
+
+### How long it takes
+
+The grid's 485 scenarios, four rounds one after another on one 32-core machine that others used too (load 14 to 19, 2026-12-30). Times are for all scenarios,
+with the model's check, scenarios and plan already made:
+
+| | median | from to | per scenario |
+|---|---|---|---|
+| `hookModel` before this version | 12.6 s | 9.3 to 12.7 s | 26 ms |
+| `hookModel` | 9.4 s | 9.0 to 9.9 s | 19 ms |
+| `planTests`, a mount for each scenario | 4.3 s | 4.3 to 4.6 s | 9 ms |
+| `planTests`, long walks (9 mounts) | 1.4 s | 1.2 to 1.6 s | 3 ms |
+
+After a change of the model, `check` and `gen` take 7 s for both, and the plan another 10 s, once. So a model you are still changing gains less than these numbers
+say, and a component you are changing gains all of it.
+
 ## The actions
 
 Each action name in the model binds to the kit's built-in action of that name, unless `actions` in the
@@ -258,3 +336,4 @@ otherwise). Vitest's output goes to stderr; stdout carries only the protocol.
   `statewalk tlc`.
 - **One component.** The kit renders one hook. A hook whose bug only shows across two components
   (a shared cache evicting under another reader) needs a custom action that mounts the second one.
+  A whole component goes in the spec's `wrapper`, beside the hook, as in `sample/stock-grid`.

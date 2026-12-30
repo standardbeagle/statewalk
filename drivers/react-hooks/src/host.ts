@@ -1,6 +1,6 @@
 /**
  * What a session needs from where it runs: a clock it can hold still, React's act, and a place to render.
- * vitest-host.ts gives these from Vitest and @testing-library/react.
+ * vitest-host.ts gives these in a Vitest worker, page-host.ts in a page.
  */
 import type { ComponentType, ReactNode } from 'react';
 
@@ -33,6 +33,8 @@ export interface RenderedHook<P, R> {
 }
 
 export interface Host {
+  /** Whether a stack frame names the source file it is from, which says whose a timer or a listener is. Not in a bundle. */
+  readonly knowsSourceFiles: boolean;
   readonly clock: Clock;
   /** React as it is, without the tracking the code under test sees. */
   react(): Promise<typeof import('react')>;

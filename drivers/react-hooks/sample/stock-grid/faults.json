@@ -1,0 +1,122 @@
+[
+  {
+    "name": "superseded-answer-still-counts",
+    "what": "After Try again, a late answer to the earlier attempt is taken as the answer to the save now in progress.",
+    "edits": [
+      {
+        "from": "      if (attempt.current !== mine) return;\n",
+        "to": ""
+      }
+    ]
+  },
+  {
+    "name": "lost-save-not-busy",
+    "what": "While a save has gone unanswered, the user can commit another edit, which replaces the lost save and its Try again button.",
+    "edits": [
+      {
+        "from": "const busy = saving.phase === 'sending' || saving.phase === 'lost';",
+        "to": "const busy = saving.phase === 'sending';"
+      }
+    ]
+  },
+  {
+    "name": "landed-save-closes-editor",
+    "what": "When an earlier save succeeds while the user is typing in another editor, that editor closes and the draft is lost.",
+    "edits": [
+      {
+        "from": "return { ...state, saving: { phase: 'idle' } };\n    case 'refused':",
+        "to": "return { ...state, saving: { phase: 'idle' }, editing: null };\n    case 'refused':"
+      }
+    ]
+  },
+  {
+    "name": "enter-while-saving-discards-draft",
+    "what": "Pressing Enter on a second edit while a save is still pending closes the editor and throws the draft away.",
+    "edits": [
+      {
+        "from": "    if (!editing || busy) return;\n",
+        "to": "    if (!editing) return;\n    if (busy) return dispatch({ type: 'close' });\n"
+      }
+    ]
+  },
+  {
+    "name": "off-page-edit-not-announced",
+    "what": "An open edit whose row has moved to another page is no longer announced as unsaved.",
+    "edits": [
+      {
+        "from": "!rows.some((row) => row.id === editing.id)",
+        "to": "!passing(state).some((row) => row.id === editing.id)"
+      }
+    ]
+  },
+  {
+    "name": "draft-carried-to-next-row",
+    "what": "Opening a second row's editor while one is open shows the first row's draft in it.",
+    "edits": [
+      {
+        "from": "draft: String(state.items.find((item) => item.id === action.id)!.quantity) } };",
+        "to": "draft: state.editing?.draft ?? String(state.items.find((item) => item.id === action.id)!.quantity) } };"
+      }
+    ]
+  },
+  {
+    "name": "late-refusal-ignored",
+    "what": "A refusal that arrives after the no-answer message is ignored, so the unsaved quantity stays on screen.",
+    "edits": [
+      {
+        "from": "if (state.saving.phase === 'idle') return state;",
+        "to": "if (state.saving.phase !== 'sending') return state;"
+      }
+    ]
+  },
+  {
+    "name": "page-clamp-uses-old-state",
+    "what": "When a step leaves fewer pages, such as saving zero under the in-stock filter, the grid stays on a page past the last one.",
+    "edits": [
+      {
+        "from": "const pages = pagesOf(next);",
+        "to": "const pages = pagesOf(state);"
+      }
+    ]
+  },
+  {
+    "name": "sort-keeps-page",
+    "what": "Changing the sort order leaves the user on the current page instead of returning to the first.",
+    "edits": [
+      {
+        "from": "return { ...state, sort: action.by, page: 1 };",
+        "to": "return { ...state, sort: action.by };"
+      }
+    ]
+  },
+  {
+    "name": "filter-drops-hidden-selection",
+    "what": "Rows that the filter hides are silently removed from the selection.",
+    "edits": [
+      {
+        "from": "return { ...state, filter: action.to, page: 1 };",
+        "to": "return { ...state, filter: action.to, page: 1, selected: new Set([...state.selected].filter((id) => action.to === 'all' || state.items.find((item) => item.id === id)!.quantity > 0)) };"
+      }
+    ]
+  },
+  {
+    "name": "retry-has-no-timeout",
+    "what": "If a retried save also gets no answer, the grid shows Saving forever and never offers Try again again.",
+    "edits": [
+      {
+        "from": "    patience.current = setTimeout(",
+        "to": "    if (saving.phase !== 'lost') patience.current = setTimeout("
+      }
+    ]
+  },
+  {
+    "name": "refusal-blocks-next-save",
+    "what": "After a refused save, pressing Enter on a new edit does nothing until the message is dismissed.",
+    "edits": [
+      {
+        "from": "const busy = saving.phase === 'sending' || saving.phase === 'lost';",
+        "to": "const busy = saving.phase !== 'idle';"
+      }
+    ]
+  }
+]

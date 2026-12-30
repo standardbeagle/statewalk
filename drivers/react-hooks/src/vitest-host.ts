@@ -5,9 +5,18 @@ import { HookSession as Session, type HookDriverSpec } from './driver.ts';
 import type { Host } from './host.ts';
 
 type ReactModule = typeof import('react');
-let realReact: ReactModule | undefined;
+let real: ReactModule | undefined;
+
+export async function realReact(): Promise<ReactModule> {
+  if (!real) {
+    const mod: any = await vi.importActual('react');
+    real = (mod.default ?? mod) as ReactModule;
+  }
+  return real;
+}
 
 export const vitestHost: Host = {
+  knowsSourceFiles: true,
   clock: {
     install: (options) => void vi.useFakeTimers(options as Parameters<typeof vi.useFakeTimers>[0]),
     restore: () => void vi.useRealTimers(),
@@ -16,15 +25,27 @@ export const vitestHost: Host = {
     runPending: () => void vi.runOnlyPendingTimers(),
     pending: () => vi.getTimerCount(),
   },
-  async react() {
-    if (!realReact) {
-      const mod: any = await vi.importActual('react');
-      realReact = (mod.default ?? mod) as ReactModule;
-    }
-    return realReact;
-  },
+  react: realReact,
   act: (fn) => act(fn),
-  renderHook: (hook, initialProps, wrapper) => renderHook(hook, { initialProps, wrapper }),
+  renderHook(hook, initialProps, wrapper) {
+    // One of its own, gone with the component: renderHook leaves its container in the page until the test ends, and a test here
+    // mounts hundreds of times, each query of the document slower than the last.
+    const container = document.body.appendChild(document.createElement('div'));
+    try {
+      const { result, rerender, unmount } = renderHook(hook, { initialProps, wrapper, container });
+      return {
+        result,
+        rerender,
+        unmount() {
+          unmount();
+          container.remove();
+        },
+      };
+    } catch (e) {
+      container.remove();
+      throw e;
+    }
+  },
 };
 
 /** A session in this Vitest worker. */
