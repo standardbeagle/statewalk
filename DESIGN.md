@@ -187,7 +187,8 @@ only confirms the BFS shortest path plus the failing step; for a failure that de
 - **Data** is counted per `Machine.field`: how many observations compared it, and how many observations of
   an existing instance left it out.
 
-`gen` writes one scenario per transition, per pair, per world that has probes and per parameter value.
+`gen` writes one scenario per transition, per pair, per world that has probes and per parameter value, and
+those that have every two values of an action's parameters together. The last are no target of their own: `gen` says what they leave out.
 `run` reports which targets the run actually touched. Probes the driver answered `unsupported`, probes with
 no route, allowed steps the driver cannot perform and codes the adapter cannot see are each listed
 separately: they were not checked.

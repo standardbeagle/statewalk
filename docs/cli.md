@@ -27,7 +27,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 |---|---|
 | `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--memory SIZE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most SIZE of memory (`512m`, `2g`; default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks no `eventually`, and says so. |
-| `statewalk gen <model.kdl> --out DIR` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, and when a guard is marked `waits=#true`, `waits.feature`. |
+| `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`. |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE [options]` | Run a model that names its levels at every one of them. See "Levels". |
@@ -57,6 +57,37 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `--driver-source FILE\|DIR` | Add to the report what `testability` says of this source, with its default threshold. May be given more than once. Not with `--variants`. It never fails the run. |
 
 Every command takes `--json`. An unknown option is a usage error.
+
+### Combined values
+
+`params.feature` tries each value of a parameter with the others at their default. `combinations.feature` finds the fault that needs two values together:
+a lower bound at its minimum while the unit is empty, or two limits that are added up.
+
+- Every two values of two parameters of an action are together in at least one scenario of the two files. The values are those of `params.feature`: the bounds,
+  the default, every choice.
+- At most one value of a scenario is outside its domain, and the refusal its parameter names is expected. Two values inside their domains count as tried only in a scenario
+  that is performed, since a refusal would hide what they do together.
+- When a parameter decides something in the model, the scenario starts where the model allows the combination. One allowed in no state it reaches is not tried, and is counted.
+- A value that may be missing is one the domain has: an empty default, or a choice that stands for it.
+- `--combinations N` is the most scenarios for one action (default 200). Those that are performed come first. `--seed N` (default 1) says which of the possible choices is made; the same model,
+  budget and seed give the same file.
+- `gen` says how many combinations it left out, how many are allowed nowhere, and how many pairs of values the budget did not reach. Raise `--combinations` when that last number is not 0.
+- `serve` without `--scenarios` serves these scenarios too, with the default budget and seed. With `--binders` there are none, and the two options are refused.
+
+A failed scenario is made smaller as any other, so its report has only the values that matter.
+
+The number of scenarios `gen` writes, before and after it combined values, for the models in this repository. No action in them has two parameters, so every file is the same,
+byte for byte:
+
+| model | before | after |
+|---|---|---|
+| `samples/order` | 165 | 165 |
+| `samples/poll` | 92 | 92 |
+| `samples/runners` | 173 | 173 |
+| `samples/sign-in` | 44 | 44 |
+| `samples/timer` | 95 | 95 |
+| `samples/weeks` | 35 | 35 |
+| `drivers/react-hooks/sample/use-search` | 107 | 107 |
 
 ### Smaller failures
 
@@ -500,9 +531,14 @@ With `--variants`, `variants` holds one object per variant: `name`, `model` (the
 ### `statewalk.gen/1`
 
 ```json
-{ "schema": "statewalk.gen/1", "ok": true, "exitCode": 0, "model": "timer", "kind": "application",
-  "files": [ { "path": "gen/transitions.feature", "scenarios": 10 } ] }
+{ "schema": "statewalk.gen/1", "ok": true, "exitCode": 0, "model": "parcel", "kind": "application",
+  "files": [ { "path": "gen/transitions.feature", "scenarios": 15 },
+             { "path": "gen/combinations.feature", "scenarios": 13, "combinations": 200, "seed": 1,
+               "combinationsLeftOut": 170, "combinationsAllowedNowhere": 117, "pairsNotReached": 0 } ] }
 ```
+
+The fields after `scenarios` are on `combinations.feature` only. `combinations` is the budget per action. The two counts of combinations are whole payloads and can have more digits than a
+64-bit integer holds; `pairsNotReached` counts two values together that the budget did not reach.
 
 ### `statewalk.run/1`
 
