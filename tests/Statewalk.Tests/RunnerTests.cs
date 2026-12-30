@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Statewalk.Binders;
 using Statewalk.Driver;
 using Statewalk.Engine;
 using Statewalk.Gen;
@@ -309,6 +310,154 @@ public class GeneratorTests
         Assert.NotEmpty(failed);
         Assert.All(failed, r => Assert.Equal("accepted-forbidden", r.Failure!.Kind));
         Assert.Contains(failed, r => r.Failure!.ShortestPath.Last().StartsWith("cancel on o1"));
+    }
+}
+
+/// <summary>A scenario that ends in a state the product shows like another goes on until the two differ.</summary>
+public class LookAlikeTests
+{
+    private const string Saves = """
+        model "saves"
+        actor "pat" role="person"
+        actor "net" role="network"
+        machine "Save" {
+            state "Idle" initial=#true terminal=#true
+            state "Pending"
+            state "Queued" observe-as="Pending" description="another save waits behind the one on its way"
+            instance "save"
+            action "leave" {
+                param "minutes" type="int" min=1 max=9 default=5
+                move from="Idle" to="Pending"
+                move from="Pending" to="Queued"
+                roles "person"
+            }
+            action "answer" environment=#true {
+                move from="Pending" to="Idle"
+                move from="Queued" to="Pending"
+                roles "network"
+            }
+        }
+        """;
+
+    /// <summary>A cell that sends one save at a time. It shows whether one is on its way, and not whether another waits.</summary>
+    private sealed class Cell(bool dropsQueued) : IDriver
+    {
+        private bool _sending, _waiting;
+
+        public Task<Reply> SendAsync(Request r, CancellationToken ct = default)
+        {
+            if (r.Op == "reset") _sending = _waiting = false;
+            if (r.Op == "observe") return Task.FromResult(new Reply { Result = "ok", State = _sending ? "Pending" : "Idle" });
+            if (r.Action == "leave") (_sending, _waiting) = (true, _sending && !dropsQueued);
+            if (r.Action == "answer") (_sending, _waiting) = (_waiting, false);
+            return Task.FromResult(new Reply { Result = r.Op is "perform" or "advance" ? "done" : "ok" });
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private static async Task<List<string>> Failed(Model.Model model, string text, IDriver driver)
+    {
+        var runner = new ScenarioRunner(model, driver, new RunOptions(), new Coverage());
+        var failed = new List<string>();
+        foreach (var s in ScenarioParser.Parse(text).Scenarios)
+        {
+            Assert.Empty(ScenarioParser.Validate(model, s));
+            if ((await runner.RunAsync(s)).Outcome != Outcome.Passed) failed.Add(s.Name);
+        }
+        return failed;
+    }
+
+    private static string Text(Model.Model model, string file) => Generator.Generate(model).Single(g => g.FileName == file).Text;
+
+    private static string Ending(string text, string scenario) => text.Split("\n\n").Single(s => s.StartsWith($"Scenario: {scenario}\n")).TrimEnd();
+
+    /// <summary>The scenarios as they were before they went on: each up to the line that says why it does.</summary>
+    private static string CutShort(string text) => string.Join("\n\n", text.Split("\n\n").Select(s => s.Split("  # goes on")[0]));
+
+    [Theory]
+    [InlineData("transitions.feature", "leave save: Pending -> Queued")]
+    [InlineData("pairs.feature", "leave save: Idle -> Pending, then leave save: Pending -> Queued")]
+    public async Task A_dropped_save_is_caught_by_the_answer_to_the_one_before_it(string file, string scenario)
+    {
+        var model = Models.Load(Saves);
+        var text = Text(model, file);
+        Assert.EndsWith("  Expect save is Queued\n  # goes on, since save is Queued, which looks like Pending\n  Do answer on save as net\n  Expect save is Pending", Ending(text, scenario));
+        Assert.Empty(await Failed(model, text, new Cell(dropsQueued: false)));
+        Assert.Contains(scenario, await Failed(model, text, new Cell(dropsQueued: true)));
+        Assert.DoesNotContain(scenario, await Failed(model, CutShort(text), new Cell(dropsQueued: true)));
+    }
+
+    [Fact]
+    public void A_parameter_value_goes_on_too_and_refusals_do_not()
+    {
+        var files = Generator.Generate(Models.Load(Saves)).ToDictionary(g => g.FileName, g => g.Text);
+        Assert.Equal(3, files["params.feature"].Split("# goes on, since save is Pending, which looks like Queued").Length - 1);
+        Assert.DoesNotContain("# goes on", files["refusals.feature"]);
+    }
+
+    [Fact]
+    public async Task A_binder_goes_on_by_the_steps_it_performs()
+    {
+        var model = Models.Load(Saves);
+        string Binder(string performs)
+        {
+            var p = new Placement(model, BinderFile.Parse($$"""binder "web" driver="x" { performs "{{performs}}"; observes "Save"; }""", "binders.kdl", model));
+            return Generator.ForBinder(p, p.Binders[0]).Text;
+        }
+        Assert.Contains("leave save: Pending -> Queued", await Failed(model, Binder("Save.*"), new Cell(dropsQueued: true)));
+        var alone = Binder("Save.leave");
+        Assert.Contains("Expect save is Queued", alone);
+        Assert.DoesNotContain("Do answer", alone);
+    }
+
+    [Fact]
+    public void Of_steps_that_tell_equally_soon_the_environments_comes_first()
+    {
+        // The person's undo is declared first, and a refused undo would tell the two apart as well.
+        var model = Models.Load(Saves.Replace("action \"leave\" {", """
+            action "undo" {
+                move from="Queued" to="Pending"
+                roles "person"
+            }
+            action "leave" {
+            """));
+        Assert.EndsWith("Do answer on save as net\n  Expect save is Pending", Ending(Text(model, "transitions.feature"), "leave save: Pending -> Queued"));
+    }
+
+    [Fact]
+    public void States_no_step_tells_apart_are_left_as_they_are()
+    {
+        var model = Models.Load(Models.Invitation); // Void and Expired both look Invalid, and nothing follows either
+        Assert.All(Generator.Generate(model), g => Assert.DoesNotContain("# goes on", g.Text));
+    }
+
+    /// <summary>The two part several steps on, and then only in a field that nothing in the model reads.</summary>
+    [Fact]
+    public void The_way_on_can_be_long_and_end_in_a_field()
+    {
+        var model = Models.Load("""
+            model "timer"
+            actor "pat" role="person"
+            machine "Timer" {
+                field "minutes" type="int" initial=0 bound=20
+                state "Stopped" initial=#true terminal=#true
+                state "Running" observe-as="On"
+                state "Paused" observe-as="On"
+                state "RunningAway" observe-as="Away"
+                state "PausedAway" observe-as="Away"
+                instance "t"
+                action "start" { move from="Stopped" to="Running"; roles "person"; }
+                action "pause" { move from="Running" to="Paused"; move from="Paused" to="Paused"; roles "person"; }
+                action "leave" { move from="Running" to="RunningAway"; move from="Paused" to="PausedAway"; roles "person"; }
+                action "stop" {
+                    move from="RunningAway" to="Stopped" { add "minutes" "5"; }
+                    move from="PausedAway" to="Stopped"
+                    roles "person"
+                }
+            }
+            """);
+        Assert.EndsWith("Do leave on t as pat\n  Expect t is PausedAway\n  Do stop on t as pat\n  Expect t is Stopped", Ending(Text(model, "transitions.feature"), "pause t: Running -> Paused"));
     }
 }
 
