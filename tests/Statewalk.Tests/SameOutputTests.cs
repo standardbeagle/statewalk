@@ -127,6 +127,27 @@ public class SameOutputTests
         return [.. probes.Where(p => !p.Waits).Select(p => p.In(model, world)), .. probes.Where(p => p.Waits)];
     }
 
+    /// <summary>A ring has as many pairs as transitions, of which there are too many here for a table of all pairs there could be.</summary>
+    [Fact]
+    public void The_pairs_of_a_model_with_thousands_of_transitions_are_found()
+    {
+        const int n = 5000;
+        var space = StateSpace.Explore(Models.Load($$"""
+            model "ring"
+            actor "a" role="r"
+            machine "J" {
+                {{string.Join("\n    ", Enumerable.Range(0, n).Select(i => $"state \"S{i}\"{(i == 0 ? " initial=#true" : "")}"))}}
+                instance "i"
+                action "go" {
+                    roles "r"
+                    {{string.Join("\n        ", Enumerable.Range(0, n).Select(i => $"move from=\"S{i}\" to=\"S{(i + 1) % n}\""))}}
+                }
+            }
+            """));
+        Assert.Equal(n, space.LocalTransitions().Count);
+        Assert.Equal(Enumerable.Range(0, n).Select(i => ($"S{i}", $"S{(i + 2) % n}")), space.Pairs().Select(p => (p.First.From[0], p.Second.To[0])));
+    }
+
     [Fact]
     public void Worlds_that_differ_in_who_is_where_are_told_apart_and_equal_ones_are_not()
     {

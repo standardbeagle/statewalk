@@ -559,18 +559,26 @@ public sealed class StateSpace
     public IEnumerable<(Edge First, Edge Second)> Pairs()
     {
         var (of, shown) = Own();
-        var paired = new System.Collections.BitArray(shown.Count * shown.Count);
+        // A table of all there can be is quickest, but grows with the square; past a size only those there are, are kept.
+        var table = shown.Count <= 4096 ? new System.Collections.BitArray(shown.Count * shown.Count) : null;
+        var set = new HashSet<(int, int)>();
         for (var first = 0; first < of.Length; first++)
         {
             if (_to[first] is not (>= 0 and var at)) continue;
             var end = at + 1 < _out.Count ? _out[at + 1] : Edges.Count;
             for (var second = _out[at]; second < end; second++)
             {
-                var pair = of[first] * shown.Count + of[second];
-                if (paired[pair]) continue;
-                paired[pair] = true;
+                if (!IsNew(of[first], of[second])) continue;
                 yield return (Edges[first], Edges[second]);
             }
+        }
+
+        bool IsNew(int first, int second)
+        {
+            if (table == null) return set.Add((first, second));
+            var pair = first * shown.Count + second;
+            if (table[pair]) return false;
+            return table[pair] = true;
         }
     }
 
