@@ -100,7 +100,15 @@ hookModel(
 
 `hookModel` registers one Vitest test. It runs `statewalk check`, `gen` and `run`; statewalk starts the
 kit's relay as its driver command, and the relay joins this test's worker over a Unix socket, so the hook
-renders here. A failure reads like any statewalk failure:
+renders here.
+
+`check` and `gen` run once for a model, however many hooks and Vitest workers use it: their result is kept
+in `node_modules/.cache/statewalk-react-hooks` of the working directory. A changed model, a changed file it
+`include`s, or another statewalk command or version makes it again, and a model that fails its check fails
+every test that uses it. A statewalk rebuilt with the same version number is not noticed: delete the folder
+then. Old results stay until it is deleted, which is safe whenever no test is running.
+
+A failure reads like any statewalk failure:
 
 ```
 FAIL pair: rerender on h1 as app then resolve on r2 as net
