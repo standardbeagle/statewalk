@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 (2026-12-29)
 
 - **A failure is made smaller before it is reported.** `run` and `serve` replay a failed scenario with fewer steps and with parameter values nearer to their defaults, and keep what still fails
   in the same way, until no single step can be left out and no value moved one place. Every attempt starts from a `reset`, and a path the model does not allow is never sent. `shortestPath` is that
