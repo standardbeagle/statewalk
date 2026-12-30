@@ -108,6 +108,8 @@ public sealed class Walks(Model.Model model, ulong seed, int steps)
             var actor = dice.Of(model.Actors);
             var step = new Step(a, instance.Name, actor.Name);
             var reason = Refusals.ReasonFor(model, w, step, args);
+            // One reason at a time: which of two a product names first is its own matter.
+            if (reason is "state" or "guard" && !a.AllowsRole(actor.Role)) continue;
             if (reason is null or Probe.Wait or "param" || a.Creates && reason == "state" || reason == "guard" && a.RequiresIsBound || reason == "role" && a.NoRoute.Contains(actor.Role)) continue;
             return new Attempt(step, args, Expected.Refused);
         }

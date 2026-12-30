@@ -243,6 +243,164 @@ public class SpaceTests : ShopSpaces
         // The home asks for more than the full model does: what it proves is not about the full one.
         Change("shelf.kdl", "param.units <= shelf.stock + shelf.back\"", "param.units < shelf.stock + shelf.back\"");
         Assert.Contains("and shelf does not: it requires", await Problem());
+        Change("shelf.kdl", "param.units < shelf.stock + shelf.back\"", "param.units <= shelf.stock + shelf.back\"");
+        Assert.Equal("", await Problem());
+        // Orders know no returns, so an order may be placed while one is open, whatever the home makes of that.
+        Change("shelf.kdl", "param.units <= shelf.stock + shelf.back\"", "param.units <= shelf.stock + shelf.back and not (r1 is Asked)\"");
+        Assert.Contains("orders and shelf have drifted: orders allows place", await Problem());
+    }
+
+    [Fact]
+    public async Task A_step_that_two_flows_share_is_a_sign_of_neither()
+    {
+        Change("spaces.kdl", "spans \"orders\" \"returns\"", "spans \"orders\" \"thorny-orders\" \"returns\"");
+        var problem = await Problem();
+        Assert.Contains("'orders' has no step in shelf that no other spanned space has", problem);
+        Assert.Contains("'thorny-orders' has no step in shelf that no other spanned space has", problem);
+        Assert.DoesNotContain("'returns' has no step", problem);
+    }
+
+    /// <summary>A space of a model written here, driven against a fake of it.</summary>
+    private async Task<SpaceResult> JudgeModel(string evidence, string text, Action<ModelFake>? fault = null)
+    {
+        File.WriteAllText(Path.Combine(Folder, "own.kdl"), text);
+        var driver = evidence is "proved" or "concept" ? "" : "driver=\"x\"";
+        return (await new SpaceJudge(SpaceFile.Parse($"space \"own\" model=\"own.kdl\" evidence=\"{evidence}\" {driver} covers=\"it\"", SpacesFile), Folder, _ =>
+        {
+            var fake = new ModelFake(ModelLoader.Load(Path.Combine(Folder, "own.kdl")));
+            fault?.Invoke(fake);
+            return fake;
+        }).JudgeAsync(overrides: evidence == "fuzzed" ? new SpaceOverrides(Requests: 500) : null)).Spaces.Single();
+    }
+
+    [Fact]
+    public async Task Complete_drives_every_wait_in_every_state()
+    {
+        const string turns = """
+            model "turns"
+            actor "a" role="r"
+            machine "Lock" {
+                state "Free" initial=#true
+                state "Held"
+                instance "l1"
+                instance "l2"
+                action "take" { roles "r"; requires "count(Lock, Held) < 1" waits=#true; move from="Free" to="Held"; }
+                action "drop" { roles "r"; move from="Held" to="Free"; }
+            }
+            machine "Lamp" {
+                state "Off" initial=#true
+                state "On"
+                instance "lamp"
+                action "switch" { roles "r"; move from="Off" to="On"; move from="On" to="Off"; }
+            }
+            """;
+        var s = await JudgeModel("complete", turns);
+        Assert.True(s.Ok, string.Join('\n', s.Problems));
+        // Each of the two locks waits for the other, with the lamp off and with it on.
+        var waits = s.Run!.Scenarios.Where(d => d.Scenario.Name.StartsWith("every wait", StringComparison.Ordinal)).ToList();
+        Assert.Equal(4, waits.Count);
+        Assert.Equal(s.Size.Refusals, s.Run.Reach.Refusals);
+        Assert.False((await JudgeModel("complete", turns, f => f.RefuseInsteadOfWaiting.Add("take"))).Ok);
+    }
+
+    [Fact]
+    public async Task A_state_outside_the_model_s_own_range_fails_its_space_and_not_the_tool()
+    {
+        // Two wrong passwords are now neither open, warned nor locked.
+        var text = File.ReadAllText(Models.Sample("samples/sign-in/sign-in.kdl"));
+        Assert.Contains("wrong > 0\"", text);
+        var s = await JudgeModel("complete", text.Replace("wrong > 0\"", "wrong == 1\""));
+        Assert.Contains(s.Problems, p => p.Contains("Account is always in one of its states"));
+    }
+
+    [Fact]
+    public void A_walk_asks_for_one_reason_at_a_time()
+    {
+        var model = Models.Load("""
+            model "desk"
+            actor "a" role="staff"
+            actor "b" role="guest"
+            machine "Desk" {
+                state "Shut" initial=#true
+                state "Open"
+                instance "d"
+                action "open" { roles "staff"; move from="Shut" to="Open"; }
+                action "shut" { roles "staff"; move from="Open" to="Shut"; }
+            }
+            """);
+        var walks = new Walks(model, 1, 30);
+        var refused = Enumerable.Range(1, 30).SelectMany(k => ScenarioText.Walk(model, walks.Walk(k, "x"))).Where(a => a.Attempt.Expect == Statewalk.Runner.Expected.Refused).ToList();
+        // What a guest may not do anyway is tried where it could be done, so that the role is the only reason.
+        Assert.Contains(refused, a => a.Attempt.Step.Actor == "b");
+        Assert.All(refused.Where(a => a.Attempt.Step.Actor == "b"), a => Assert.Equal("role", Refusals.ReasonFor(model, a.At, a.Attempt.Step with { Actor = "a" }) ?? "role"));
+    }
+
+    [Fact]
+    public async Task A_proof_names_what_it_cannot_take()
+    {
+        const string timer = """
+            model "ticks"
+            actor "a" role="r"
+            machine "Clock" {
+                state "On" initial=#true
+                instance "c"
+                field "n" type="int" initial=0 bound=10
+                action "tick" { roles "r"; move from="On" to="On"; add "n" "1"; }
+            }
+            invariant "up" "c.n >= 0"
+            """;
+        Assert.Contains("Clock.n is read by a rule and decides nothing", (await JudgeModel("proved", timer)).Problems.Single());
+        // The number is cut off by its bound, though it is in no state of the search.
+        Assert.Contains("claims complete and was cut off", (await JudgeModel("complete", timer)).Problems.Single());
+        // Read through a reference that starts as none: no value of it is a fact to build a proof on.
+        var none = Models.Load("""
+            model "keys"
+            actor "a" role="r"
+            machine "Key" {
+                state "Kept" initial=#true
+                state "Lost"
+                instance "k"
+                action "lose" { roles "r"; move from="Kept" to="Lost"; }
+            }
+            machine "Door" {
+                state "Shut" initial=#true
+                state "Open"
+                instance "d"
+                field "key" ref="Key"
+                action "open" { roles "r"; requires "key is Kept"; move from="Shut" to="Open"; }
+            }
+            invariant "one" "count(Door, Open) <= 1"
+            """);
+        Assert.Contains(ProofScope.Obstacles(none), o => o.Contains("a reference that can be none"));
+    }
+
+    [Fact]
+    public async Task An_eventually_that_was_not_judged_is_said_to_be_left_out()
+    {
+        var s = await JudgeModel("fuzzed", $$"""
+            model "many"
+            actor "a" role="r"
+            machine "Door" {
+                state "Shut" initial=#true
+                state "Open"
+                {{string.Join("\n    ", Enumerable.Range(1, 14).Select(i => $"instance \"d{i}\""))}}
+                action "open" { roles "r"; move from="Shut" to="Open"; }
+                action "shut" { roles "r"; move from="Open" to="Shut"; }
+            }
+            eventually "all-open" "count(Door, Open) == 14" within=60
+            """);
+        Assert.True(s.Check.Space.Truncated);
+        Assert.Contains(s.LeftOut, l => l.StartsWith("eventually 'all-open' was not judged", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_time_of_a_budget_starts_with_the_first_scenario()
+    {
+        var budget = new Statewalk.Runner.RunBudget(null, 0.0005);
+        await Task.Delay(60);
+        Assert.Null(budget.Spent());
+        await Task.Delay(60);
+        Assert.Equal("the budget of time", budget.Spent());
     }
 
     [Fact]

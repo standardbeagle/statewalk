@@ -7,6 +7,7 @@ namespace Statewalk.Spaces;
 
 /// <summary>How large a space is, about what it takes to drive all of it, and what would fit. It suggests; what a space claims stays as it is declared.</summary>
 /// <param name="States">Those explored: all of them, or the first ones when <paramref name="CutOff"/>.</param>
+/// <param name="Refusals">Attempts the model forbids, and those that have to wait.</param>
 /// <param name="Requests">For every move and every refusal of all of <paramref name="States"/>.</param>
 public sealed record SpaceSize(int States, long Moves, long Refusals, long Requests, bool CutOff, EvidenceKind Suggested, string? Split)
 {
@@ -16,7 +17,7 @@ public sealed record SpaceSize(int States, long Moves, long Refusals, long Reque
     private const int Sample = 2_000;
 
     /// <summary>The size of a checked model. Data that decides nothing is no part of its states, and a cut there leaves as much unknown.</summary>
-    public static SpaceSize Of(ModelCheck check) => Of(check.Space, check.Truncated);
+    public static SpaceSize Of(ModelCheck check) => Of(check.Space, check.Truncated || check.Data?.OutOfBound > 0);
 
     private static SpaceSize Of(StateSpace space, bool truncated)
     {
@@ -24,8 +25,9 @@ public sealed record SpaceSize(int States, long Moves, long Refusals, long Reque
         var cutOff = truncated || IsCutOff(space);
         // The refusals of a large space are counted in some of its states, evenly spread.
         var every = Math.Max(1, space.States.Count / Sample);
-        var sampled = space.States.Where((_, i) => i % every == 0).ToList();
-        var refusals = sampled.Sum(w => (long)Tour.Askable(model, w).Count()) * space.States.Count / Math.Max(1, sampled.Count);
+        // A state that breaks its own range or view can be asked nothing.
+        var sampled = space.States.Where((w, i) => i % every == 0 && Semantics.Unfit(model, w) == null).ToList();
+        var refusals = sampled.Sum(w => (long)Tour.Forbidden(model, w).Count()) * space.States.Count / Math.Max(1, sampled.Count);
         var requests = (space.Edges.Count + refusals) * (1 + model.Instances.Count);
         return new SpaceSize(space.States.Count, space.Edges.Count, refusals, requests, cutOff,
             model.Kind == ModelKind.Concept ? EvidenceKind.Concept : cutOff ? EvidenceKind.Fuzzed : requests > Drivable ? EvidenceKind.Partial : EvidenceKind.Complete,

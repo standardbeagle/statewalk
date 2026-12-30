@@ -71,8 +71,9 @@ public sealed class Reach(Model.Model model)
                 continue;
             }
             _moves.Add((at, MoveKey(a.Step)));
-            Transitions.Add(TransitionOf(model, at, a.Step));
-            _states.Add(Semantics.Apply(model, at, a.Step.Action, a.Step.Instance)!);
+            var edge = new Edge(Semantics.Take(model, at, a.Step.Action, a.Step.Instance));
+            Transitions.Add(TransitionOf(model, edge));
+            _states.Add(edge.To);
         }
     }
 
@@ -84,7 +85,7 @@ public sealed class Reach(Model.Model model)
 
     private static string ProbeKey(Step s) => $"{MoveKey(s)} {s.Actor}";
 
-    internal static string TransitionOf(Model.Model model, World at, Step s) => (LocalTransition.Of(model, at, s) with { With = "" }).ToString();
+    internal static string TransitionOf(Model.Model model, Edge edge) => (LocalTransition.Of(model, edge) with { With = "" }).ToString();
 
     /// <summary>A refusal by action, state, role and reason, whichever instance and values it was tried with.</summary>
     internal static string KindOf(Model.Model model, World at, Step s, string reason) =>
@@ -112,7 +113,7 @@ internal static class Tour
         var of = new Dictionary<Edge, int>(ReferenceEqualityComparer.Instance);
         foreach (var e in space.Edges)
         {
-            var key = Reach.TransitionOf(model, e.From, e.Step);
+            var key = Reach.TransitionOf(model, e);
             if (!ids.TryGetValue(key, out var id)) ids[key] = id = ids.Count;
             of[e] = id;
         }
@@ -130,6 +131,14 @@ internal static class Tour
 
     /// <summary>The refusals a driver can be asked for: a role with no route has none.</summary>
     public static IEnumerable<Probe> Askable(Model.Model model, World w) => Refusals.In(model, w).Where(p => !p.NoRoute);
+
+    /// <summary>All a product has to hold back in a state: the refusals, and the attempts that wait.</summary>
+    public static IEnumerable<Probe> Forbidden(Model.Model model, World w) => Askable(model, w).Concat(Engine.Refusals.WaitsIn(model, w));
+
+    /// <summary>Every attempt that waits, in every state. Each leaves a call open, so each ends a scenario of its own.</summary>
+    public static IEnumerable<Scenario> Waits(StateSpace space, string file) =>
+        space.States.SelectMany(w => Engine.Refusals.WaitsIn(space.Model, w).Select(p => (World: w, p.Step)))
+            .Select((x, i) => ScenarioText.Of($"every wait {i + 1}", space.PathTo(x.World).Select(s => new Attempt(s, Args(s), Expected.Done)).Append(new Attempt(x.Step, Args(x.Step), Expected.Waiting)), space.Model, file));
 
     /// <param name="probes">What to try in a state the first time a scenario is there.</param>
     /// <param name="wanted">Whether an edge is still to be taken after the one before it.</param>

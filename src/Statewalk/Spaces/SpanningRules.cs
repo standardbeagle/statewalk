@@ -32,17 +32,17 @@ public static class SpanningRules
         var looked = new List<(string, int, bool)>();
         foreach (var (space, explored) in spans)
         {
-            var (drifted, moves) = Drift(rule, model, space, explored);
+            var (drifted, moves) = Drift(rule, home.Space, space, explored);
             problems.AddRange(drifted);
             looked.Add((space, moves, !SpaceSize.IsCutOff(explored)));
         }
         foreach (var a in model.Actions.Where(a => !spans.Any(s => Flow(model, s.Explored.Model).Contains(Name(a)))))
             problems.Add($"{rule.Home} has {Name(a)}, which none of {string.Join(", ", rule.Spans)} has");
         var breaking = variants.Where(v => v.Breaking(rule.Name) != null).ToList();
-        foreach (var (space, explored) in spans)
+        foreach (var ((space, _), flow) in spans.Zip(Flows(model, [.. spans.Select(s => s.Explored.Model)])))
         {
-            var flow = Flow(model, explored.Model);
-            if (!breaking.Any(v => Changed(model, v.Check.Model).Any(flow.Contains)))
+            if (flow.Count == 0) problems.Add($"'{space}' has no step in {rule.Home} that no other spanned space has: nothing tells its flow apart");
+            else if (!breaking.Any(v => Changed(model, v.Check.Model).Any(flow.Contains)))
                 problems.Add($"no variant of {rule.Home} changes a step of '{space}' and breaks {rule.Name}: nothing shows that the rule depends on it");
         }
         return new(problems, looked);
@@ -51,10 +51,17 @@ public static class SpanningRules
     /// <summary>The actions of the home that are a spanned model's.</summary>
     public static IReadOnlySet<string> Flow(Model.Model home, Model.Model spanned) => home.Actions.Select(Name).Intersect(spanned.Actions.Select(Name)).ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>Per spanned model, the actions of the home that are its alone: a step two flows share is a sign of neither.</summary>
+    public static IReadOnlyList<IReadOnlySet<string>> Flows(Model.Model home, IReadOnlyList<Model.Model> spanned)
+    {
+        var all = spanned.Select(m => Flow(home, m)).ToList();
+        return [.. all.Select((f, k) => f.Where(a => !all.Where((_, o) => o != k).Any(o => o.Contains(a))).ToHashSet(StringComparer.Ordinal))];
+    }
+
     private static string Name(ActionDef a) => $"{a.Machine}.{a.Name}";
 
     /// <summary>What a rule reads, as <c>Machine</c> or <c>Machine.field</c>.</summary>
-    private static IEnumerable<string> ReadBy(Model.Model model, InvariantDef rule) =>
+    internal static IEnumerable<string> ReadBy(Model.Model model, InvariantDef rule) =>
         SpaceSize.MachinesIn(model, rule.Expr).Concat(rule.Machine == null ? [] : [rule.Machine])
             .Concat(rule.Expr.Names().Where(n => n.Kind == "field").Select(n => n.Scope is null or "self" ? $"{rule.Machine}.{n.Name}" : model.IndexOf(n.Scope) >= 0 ? $"{model.MachineOf(n.Scope).Name}.{n.Name}" : null).OfType<string>()).Distinct();
 
@@ -74,10 +81,12 @@ public static class SpanningRules
 
     /// <summary>
     /// Judges the rule in each state of a spanned space, and makes each of its moves in the home: the acting record and all that both have are as the full model has them, and the home has to allow
-    /// the move with the same result. A move that changes nothing of the home's needs no counterpart.
+    /// the move with the same result, whatever the records are doing that only the home has. A move that changes nothing of the home's needs no counterpart.
     /// </summary>
-    private static (IReadOnlyList<string> Problems, int Moves) Drift(RuleDef rule, Model.Model home, string space, StateSpace full)
+    private static (IReadOnlyList<string> Problems, int Moves) Drift(RuleDef rule, StateSpace small, string space, StateSpace full)
     {
+        var home = small.Model;
+        var alone = Alone(small, full.Model);
         var problems = new List<string>();
         var told = new HashSet<string>(StringComparer.Ordinal);
         foreach (var s in home.DataSlots.Where((_, i) => home.IsFact(i)).Select(s => s.Field).Distinct())
@@ -92,7 +101,8 @@ public static class SpanningRules
             // The home may have fewer instances: one that it lacks acts as the first it has.
             var acting = edge.Step.Instance;
             var stand = home.IndexOf(acting) >= 0 && home.MachineOf(acting).Name == action.Machine ? acting : home.Machines.FirstOrDefault(m => m.Name == action.Machine)?.Instances.FirstOrDefault()?.Name;
-            if (Seen(rule, home, full.Model, edge.From, acting, stand) is not { } before || Seen(rule, home, full.Model, edge.To, acting, stand) is not { } after)
+            World? In(World w, World rest) => Seen(rule, home, full.Model, w, acting, stand, rest);
+            if (In(edge.From, home.Initial) is not { } before || In(edge.To, home.Initial) is not { } after)
             {
                 if (told.Add($"{Name(action)} state")) problems.Add($"{space} and {rule.Home} have drifted: {edge.Step} is between states {rule.Home} does not have ({edge.From.Describe(full.Model)}); say which it takes them for (state \"Machine.State\" as=)");
                 continue;
@@ -101,7 +111,13 @@ public static class SpanningRules
                 problems.Add($"{rule.Name} breaks in a state of {space}: {edge.To.Describe(full.Model)}, after {edge.Step}");
             if (before.Equals(after)) continue;
             var key = (before, $"{edge.Step with { Instance = stand ?? acting, Actor = null }}|{after}");
-            if (!known.TryGetValue(key, out var why)) known[key] = why = Differs(home, edge.Step, stand, before, after);
+            if (!known.TryGetValue(key, out var why)) 
+            {
+                why = null;
+                foreach (var rest in alone.TakeWhile(_ => why == null))
+                    if (In(edge.From, rest) is { } from && In(edge.To, rest) is { } to) why = Differs(home, edge.Step, stand, from, to);
+                known[key] = why;
+            }
             if (why != null && told.Add($"{Name(action)} {why.Split(':')[0]}"))
                 problems.Add($"{space} and {rule.Home} have drifted: {space} allows {edge.Step} when {edge.From.Describe(full.Model)}, and {rule.Home} {why}");
         }
@@ -118,7 +134,7 @@ public static class SpanningRules
         var walking = new Walks(full.Model, 1, steps);
         return [.. full.Edges, .. Enumerable.Range(1, walks).SelectMany(k => ScenarioText.Walk(full.Model, walking.Walk(k, "walk")))
             .Where(a => a.Attempt.Expect == Runner.Expected.Done)
-            .Select(a => new Edge(a.At, a.Attempt.Step, Semantics.Apply(full.Model, a.At, a.Attempt.Step.Action, a.Attempt.Step.Instance)!))];
+            .Select(a => new Edge(Semantics.Take(full.Model, a.At, a.Attempt.Step.Action, a.Attempt.Step.Instance)))];
     }
 
     private static bool Changes(Model.Model model, FieldDef field) =>
@@ -138,13 +154,25 @@ public static class SpanningRules
     }
 
     /// <summary>
-    /// A state of the full model as the home has it: every record and field both have, the acting one in the place of its stand-in. What only the home has
-    /// is as it starts. Null when the full model is in a state the home does not know.
+    /// The states of the home that differ in what the full model lacks, its first state first: one for each way those records and fields can be. What else may be so at the time the full model
+    /// does not say, and so the home may not make a step depend on it.
     /// </summary>
-    private static World? Seen(RuleDef rule, Model.Model home, Model.Model full, World w, string acting, string? stand)
+    private static List<World> Alone(StateSpace small, Model.Model full)
     {
-        var states = home.Initial.States.ToArray();
-        var facts = home.Initial.Facts;
+        var home = small.Model;
+        var records = Enumerable.Range(0, home.Instances.Count).Where(i => full.IndexOf(home.Instances[i].Name) is var j && (j < 0 || full.Instances[j].Machine != home.Instances[i].Machine)).ToList();
+        var fields = Enumerable.Range(0, home.DataSlots.Count).Where(s => home.IsFact(s) && full.SlotOf(home.DataSlots[s].Instance.Name, home.DataSlots[s].Field.Name) < 0).ToList();
+        return [.. small.States.DistinctBy(w => string.Join('|', records.Select(i => w[i]).Concat(fields.Select(s => $"{w.Facts?[s]}"))))];
+    }
+
+    /// <summary>
+    /// A state of the full model as the home has it: every record and field both have, the acting one in the place of its stand-in. What only the home has
+    /// is as in <paramref name="rest"/>. Null when the full model is in a state the home does not know.
+    /// </summary>
+    private static World? Seen(RuleDef rule, Model.Model home, Model.Model full, World w, string acting, string? stand, World rest)
+    {
+        var states = rest.States.ToArray();
+        var facts = rest.Facts;
         for (var i = 0; i < home.Instances.Count; i++)
         {
             var own = home.Instances[i];
@@ -159,6 +187,7 @@ public static class SpanningRules
                     && (full.IsFact(there) ? w.Facts?[there] : full.Instances[from].InitialOf(full.DataSlots[there].Field)) is { } value and not Unknown)
                     facts = facts.With(slot, value);
         }
-        return Semantics.Viewed(home, new World(states, facts));
+        var seen = Semantics.Viewed(home, new World(states, facts));
+        return seen.States.Contains("?") ? null : seen;
     }
 }

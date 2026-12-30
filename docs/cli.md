@@ -164,10 +164,10 @@ space "shelf-idea" model="shelf-idea.kdl" evidence="concept" covers="who gets th
 
 | evidence | passes when |
 |---|---|
-| `complete` | the exploration came to its end, and every move and every refusal in every state was driven. One that is cut off, or left anything out, fails |
+| `complete` | the exploration came to its end, and every move, every refusal and every wait in every state was driven (a wait counts as a refusal). One that is cut off, or left anything out, fails |
 | `partial` | every move, pair and kind of refusal was driven once, or the paths of a scout were (below), and the product did not differ. The report says what was left out |
 | `fuzzed` | seeded random walks were driven and the product did not differ. It never says more than that: "found nothing, which is not complete" |
-| `proved` | the invariants are inductive, for every value of a parameter and every length of path (needs docker: Apalache, `ghcr.io/apalache-mc/apalache:v0.63.0`, `--image` for another). It is about the model; with a `driver`, walks are driven too |
+| `proved` | the invariants are inductive, for every value of a parameter and every length of path (needs docker: Apalache, `ghcr.io/apalache-mc/apalache:v0.63.0`, `--image` for another). It is about the model and its invariants, not an `eventually`; with a `driver`, walks are driven too |
 | `concept` | the concept model holds, as far as it was explored. It has no driver and never counts as testing the application |
 
 - `model`, `evidence` and `covers` are required. Paths of models are relative to the file; a driver's command runs in the folder statewalk was started in.
@@ -206,7 +206,8 @@ rule "shelf-is-real" home="shelf" {
 ```
 
 It fails without a home; when the home does not hold, was cut off, or is only `partial` or `fuzzed`; when it reads what no spanned space has; when a spanned space allows a move the home does not, or
-one with another result (they have drifted); and when for one of the flows no variant of the home changes a step of it and breaks the rule. Until a driven scenario of the home has gone
+one with another result, whatever the records only the home has are doing (they have drifted); when a flow has no step in the home that is its alone; and when for one of the flows no variant of
+the home changes such a step and breaks the rule. Until a driven scenario of the home has gone
 through every flow with the rule judged on what the product showed, the report says it holds for the model only.
 
 ### Variants

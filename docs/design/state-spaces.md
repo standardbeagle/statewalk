@@ -114,7 +114,9 @@ The proof takes parameters over their whole range, and `bound` does not limit it
 rest. Nothing that was dropped is read by the step or the rule, and the rules still hold for those kept. So the same step breaks the same rule with two instances, which the
 proof excludes. The report says "any number of Order" for a machine that is alike, and "2 of Order, as declared" for one that is not.
 
-What it does not take, and refuses by name: actions that follow others (the export needs recursion), and free text that decides something.
+What it does not take, and refuses by name: actions that follow others (the export needs recursion), free text that decides something, what is read through a reference that
+can be none (a checker takes some value for it, and would prove what follows from that), and a rule about data that decides nothing. It proves invariants only: an
+`eventually`, and a state with no way on, are looked for in the first states, and the report says so.
 
 **A proof is about the model.** The space can name a driver too. Then walks are driven after the proof, and the report has two sentences: what is proved for the
 model, and what was driven. Without a driver it says "model only".
@@ -182,15 +184,16 @@ It **fails** when
 
 **Drift.** Reading the same declarations (an `include` for actions) was the other choice. It would hold the texts together, and a home that has to be smaller cannot
 have the same text. What matters is the direction: the home must allow *everything* the full model allows. So each explored
-move of a spanned space is made in the home, with the acting record and the shared ones as the full model has them. The home must allow it with the same result on what they share. A step that touches nothing of the home's is allowed. A state the home does not tell apart is named:
+move of a spanned space is made in the home, with the acting record and the shared ones as the full model has them. The home must allow it with the same result on what they share, whatever the records
+are doing that only the home has: the full model does not know them, so the home may not make its steps depend on them. A step that touches nothing of the home's is allowed. A state the home does not tell apart is named:
 `state "Order.Paid" as="Placed"`. The home may allow more; that costs a false alarm, never a missed one. Where the full space is cut off, its
 first states are not enough: no order of eight has been shipped in the first few thousand. So 200 walks through the full model are looked at too, and the report says over how many moves. The rule itself is judged in every one of those states as well, with what the full model lacks as the home starts it.
 
 The home is still smaller: two orders and a shelf of two stand for eight and six. A rule that breaks only with larger numbers than the home has shows in neither. Where that is a
 worry, the home can be `proved`.
 
-**On the product.** A rule checked in the home holds for the model. When the home is driven, statewalk looks for a passed scenario that acts in every flow
-the rule spans and in which the rule was judged on what the driver observed. Until there is one, the report says **holds for the model only**. This does not fail: it is the
+**On the product.** A rule checked in the home holds for the model. When the home is driven, statewalk looks for a passed scenario that takes a step of every flow
+the rule spans (one that no other flow has) and in which the rule was judged on what the driver observed. Until there is one, the report says **holds for the model only**. This does not fail: it is the
 truth about a design nobody has built yet.
 
 A product that differs in the home need not break the rule: accepting one return too many is not yet a wrong shelf. So after a failure there, the product is taken along the way
@@ -208,19 +211,23 @@ scout finds and the driven model has a place for, and then walks. The other runs
 
 | requests | found by scouted paths, then walks | found by walks alone |
 |---|---|---|
-| 100 | 15 | 12 |
-| 200 | 25 | 23 |
-| 400 | 25 | 24 |
-| 800 | 40 | 29 |
-| 1,600 | 42 | 35 |
-| 3,200 | 45 | 41 |
+| 100 | 15 | 11 |
+| 200 | 25 | 26 |
+| 400 | 25 | 32 |
+| 800 | 40 | 33 |
+| 1,600 | 42 | 40 |
+| 3,200 | 47 | 45 |
 
-The scouted paths find more at every budget, and most of the difference is what happens at the edge of the shelf:
+**The scout is no better at everything.** It is ahead at four of the six budgets, behind at 200 and 400, and nearly level from 1,600. What it is good for is one sort of fault:
 
-- Better by far: selling what is not there (31 requests; walks need 151 to 1,901), the last piece promised twice (31; walks miss it in two of five seeds within 6,000), cancelling what has left
-  (441; walks miss it in two of five).
-- Worse: what goes wrong on nearly every path. A cancelled order that puts nothing back takes the scouted way 110 requests and walks 30 to 100. When only a *paid* order does so, it takes 1,590 to 1,690
-  against 70 to 170: the scout knows no payment, so only the walks after its paths find it. That is what the share for walks is for.
-- Neither: an order that leaves unpacked is found in two of five seeds. The scout knows no packing, and it takes a refused attempt in one state of one order.
+- Sooner with every seed: what goes wrong at the edge. Selling what is not there (31 requests; walks need 131 to 1,841), the last piece promised twice (31; walks 151 to 2,101), cancelling what
+  has left (441; walks need 821 to 3,911, and miss it in two of five seeds within 6,000).
+- Later: what goes wrong on nearly every path. A cancelled order that puts nothing back takes the scouted way 110 requests and walks 30 to 100. Cancelling twice (751 against 161 to 1,581) and paying what
+  is cancelled (611 against 101 to 1,401) are later with four seeds of five.
+- Much later: what the scout does not know. When only a *paid* order puts nothing back, it takes 1,590 to 1,690 requests against 70 to 170, since only the walks after its paths find it.
+- Neither is good at an order that leaves unpacked: 2,511 requests at the least against 991, and each misses it with one seed. The scout knows no packing.
+
+So a scout goes with walks and does not replace them, which is why a share of its budget (`fuzz=`) is always theirs. An earlier version of the walks often tried what was forbidden for two reasons at
+once; against those the scout was ahead at every budget. A better walk took much of its lead.
 
 The scouted paths are the same for every seed, so its 50 searches are not 50 independent ones: they are ten faults, and one scout. `ScoutTests` makes the measurement again on every run.

@@ -97,8 +97,8 @@ public static class Scout
             var froms = p.Reason == "guard" ? [w] : action.Moves.Select(m => w.With(i, m.From));
             foreach (var from in froms)
             {
-                if (Semantics.MoveIn(model, from, action, p.Step.Instance) == null) continue;
-                var after = Semantics.Move(model, from, action, p.Step.Instance);
+                if (Semantics.MoveIn(model, from, action, p.Step.Instance) is not { } move) continue;
+                var after = Semantics.After(model, from, action, p.Step.Instance, move);
                 if ((Semantics.Unfit(model, after)?.Rule ?? Semantics.Broken(model, after).FirstOrDefault()?.Name) is not { } rule) continue;
                 add(new Thorny("rule", $"{action.Machine}.{action.Name} {p.InstanceState} {p.Reason} {rule}", $"{p.Step} is forbidden ({p.Reason}), and {rule} breaks if it is let through", () => space.PathTo(w), [p.Step]));
                 break;

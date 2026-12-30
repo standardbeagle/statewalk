@@ -153,6 +153,8 @@ public sealed class SpaceJudge(SpaceFile file, string outDir, Func<string, IDriv
         var def = s.Def;
         foreach (var v in s.Check.Violations) s.Problems.Add($"{v.Kind} {v.Rule} breaks in the model: {v.State}{(v.Path.Count == 0 ? "" : $", by {string.Join(" → ", v.Path)}")}");
         if (s.Problems.Count > 0) return;
+        if (s.Check.Space.Truncated)
+            foreach (var e in s.Model.Eventually) s.LeftOut.Add($"eventually '{e.Name}' was not judged: that takes every state, and {s.Size.States} were explored");
         switch (def.Evidence)
         {
             case EvidenceKind.Concept:
@@ -160,6 +162,7 @@ public sealed class SpaceJudge(SpaceFile file, string outDir, Func<string, IDriv
                 return;
             case EvidenceKind.Proved:
                 await ProveAsync(s, ct);
+                if (s.Size.CutOff) s.LeftOut.Add($"the proof is of the invariants: a state with no way on was looked for in the first {s.Size.States} states only");
                 if (s.Ok && def.Driver != null) await DriveAsync(s, walk, ct);
                 return;
             case EvidenceKind.Complete when s.Size.CutOff:
@@ -216,7 +219,7 @@ public sealed class SpaceJudge(SpaceFile file, string outDir, Func<string, IDriv
         if (walk is { } one) parts.Add(([(walks.Walk(one, name), "walk")], 1));
         else if (def.Evidence is EvidenceKind.Complete)
         {
-            chosen = [.. Tour.Complete(s.Check.Space, name), .. Values(s.Model, name)];
+            chosen = [.. Tour.Complete(s.Check.Space, name), .. Tour.Waits(s.Check.Space, name), .. Values(s.Model, name)];
             parts.Add((chosen.Select(c => (c, (string?)null)), 1));
         }
         else if (def is { Evidence: EvidenceKind.Partial, Scout: { } map })
@@ -343,7 +346,7 @@ public sealed class SpaceJudge(SpaceFile file, string outDir, Func<string, IDriv
         if (def.Evidence == EvidenceKind.Complete)
         {
             var moves = space.Edges.Count(e => !run.Reach.HasMove(e.From, e.Step));
-            var refusals = space.States.Sum(w => Tour.Askable(s.Model, w).Count(p => !run.Reach.HasRefusal(w, p.Step)));
+            var refusals = space.States.Sum(w => Tour.Forbidden(s.Model, w).Count(p => !run.Reach.HasRefusal(w, p.Step)));
             if (moves + refusals > 0) s.LeftOut.Add($"{moves} of {s.Size.Moves} moves and {refusals} refusals were not driven");
             if (s.LeftOut.Count > 0 && run.Failure == null) s.Problems.Add("claims complete and left something out");
             return;
@@ -352,7 +355,7 @@ public sealed class SpaceJudge(SpaceFile file, string outDir, Func<string, IDriv
         var not = all.Where(t => !run.Reach.Transitions.Contains(t)).ToList();
         if (not.Count > 0) s.LeftOut.Add($"moves never made: {Some(not)}");
         // Of a large space, the first states: which kinds of refusal there are shows early.
-        var kinds = space.States.Take(2_000).SelectMany(w => Tour.Askable(s.Model, w).Select(p => Reach.KindOf(s.Model, w, p.Step, p.Reason))).Distinct().Where(k => !run.Reach.RefusalKinds.Contains(k)).ToList();
+        var kinds = space.States.Take(2_000).SelectMany(w => Tour.Forbidden(s.Model, w).Select(p => Reach.KindOf(s.Model, w, p.Step, p.Reason))).Distinct().Where(k => !run.Reach.RefusalKinds.Contains(k)).ToList();
         if (kinds.Count > 0) s.LeftOut.Add($"refusals never tried: {Some(kinds)}");
         s.LeftOut.Add(s.Size.CutOff ? $"of the states {run.Reach.States} were reached; there are more than {s.Size.States}" : $"of {s.Size.States} states {run.Reach.States} were reached");
     }
@@ -370,7 +373,7 @@ public sealed class SpaceJudge(SpaceFile file, string outDir, Func<string, IDriv
         if (!home.Ok) problems.Add($"its home '{def.Name}' does not hold");
         foreach (var b in home.Run?.Broken.Where(b => b.Rule == rule.Name) ?? []) problems.Add($"it breaks on the product, as in variant {b.Variant}: {string.Join(" → ", b.Path)}: {b.Message}");
         // A scenario of the home that acted in every flow, and in which what the product showed was held to the rule.
-        var flows = spans.Select(s => SpanningRules.Flow(home.Model, s.Item2.Model)).ToList();
+        var flows = SpanningRules.Flows(home.Model, [.. spans.Select(s => s.Item2.Model)]);
         var judged = home.Run?.Scenarios.Count(d => d.Result.Outcome == Outcome.Passed && d.Judged.Contains(rule.Name)
             && ScenarioText.Walk(home.Model, d.Scenario).Where(a => a.Attempt.Expect == Expected.Done).Select(a => $"{a.Attempt.Step.Action.Machine}.{a.Attempt.Step.Action.Name}").ToHashSet() is var did
             && flows.All(f => f.Overlaps(did))) ?? 0;

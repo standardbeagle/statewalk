@@ -11,7 +11,10 @@ public static class ProofScope
     [
         .. model.Actions.Where(a => a.Follows).Select(a => $"{a.Machine}.{a.Name} follows by itself (follows=#true)"),
         .. model.DataSlots.Where((s, i) => model.IsFact(i) && s.Field.Type == "string").Select(s => $"the text {s.Field.Machine}.{s.Field.Name} decides something").Distinct(),
-        .. model.Actions.Where(a => a.AllEffects.Select(x => x.When).Concat(a.AllDataOps.Select(o => o.When)).OfType<Expr>().Any(w => w.Names().Any(n => n.Kind == "none"))).Select(a => $"{a.Machine}.{a.Name} changes something on the condition that a field is none"),
+// To a checker for all states a read of nothing is some value or other, and what follows from it would count as proved.
+        .. model.ReadsThrough ? ["something is read, or changed, through a reference that can be none"] : Array.Empty<string>(),
+        // Then the search has the states without the data, and so has the module.
+        .. model.Decides ? [] : model.Invariants.SelectMany(i => SpanningRules.ReadBy(model, i)).Where(n => n.Contains('.')).Distinct().Select(n => $"{n} is read by a rule and decides nothing: declare its range (min=, max=)"),
         .. model.Invariants.Count == 0 ? ["the model has no invariant to prove"] : Array.Empty<string>(),
     ];
 
