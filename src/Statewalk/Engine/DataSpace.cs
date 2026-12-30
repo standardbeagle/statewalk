@@ -70,7 +70,8 @@ public sealed class DataSpace
 
     /// <summary>Explores the model with its data; with <paramref name="can"/>, only by the steps it lets through.</summary>
     /// <param name="seen">Told now and then how many states were explored.</param>
-    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null)
+    /// <param name="bound">How much memory the search may hold; past it a <see cref="SearchBoundException"/> ends it.</param>
+    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null, SearchBound? bound = null)
     {
         var space = new DataSpace(model);
         var start = new DataNode(model.Initial, model.InitialData);
@@ -82,6 +83,7 @@ public sealed class DataSpace
         var combos = model.Actions.ToDictionary(a => a, a => Combinations(a).ToList());
         while (queue.Count > 0)
         {
+            bound?.Check(model, space._parents.Count, space.States.Count);
             var n = queue.Dequeue();
             space.States.Add(n);
             if (space.States.Count % 256 == 0) seen?.Invoke(space.States.Count);
@@ -117,6 +119,7 @@ public sealed class DataSpace
                     }
                     space._parents[next] = (n, new DataStep(step, args, reported));
                     queue.Enqueue(next);
+                    bound?.Check(model, space._parents.Count, space.States.Count - 1);
                 }
             }
         }

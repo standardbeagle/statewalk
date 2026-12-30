@@ -30,9 +30,10 @@ public static class Generator
 
     /// <param name="combinations">The most scenarios that combine the values of one action's parameters.</param>
     /// <param name="seed">Which of the equally good combinations are chosen; the same seed gives the same files.</param>
-    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed)
+    /// <param name="bound">How much memory the search may hold.</param>
+    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed, SearchBound? bound = null)
     {
-        var space = StateSpace.Explore(model);
+        var space = StateSpace.Explore(model, bound: bound);
         var alike = new LookAlikes(space);
         var files = new List<Generated> { Transitions(model, space, alike), Pairs(model, space, alike), RefusalsPerState(model, space) };
         if (model.Actions.Any(a => a.RequiresWaits)) files.Add(Waits(model, space));
