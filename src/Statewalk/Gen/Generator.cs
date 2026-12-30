@@ -13,6 +13,7 @@ namespace Statewalk.Gen;
 /// attempt that waits (waits.feature, only when a guard is marked <c>waits=#true</c>).
 /// Each scenario spells out the model's
 /// shortest path as Do lines, so what runs is reviewable text, not a search at run time.
+/// A transition, pair or in-domain value whose end looks like another state goes on until the two differ (<see cref="LookAlikes"/>).
 /// </summary>
 public static class Generator
 {
@@ -32,10 +33,11 @@ public static class Generator
     public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed)
     {
         var space = StateSpace.Explore(model);
-        var files = new List<Generated> { Transitions(model, space), Pairs(model, space), RefusalsPerState(model, space) };
+        var alike = new LookAlikes(space);
+        var files = new List<Generated> { Transitions(model, space, alike), Pairs(model, space, alike), RefusalsPerState(model, space) };
         if (model.Actions.Any(a => a.RequiresWaits)) files.Add(Waits(model, space));
-        if (model.Actions.Any(a => a.Params.Count > 0)) files.Add(ParamValues(model, space));
-        if (model.Actions.Any(a => a.Params.Count > 1)) files.Add(Combined(model, space, combinations, seed));
+        if (model.Actions.Any(a => a.Params.Count > 0)) files.Add(ParamValues(model, space, alike));
+        if (model.Actions.Any(a => a.Params.Count > 1)) files.Add(Combined(model, space, alike, combinations, seed));
         return files;
     }
 
@@ -55,12 +57,13 @@ public static class Generator
         var names = new HashSet<string>(StringComparer.Ordinal);
         var refusals = Keys(ObligationKind.Refusal);
         var values = Keys(ObligationKind.Param);
+        var alike = new LookAlikes(b.Space, b.Binder.CanObserve);
         var count = 0;
         foreach (var e in b.Space.Edges.Where(steps.Contains))
         {
             var name = LocalTransition.Of(b.Model, e.From, e.Step).ToString();
             sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)), b.Binder.CanObserve);
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)), b.Binder.CanObserve, alike);
             sb.AppendLine();
             count++;
         }
@@ -68,7 +71,7 @@ public static class Generator
         {
             var (first, second) = b.Pairs[pair];
             sb.AppendLine($"Scenario: {pair}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, first.From).Append(WithActor(b.Model, first.Step)).Append(WithActor(b.Model, second.Step)), b.Binder.CanObserve);
+            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, first.From).Append(WithActor(b.Model, first.Step)).Append(WithActor(b.Model, second.Step)), b.Binder.CanObserve, alike);
             sb.AppendLine();
             count++;
         }
@@ -85,7 +88,7 @@ public static class Generator
         count += WriteWaits(sb, b.Model, b.Space, Keys(ObligationKind.Wait).Contains, b.Binder.CanObserve);
         foreach (var a in b.Model.Actions.Where(a => a.Params.Count > 0))
             if (b.Transitions.Values.FirstOrDefault(e => e.Step.Action.SameAs(a)) is { } edge)
-                count += WriteParams(sb, b.Space, a, edge, values.Contains, b.Binder.CanObserve);
+                count += WriteParams(sb, b.Space, alike, a, edge, values.Contains, b.Binder.CanObserve);
         return new Generated($"binder-{b.Binder.Name}.feature", sb.ToString(), count);
     }
 
@@ -101,7 +104,7 @@ public static class Generator
     /// An in-domain value is performed; an out-of-domain one (only for a parameter that names its refusal)
     /// is expected refused with that code.
     /// </summary>
-    private static Generated ParamValues(Model.Model model, StateSpace space)
+    private static Generated ParamValues(Model.Model model, StateSpace space, LookAlikes alike)
     {
         var sb = Header(model, "parameter values", "One scenario per parameter value: the domain's boundaries and one value of each class, and past each bound when the spec names the refusal.");
         var count = 0;
@@ -109,7 +112,7 @@ public static class Generator
         {
             var edge = space.Edges.FirstOrDefault(e => e.Step.Action.SameAs(a));
             if (edge == null) continue;
-            count += WriteParams(sb, space, a, edge, _ => true);
+            count += WriteParams(sb, space, alike, a, edge, _ => true);
         }
         return new Generated("params.feature", sb.ToString(), count);
     }
@@ -118,7 +121,7 @@ public static class Generator
     /// For each action with two parameters or more: every two of their values together at least once, but for those params.feature has
     /// already. Each value is performed or, one per scenario at most, expected refused as there.
     /// </summary>
-    private static Generated Combined(Model.Model model, StateSpace space, int budget, int seed)
+    private static Generated Combined(Model.Model model, StateSpace space, LookAlikes alike, int budget, int seed)
     {
         var sb = Header(model, "combined parameter values", $"Every two values of an action's parameters together at least once, at most one of them outside its domain (at most {budget} scenarios per action, seed {seed}).");
         var count = 0;
@@ -134,7 +137,7 @@ public static class Generator
             {
                 var unusual = a.Params.Select((x, k) => (Param: x, Value: p.Values[k])).Where(x => x.Value != x.Param.Default).Select(x => $"{x.Param.Name}={Show(x.Value)}").ToList();
                 var name = $"{a.Machine}.{a.Name} {(unusual.Count == 0 ? "all at their default" : string.Join(", ", unusual))}{(p.Outside == null ? "" : $" ({p.Outside.Name} refused)")}";
-                WritePayload(sb, space, a, p, names.Add(name) ? name : $"{name} ({Evidence.Sha(string.Join('\n', p.Values))[..8]})");
+                WritePayload(sb, space, alike, a, p, names.Add(name) ? name : $"{name} ({Evidence.Sha(string.Join('\n', p.Values))[..8]})");
             }
         }
         return new Generated("combinations.feature", sb.ToString(), count) { NotCombined = not };
@@ -155,7 +158,7 @@ public static class Generator
     }
 
     /// <summary>One scenario per wanted value of each of the action's parameters (<see cref="Runner.Coverage.ParamKey"/>).</summary>
-    private static int WriteParams(StringBuilder sb, StateSpace space, ActionDef a, Edge first, Func<string, bool> wanted, Func<string, bool>? observes = null)
+    private static int WriteParams(StringBuilder sb, StateSpace space, LookAlikes alike, ActionDef a, Edge first, Func<string, bool> wanted, Func<string, bool>? observes = null)
     {
         var count = 0;
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -163,14 +166,14 @@ public static class Generator
         {
             // Two long values can be cut to the same words; the second is told apart by its digest.
             var name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls}";
-            WritePayload(sb, space, a, payload, names.Add(name) ? $"{name})" : $"{name}, {Evidence.Sha(value)[..8]})", observes);
+            WritePayload(sb, space, alike, a, payload, names.Add(name) ? $"{name})" : $"{name}, {Evidence.Sha(value)[..8]})", observes);
             count++;
         }
         return count;
     }
 
     /// <summary>One scenario: the way to the payload's world, the action with its values, and where that leads or how it is refused.</summary>
-    private static void WritePayload(StringBuilder sb, StateSpace space, ActionDef a, Payload payload, string name, Func<string, bool>? observes = null)
+    private static void WritePayload(StringBuilder sb, StateSpace space, LookAlikes alike, ActionDef a, Payload payload, string name, Func<string, bool>? observes = null)
     {
         var (model, edge) = (space.Model, payload.At);
         var step = WithActor(model, edge.Step);
@@ -181,6 +184,7 @@ public static class Generator
         {
             var after = Semantics.Apply(model, edge.From, step.Action, step.Instance)!;
             sb.AppendLine($"  Expect {step.Instance} is {after[model.IndexOf(step.Instance)]}");
+            WriteOn(sb, model, after, alike, observes);
         }
         else sb.AppendLine($"  Expect refused {payload.Outside.Refusal}");
         sb.AppendLine();
@@ -188,7 +192,7 @@ public static class Generator
 
     private static string Show(string value) => value.Length == 0 ? "''" : value.Length > 24 ? $"{value[..8]}…({value.Length} chars)" : value;
 
-    private static Generated Transitions(Model.Model model, StateSpace space)
+    private static Generated Transitions(Model.Model model, StateSpace space, LookAlikes alike)
     {
         var sb = Header(model, "every transition", "One scenario per local transition (action, instance, from, to), reached by the shortest path.");
         var seen = new HashSet<LocalTransition>();
@@ -199,7 +203,7 @@ public static class Generator
             foreach (var t in all.Where(seen.Add))
             {
                 sb.AppendLine($"Scenario: {t}{(t == all[0] ? "" : $", follows {all[0]}")}");
-                WritePath(sb, model, model.Initial, PathTo(space, e.From).Append(WithActor(model, e.Step)));
+                WritePath(sb, model, model.Initial, PathTo(space, e.From).Append(WithActor(model, e.Step)), alike: alike);
                 sb.AppendLine();
                 count++;
             }
@@ -207,7 +211,7 @@ public static class Generator
         return new Generated("transitions.feature", sb.ToString(), count);
     }
 
-    private static Generated Pairs(Model.Model model, StateSpace space)
+    private static Generated Pairs(Model.Model model, StateSpace space, LookAlikes alike)
     {
         var sb = Header(model, "every transition pair", "One scenario per pair of local transitions that can happen one after the other.");
         var outgoing = space.Edges.GroupBy(e => e.From).ToDictionary(g => g.Key, g => g.ToList());
@@ -223,7 +227,7 @@ public static class Generator
                 if (!seen.Add((t1, t2))) continue;
                 var prefix = PathTo(space, e1.From);
                 sb.AppendLine($"Scenario: {t1}, then {t2}");
-                WritePath(sb, model, model.Initial, prefix.Append(WithActor(model, e1.Step)).Append(WithActor(model, e2.Step)));
+                WritePath(sb, model, model.Initial, prefix.Append(WithActor(model, e1.Step)).Append(WithActor(model, e2.Step)), alike: alike);
                 sb.AppendLine();
                 count++;
             }
@@ -283,8 +287,8 @@ public static class Generator
 
     private static Step WithActor(Model.Model model, Step s) => s.Actor != null ? s : s with { Actor = Semantics.ActorsFor(model, s.Action).First().Name };
 
-    /// <summary>The steps, each with where it led. With <paramref name="observes"/>, what follows a step is expected only of the machines it lets through.</summary>
-    private static void WritePath(StringBuilder sb, Model.Model model, World start, IEnumerable<Step> steps, Func<string, bool>? observes = null)
+    /// <summary>The steps, each with where it led. With <paramref name="observes"/>, what follows a step is expected only of the machines it lets through; with <paramref name="alike"/>, it goes on from an end that looks like another.</summary>
+    private static void WritePath(StringBuilder sb, Model.Model model, World start, IEnumerable<Step> steps, Func<string, bool>? observes = null, LookAlikes? alike = null)
     {
         var w = start;
         foreach (var s in steps)
@@ -294,6 +298,16 @@ public static class Generator
             w = taken[^1].After;
             foreach (var instance in taken.Where(t => t == taken[0] || observes?.Invoke(t.Step.Action.Machine) != false).Select(t => t.Step.Instance).Distinct()) sb.AppendLine($"  Expect {instance} is {w[model.IndexOf(instance)]}");
         }
+        if (alike != null) WriteOn(sb, model, w, alike, observes);
+    }
+
+    /// <summary>The further steps that show the product is in the state the scenario ended in, and not in one that looks the same.</summary>
+    private static void WriteOn(StringBuilder sb, Model.Model model, World end, LookAlikes alike, Func<string, bool>? observes)
+    {
+        var way = alike.From(end);
+        if (way.Steps.Count == 0) return;
+        sb.AppendLine($"  # goes on, since {string.Join("; ", way.Tells)}");
+        WritePath(sb, model, end, way.Steps.Select(s => WithActor(model, s)), observes);
     }
 
     private static string Args(ActionDef a) => a.Params.Count == 0 ? "" : " with " + string.Join(", ", a.Params.Select(p => $"{p.Name}={Params.TextOf(a, p)}"));
