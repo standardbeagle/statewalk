@@ -10,7 +10,8 @@
   },
   "bin": {
     "statewalk-react-driver": "./cli/statewalk-react-driver.mjs",
-    "statewalk-page": "./cli/statewalk-page.mjs"
+    "statewalk-page": "./cli/statewalk-page.mjs",
+    "statewalk-browserstack": "./cli/browserstack.mjs"
   },
   "scripts": {
     "test": "vitest run",
