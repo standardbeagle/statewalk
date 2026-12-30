@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -15,9 +16,21 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
     private readonly TimeSpan _deadline;
     private readonly TextWriter? _log;
     private readonly CancellationToken _stop;
-    private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Task _stderrPump;
-    private int _nextId;
+
+    /// <summary>
+    /// The requests for the one thread that talks to the driver. It writes, waits for the answer, and goes on with whoever asked: that one's next request
+    /// is there by the time it looks. A run makes a request at a time, and handing each to another thread and back took longer than the pipe does.
+    /// </summary>
+    private readonly BlockingCollection<Exchange> _asked = [];
+
+    private sealed class Exchange(Request request) : TaskCompletionSource<Reply>
+    {
+        public Request Request => request;
+
+        /// <summary>Nobody waits for the answer any more.</summary>
+        public volatile bool GivenUp;
+    }
 
     private ProcessDriver(Process process, TimeSpan deadline, TextWriter? log, string name, CancellationToken stop)
     {
@@ -30,6 +43,7 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
             string? line;
             while ((line = await process.StandardError.ReadLineAsync()) != null) _log?.WriteLine($"[{name}] {line}");
         });
+        new Thread(Talk) { IsBackground = true, Name = $"statewalk {name}" }.Start();
     }
 
     /// <summary>The process has exited: every later request is a fault.</summary>
@@ -70,54 +84,76 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
 
     public async Task<Reply> SendAsync(Request request, CancellationToken ct = default)
     {
-        await _gate.WaitAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        var exchange = new Exchange(request);
+        _asked.Add(exchange, ct);
         try
         {
-            if (_process.HasExited) return Reply.Fault($"the driver exited with code {_process.ExitCode}");
-            var id = ++_nextId;
-            var line = JsonSerializer.Serialize(request with { Id = id }, Protocol.Json);
+            return await exchange.Task.WaitAsync(_deadline, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            exchange.GivenUp = true;
+            throw;
+        }
+        catch (TimeoutException)
+        {
+            exchange.GivenUp = true;
+            return Reply.Fault($"the driver did not answer '{request.Op}' within {_deadline.TotalSeconds:0} s");
+        }
+    }
+
+    private void Talk()
+    {
+        var id = 0;
+        // What came after its request was given up: it is the first answer the next request finds, and a fault there.
+        string? late = null;
+        foreach (var exchange in _asked.GetConsumingEnumerable())
+        {
             try
             {
-                await _process.StandardInput.WriteLineAsync(line.AsMemory(), ct);
-                await _process.StandardInput.FlushAsync(ct);
+                var reply = Exchanged(exchange, ++id, ref late);
+                exchange.TrySetResult(reply);
             }
-            catch (IOException e)
+            catch (Exception e)
             {
-                // The process exited between the check above and the write (a broken pipe): a fault, like any exit.
-                return Reply.Fault(_process.HasExited ? $"the driver exited with code {_process.ExitCode}" : $"the driver's input is closed: {e.Message}");
-            }
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(_deadline);
-            try
-            {
-                while (true)
-                {
-                    var text = await _process.StandardOutput.ReadLineAsync(timeout.Token);
-                    if (text == null) return Reply.Fault($"the driver closed its output during '{request.Op}'");
-                    if (text.Trim().Length == 0) continue;
-                    Reply? reply;
-                    try
-                    {
-                        reply = JsonSerializer.Deserialize<Reply>(text, Protocol.Json);
-                    }
-                    catch (JsonException e)
-                    {
-                        // What a step gives on can be a session: it goes into no report.
-                        return Reply.Fault($"the driver wrote a line that is not a reply: {(text.Contains("\"gives\"") ? "not shown, since it holds values for other steps" : Trim(text))} ({e.Message})");
-                    }
-                    if (reply == null) return Reply.Fault("the driver wrote an empty reply");
-                    if (reply.Id != id) return Reply.Fault($"the driver answered id {reply.Id} to request {id}");
-                    return reply;
-                }
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                return Reply.Fault($"the driver did not answer '{request.Op}' within {_deadline.TotalSeconds:0} s");
+                exchange.TrySetException(e);
             }
         }
-        finally
+    }
+
+    private Reply Exchanged(Exchange exchange, int id, ref string? late)
+    {
+        if (_process.HasExited) return Reply.Fault($"the driver exited with code {_process.ExitCode}");
+        try
         {
-            _gate.Release();
+            _process.StandardInput.WriteLine(JsonSerializer.Serialize(exchange.Request with { Id = id }, Protocol.Json));
+            _process.StandardInput.Flush();
+        }
+        catch (IOException e)
+        {
+            // The process exited between the check above and the write (a broken pipe): a fault, like any exit.
+            return Reply.Fault(_process.HasExited ? $"the driver exited with code {_process.ExitCode}" : $"the driver's input is closed: {e.Message}");
+        }
+        string? text;
+        do
+        {
+            text = late ?? _process.StandardOutput.ReadLine();
+            late = null;
+            if (text == null) return Reply.Fault($"the driver closed its output during '{exchange.Request.Op}'");
+        }
+        while (string.IsNullOrWhiteSpace(text));
+        if (exchange.GivenUp) late = text;
+        try
+        {
+            var reply = JsonSerializer.Deserialize<Reply>(text, Protocol.Json);
+            if (reply == null) return Reply.Fault("the driver wrote an empty reply");
+            return reply.Id != id ? Reply.Fault($"the driver answered id {reply.Id} to request {id}") : reply;
+        }
+        catch (JsonException e)
+        {
+            // What a step gives on can be a session: it goes into no report.
+            return Reply.Fault($"the driver wrote a line that is not a reply: {(text.Contains("\"gives\"") ? "not shown, since it holds values for other steps" : Trim(text))} ({e.Message})");
         }
     }
 
@@ -135,6 +171,7 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
             // Said afterwards: a log nobody reads must not keep the driver alive.
             if (!left) _log?.WriteLine("statewalk: the driver did not exit after bye; it was ended");
         }
+        _asked.CompleteAdding();
         await _stderrPump.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { });
         _process.Dispose();
     }

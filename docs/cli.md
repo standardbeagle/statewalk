@@ -885,7 +885,7 @@ The text form marks anything the model does not state as `(not stated in the mod
 JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it. Requests: `hello`,
 `reset {fixture}`, `perform {machine, action, instance, actor, role, args, expect}`,
 `advance {machine, action, instance, actor, role, args, expect, clockBy, clockTo}`,
-`observe {machine, instance}`, `save`, `restore {checkpoint, given}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
+`observe {machine, instance}` or `observe {all}`, `save`, `restore {checkpoint, given}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
 `refused` (`code`, `uncoded`), `waiting`, `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
 
@@ -912,6 +912,11 @@ README's "A driver" section has the semantics.
 - **save** and **restore** are sent only to a driver whose hello lists `checkpoint` in `capabilities` and has a `dataFormat`, the format its data is in now, such as the last
   migration. `save` is answered `ok` with `checkpoint`, any JSON from which the driver can put the product's data back. `restore` comes after a reset, with that `checkpoint` and in
   `given` the values the records had (`o1.id`); those of the actors are the new reset's. The records keep their ids. A driver that does neither needs no change.
+- **all** looks at several instances with one request, and is sent only to a driver whose hello lists `observe-all` in `capabilities`:
+  `{"op": "observe", "all": [{"machine": "Order", "instance": "o1", "given": {...}}, ...]}`. The answer is `ok` with `all`: for each instance, in the order asked, what an
+  `observe` of it alone would be answered (`{"result": "ok", "state": "Paid", "fields": {...}, "probe": {...}}`). Another number of answers is a fault. A run looks at every instance after every
+  step and attempt, so this is most of its requests. A DriverKit handler that lists the capability needs nothing more, since `ObserveAllAsync` calls `ObserveAsync` for each; one that can read
+  them with one question to its product overrides it. In a configuration each part is asked as it can be. A driver that does not list it is asked as before.
 - **no surface**: a move marked `surface="api"` is never sent on another adapter (see the README's
   model reference).
 

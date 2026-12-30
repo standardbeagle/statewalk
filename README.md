@@ -279,7 +279,8 @@ model before running it.
 
 A driver is any program that speaks JSON lines on stdin and stdout. It handles these operations:
 
-- `hello`, which reports its adapters and its `capabilities` (`clock` when it can move the system's clock);
+- `hello`, which reports its adapters and its `capabilities` (`clock` when it can move the system's clock,
+  `observe-all` when it can look at every instance in one request);
 - `reset {fixture}`, which answers `unsupported` when the build cannot set up the fixture: the scenario is
   then NOT CHECKED (`fixture-unsupported`), with the reset named;
 - `perform {machine, action, instance, actor, role, args, expect}`;
@@ -288,7 +289,9 @@ A driver is any program that speaks JSON lines on stdin and stdout. It handles t
   only to a driver whose hello lists `clock`; otherwise the step is NOT CHECKED;
 - `observe {machine, instance}`, which answers with a `state` and the instance's data as `fields`. A field
   left out is not checked; every one returned is compared after every step. It may add `probe`, the same instance
-  read inside the product: where the two differ, that is a finding of its own, and the verdict stays.
+  read inside the product: where the two differ, that is a finding of its own, and the verdict stays. A driver that
+  lists `observe-all` gets `observe {all}` instead, with every instance to look at, and answers for each of them at
+  once ([docs/cli.md](docs/cli.md), "Driver protocol"): that is most of a run's requests.
 
 A perform answers in one of five ways:
 

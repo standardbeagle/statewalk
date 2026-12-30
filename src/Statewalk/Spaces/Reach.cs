@@ -71,7 +71,7 @@ public sealed class Reach(Model.Model model)
                 continue;
             }
             _moves.Add((at, MoveKey(a.Step)));
-            var edge = new Edge(Semantics.Take(model, at, a.Step.Action, a.Step.Instance));
+            var edge = Semantics.EdgeOf(model, at, a.Step.Action, a.Step.Instance)!;
             Transitions.Add(TransitionOf(model, edge));
             _states.Add(edge.To);
         }

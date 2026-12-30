@@ -12,7 +12,7 @@ namespace Statewalk.Gen;
 internal sealed class LookAlikes
 {
     /// <summary>The steps to add, and the states they tell apart, in words. Both empty where nothing looks alike, or no step tells.</summary>
-    public sealed record Way(IReadOnlyList<Step> Steps, IReadOnlyList<string> Tells);
+    public sealed record Way(IReadOnlyList<Edge> Steps, IReadOnlyList<string> Tells);
 
     private static readonly Way None = new([], []);
 
@@ -55,18 +55,18 @@ internal sealed class LookAlikes
         var others = Others(end).ToList();
         // Steps that tell one look-alike apart can lead another to the same world, where it is lost: the order that tells most is kept.
         return _ways[end] = Enumerable.Range(0, others.Count).Select(first => Along(end, [others[first], .. others.Where((_, i) => i != first)]))
-            .OrderByDescending(w => w.Tells.Count).ThenBy(w => w.Steps.Count).ThenBy(w => w.Steps.Count(s => !s.Action.Environment)).FirstOrDefault() ?? None;
+            .OrderByDescending(w => w.Tells.Count).ThenBy(w => w.Steps.Count).ThenBy(w => w.Steps.Count(s => !s.Step.Action.Environment)).FirstOrDefault() ?? None;
     }
 
     private Way Along(World at, IReadOnlyList<(World World, string Name)> others)
     {
-        var steps = new List<Step>();
+        var steps = new List<Edge>();
         var tells = new List<string>();
         var left = others.Select(o => (World?)o.World).ToArray();
         for (var i = 0; i < left.Length; i++)
             while (left[i] is { } other && _next.TryGetValue((at, other), out var edge))
             {
-                steps.Add(edge.Step);
+                steps.Add(edge);
                 for (var j = 0; j < left.Length; j++)
                 {
                     if (left[j] is not { } w) continue;

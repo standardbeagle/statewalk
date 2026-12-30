@@ -157,18 +157,8 @@ public sealed class Coverage
 
     public static (IReadOnlyCollection<LocalTransition> Transitions, IReadOnlyCollection<(LocalTransition, LocalTransition)> Pairs, IReadOnlyCollection<string> Refusals) Targets(StateSpace space)
     {
-        var model = space.Model;
-        var transitions = space.LocalTransitions();
-        var outgoing = space.Edges.GroupBy(e => e.From).ToDictionary(g => g.Key, g => g.ToList());
-        var pairs = new HashSet<(LocalTransition, LocalTransition)>();
-        foreach (var e1 in space.Edges)
-        {
-            if (!outgoing.TryGetValue(e1.To, out var nexts)) continue;
-            var t1 = LocalTransition.Of(model, e1);
-            foreach (var e2 in nexts) pairs.Add((t1, LocalTransition.Of(model, e2)));
-        }
-        var refusals = space.States.SelectMany(w => Engine.Refusals.In(model, w)).Select(p => p.Key).ToHashSet();
-        return (transitions, pairs, refusals);
+        var pairs = space.Pairs().Select(p => (LocalTransition.Of(space.Model, p.First), LocalTransition.Of(space.Model, p.Second))).ToHashSet();
+        return (space.LocalTransitions(), pairs, RefusalProbes(space).Select(p => p.Key).ToHashSet());
     }
 
     public string Summary(StateSpace space)
@@ -289,11 +279,11 @@ public sealed class Coverage
 
     /// <summary>Every refusal probe target, one per key, as the model defines it.</summary>
     public static IEnumerable<Probe> RefusalProbes(StateSpace space) =>
-        space.States.SelectMany(w => Engine.Refusals.In(space.Model, w)).GroupBy(p => p.Key).Select(g => g.First());
+        Engine.Refusals.Anywhere(space, waits: false);
 
     /// <summary>Every attempt that has to wait somewhere, one per key, as the model defines it.</summary>
     public static IEnumerable<Probe> WaitProbes(StateSpace space) => space.Model.Actions.Any(a => a.RequiresWaits)
-        ? space.States.SelectMany(w => Engine.Refusals.WaitsIn(space.Model, w)).GroupBy(p => p.Key).Select(g => g.First())
+        ? Engine.Refusals.Anywhere(space, waits: true)
         : [];
 
     public string Json(StateSpace space) => ToJson(space).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });

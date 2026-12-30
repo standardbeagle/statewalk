@@ -979,7 +979,7 @@ public static class Program
             Progress(0);
             driverName = hello.Driver;
             if (workers > 1) o.WriteLine($"{workers} drivers, one scenario each at a time; reported in scenario order");
-            options = options with { Adapter = adapter, Clock = hello.Capabilities?.Contains("clock") == true };
+            options = options with { Adapter = adapter, Clock = hello.Can("clock"), ObserveAll = hello.Can("observe-all") };
             foreach (var r in rounds)
             {
                 if (rounds.Count > 1) o.WriteLine($"pass: {r.Pass}{(r.Scenarios.Count == 0 ? ": no scenario runs with it, so nothing was checked" : "")}");
@@ -1191,11 +1191,11 @@ public static class Program
             var ui = await GreetAsync([drivers.Through(page.Ui)], model.Name, page.Ui.Adapter, ct: stop.Token);
             if (source != null)
             {
-                if (api.Capabilities?.Contains("checkpoint") != true || api.DataFormat == null) throw new FaultException($"the driver of binder '{page.Api.Name}' keeps no checkpoints: its hello has to list the capability 'checkpoint' and name its dataFormat");
+                if (!api.Can("checkpoint") || api.DataFormat == null) throw new FaultException($"the driver of binder '{page.Api.Name}' keeps no checkpoints: its hello has to list the capability 'checkpoint' and name its dataFormat");
                 source = source with { DataFormat = api.DataFormat };
                 if (from != null) Refuse(source);
             }
-            var options = new RunOptions { ConfirmRepro = !a.Has("--no-confirm"), Clock = ui.Capabilities?.Contains("clock") == true };
+            var options = new RunOptions { ConfirmRepro = !a.Has("--no-confirm"), Clock = ui.Can("clock"), ObserveAll = ui.Can("observe-all") || api.Can("observe-all") };
             result = await page.RunAsync(drivers, options, o, from, saving ? source : null, ct: stop.Token);
         }
         stop.Over();
@@ -1281,7 +1281,7 @@ public static class Program
             var played = new Pass(cast, 0, null).On(driver);
             var hello = await GreetAsync([driver], model.Name, adapter, ct: stop.Token);
             driverName = hello.Driver;
-            var options = new RunOptions { Clock = hello.Capabilities?.Contains("clock") == true };
+            var options = new RunOptions { Clock = hello.Can("clock"), ObserveAll = hello.Can("observe-all") };
             foreach (var c in test.Cases)
             {
                 var r = await test.RunAsync(c, played, options, stop.Token);
@@ -1344,7 +1344,7 @@ public static class Program
             try
             {
                 var hello = await GreetAsync([driver], m.Model.Name, m.Adapter, Console.Error, stop.Token);
-                return new StartedDriver(driver, hello.Capabilities?.Contains("clock") == true);
+                return new StartedDriver(driver, hello.Can("clock"), hello.Can("observe-all"));
             }
             catch
             {

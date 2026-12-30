@@ -57,13 +57,10 @@ public sealed class BinderSpace
 
     internal static Dictionary<string, (Edge First, Edge Second)> PairsIn(StateSpace space, Func<Edge, bool>? wanted = null)
     {
-        var edges = space.Edges.Where(e => wanted?.Invoke(e) != false).Select(e => (Edge: e, Of: LocalTransition.Of(space.Model, e))).ToList();
-        var from = edges.ToLookup(e => e.Edge.From);
-        var seen = new HashSet<(LocalTransition, LocalTransition)>();
+        // Whether a step is wanted is a matter of its transition, so the first two that are wanted are the first two of their pair.
         var pairs = new Dictionary<string, (Edge, Edge)>(StringComparer.Ordinal);
-        foreach (var first in edges)
-        foreach (var second in from[first.Edge.To])
-            if (seen.Add((first.Of, second.Of))) pairs.Add(PairKey(first.Of, second.Of), (first.Edge, second.Edge));
+        foreach (var (first, second) in space.Pairs())
+            if (wanted == null || wanted(first) && wanted(second)) pairs.Add(PairKey(LocalTransition.Of(space.Model, first), LocalTransition.Of(space.Model, second)), (first, second));
         return pairs;
     }
 

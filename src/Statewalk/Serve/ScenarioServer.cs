@@ -7,7 +7,7 @@ using Statewalk.Runner;
 namespace Statewalk.Serve;
 
 /// <summary>A driver that said hello, and whether it can move time.</summary>
-public sealed record StartedDriver(IDriver Driver, bool Clock);
+public sealed record StartedDriver(IDriver Driver, bool Clock, bool ObserveAll = false);
 
 /// <summary>
 /// Serves scenarios over testwalk's driver protocol (JSON lines: hello, list, run, bye), so a test runner can list them, pick,
@@ -54,7 +54,7 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
         public ValueTask DisposeAsync() => driver.DisposeAsync();
     }
 
-    private (ServedModel Model, Watched Driver, bool Clock)? _up;
+    private (ServedModel Model, Watched Driver, bool Clock, bool ObserveAll)? _up;
     private string _root = Environment.CurrentDirectory;
 
     /// <summary>The refusals the driver could not attempt that were already told.</summary>
@@ -203,11 +203,11 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
         if (_up == null)
         {
             var started = await start(m);
-            _up = (m, new Watched(started.Driver), started.Clock);
+            _up = (m, new Watched(started.Driver), started.Clock, started.ObserveAll);
         }
         var text = new StringWriter();
         var coverage = new Coverage { Adapter = m.Adapter };
-        var run = options with { Adapter = m.Adapter, Binder = m.Binder, Clock = _up.Value.Clock };
+        var run = options with { Adapter = m.Adapter, Binder = m.Binder, Clock = _up.Value.Clock, ObserveAll = _up.Value.ObserveAll };
         var r = await new ScenarioRunner(m.Model, _up.Value.Driver, run, coverage, text).RunAsync(s.Scenario, ct);
         text.WriteLine(Reports.Text(r));
         foreach (var refusal in coverage.Unsupported.Concat(coverage.WaitsUnsupported).Where(k => _unattempted.Add($"{m.Name}: {k}")).Order(StringComparer.Ordinal))

@@ -134,7 +134,7 @@ public static class SpanningRules
         var walking = new Walks(full.Model, 1, steps);
         return [.. full.Edges, .. Enumerable.Range(1, walks).SelectMany(k => ScenarioText.Walk(full.Model, walking.Walk(k, "walk")))
             .Where(a => a.Attempt.Expect == Runner.Expected.Done)
-            .Select(a => new Edge(Semantics.Take(full.Model, a.At, a.Attempt.Step.Action, a.Attempt.Step.Instance)))];
+            .Select(a => Semantics.EdgeOf(full.Model, a.At, a.Attempt.Step.Action, a.Attempt.Step.Instance)!)];
     }
 
     private static bool Changes(Model.Model model, FieldDef field) =>
