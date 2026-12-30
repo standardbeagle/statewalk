@@ -5,7 +5,7 @@
 import type { HookDriverSpec } from '../driver.ts';
 import type { Host } from '../host.ts';
 import type { NotChecked, Plan } from './plan.ts';
-import { PlanPlayer } from './player.ts';
+import { describePlayFailure, PlanPlayer } from './player.ts';
 import { resultOf, summaryOf, type Fingerprint, type PageResult, type PageSummary, type TimedScenario } from './report.ts';
 
 // Taken at load, before any scenario fakes them.
@@ -47,6 +47,22 @@ export interface PageParts {
   fingerprint: Fingerprint;
 }
 
+/** Whether elements of this page hear of focus and blur. A browser tells them only in the window that has the focus. */
+function hearsFocus(): boolean {
+  window.focus();
+  const probe = document.body.appendChild(document.createElement('input'));
+  let heard = false;
+  probe.onfocus = () => (heard = true);
+  probe.focus();
+  probe.remove();
+  return heard;
+}
+
+const NO_FOCUS: NotChecked = {
+  what: 'what focus and blur do',
+  why: 'this window has no focus, so the browser tells no element of either; a component that waits for one can fail here without a fault',
+};
+
 export function playerPage({ spec, host, plan, fingerprint }: PageParts): StatewalkPage {
   let state: Exclude<Progress, { phase: 'done' }> | { phase: 'done'; result: PageResult } = { phase: 'ready' };
   const names = plan.scenarios.map((s) => s.name);
@@ -57,6 +73,7 @@ export function playerPage({ spec, host, plan, fingerprint }: PageParts): Statew
   };
 
   async function play(indices: number[], only: string | null, walks: boolean): Promise<PageResult> {
+    const deaf = hearsFocus() ? [] : [NO_FOCUS];
     const player = new PlanPlayer(spec, plan, host, { walks });
     const scenarios: TimedScenario[] = [];
     const began = now();
@@ -75,7 +92,7 @@ export function playerPage({ spec, host, plan, fingerprint }: PageParts): Statew
     } finally {
       await player.close();
     }
-    const left: NotChecked[] = only === null ? [] : [{ what: 'every other scenario of the plan', why: `only "${only}" was asked for`, count: names.length - 1 }];
+    const others: NotChecked[] = only === null ? [] : [{ what: 'every other scenario of the plan', why: `only "${only}" was asked for`, count: names.length - 1 }];
     return resultOf({
       fingerprint,
       model: plan.model,
@@ -84,7 +101,7 @@ export function playerPage({ spec, host, plan, fingerprint }: PageParts): Statew
       walks,
       ms: now() - began,
       scenarios,
-      notChecked: [...left, ...plan.notChecked, ...player.unseen()],
+      notChecked: [...deaf, ...others, ...plan.notChecked, ...player.unseen()],
     });
   }
 
@@ -179,14 +196,14 @@ function createView(page: StatewalkPage) {
       if (state.phase === 'broken') return say(`Broke off: ${state.error}`);
       if (state.phase === 'ready') return say('Ready');
       const { result } = state;
-      const { failures, notChecked } = summaryOf(result);
+      const { notChecked } = summaryOf(result);
       const { pass, fail, error, not_checked } = result.counts;
       say(`${result.ok ? 'Passed' : 'Not passed'}: ${pass} passed, ${fail} failed, ${error} errors, ${not_checked} not checked, in ${Math.round(result.ms)} ms`);
       json = document.body.appendChild(Object.assign(document.createElement('script'), { type: 'application/json', id: 'statewalk-result' }));
       json.textContent = JSON.stringify(result);
       report.append(
         el('p', `${result.browser}. ${result.only === null ? 'All scenarios' : `Only "${result.only}"`}, ${result.walks ? 'in walks' : 'each from a fresh mount'}.`),
-        ...section('Failed', failures.map((f) => el('li', f.name, el('pre', f.text)))),
+        ...section('Failed', result.scenarios.filter((s) => s.failure).map((s) => el('li', s.name, el('pre', describePlayFailure(s))))),
         ...section('Not checked', notChecked.map((n) => el('li', `${n.what}: ${n.why}${n.count ? ` (${n.count} scenarios)` : ''}`))),
         el('details', '', el('summary', `Passed (${pass})`), el('ul', '', ...result.scenarios.filter((s) => s.outcome === 'pass').map((s) => el('li', `${s.name} (${s.ms.toFixed(1)} ms)`)))),
       );

@@ -31,9 +31,14 @@ export interface PageResult {
   notChecked: NotChecked[];
 }
 
-/** A result without the names of scenarios that did not fail: a few KB, where the result has hundreds. */
+/** How many failures a summary tells. A fault that breaks everything says the same hundreds of times. */
+const TOLD = 20;
+
+/** A result in a few KB, where the whole has hundreds: without the scenarios that passed, and with the first failures only. */
 export interface PageSummary extends Omit<PageResult, 'schema' | 'scenarios' | 'notChecked'> {
   failures: Array<{ name: string; text: string }>;
+  /** How many more scenarios failed. The result has them. */
+  failuresLeftOut: number;
   notChecked: Array<Omit<NotChecked, 'scenarios'>>;
 }
 
@@ -44,9 +49,11 @@ export function resultOf(run: Omit<PageResult, 'schema' | 'ok' | 'counts'>): Pag
 }
 
 export function summaryOf({ schema: _, scenarios, notChecked, ...rest }: PageResult): PageSummary {
+  const failed = scenarios.filter((s) => s.failure);
   return {
     ...rest,
-    failures: scenarios.filter((s) => s.failure).map((s) => ({ name: s.name, text: describePlayFailure(s) })),
+    failures: failed.slice(0, TOLD).map((s) => ({ name: s.name, text: describePlayFailure(s) })),
+    failuresLeftOut: Math.max(0, failed.length - TOLD),
     notChecked: notChecked.map(({ what, why, count, scenarios: about }) => ({ what, why, count: count ?? about?.length })),
   };
 }

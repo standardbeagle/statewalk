@@ -92,6 +92,25 @@ describe('the page as one file', () => {
     expect(faulty.fingerprint.build).not.toBe(built.fingerprint.build);
   });
 
+  it('says so when the window has no focus, where no element hears of focus or blur', async () => {
+    const { page } = await open(built.html);
+    const scenario = plan.scenarios[0].name;
+    const deaf = (r: PageResult) => r.notChecked.filter((n) => n.what === 'what focus and blur do').length;
+    expect(deaf(await play(page, { scenario }))).toBe(0);
+    // Playwright gives every page the focus and has no way to take it, so here focus does what it does in such a window: nothing.
+    await page.evaluate(() => void (HTMLElement.prototype.focus = () => {}));
+    expect(deaf(await play(page, { scenario }))).toBe(1);
+  });
+
+  it('tells the first failures in the summary and counts the others, which the page shows', async () => {
+    const { html } = await buildPage({ spec, plan, vite: { plugins: [faultyGrid('editor-pushes-row-out')] } });
+    const { page } = await open(html);
+    const summary = await page.evaluate(() => (globalThis as unknown as { statewalk: StatewalkPage }).statewalk.run());
+    expect(summary.ok).toBe(false);
+    expect([summary.failures.length, summary.failures.length + summary.failuresLeftOut]).toEqual([20, summary.counts.fail]);
+    expect(await page.locator('main li pre').count()).toBe(summary.counts.fail);
+  });
+
   it('lists what was not checked, with the reason, and never as passed', async () => {
     const hidden: Plan = structuredClone(plan);
     // A step the binding does not know, as the last one of the first scenario; and a field it never shows.
