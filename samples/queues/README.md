@@ -220,6 +220,8 @@ changes only a rule.
 
 The order promise breaks in a model only (`two-of-one-producer-at-once`). It is not one of the four faults, and the queue has no switch for it.
 
+No call gives up waiting in these models. The `stop` of a put or take is for shutting the whole queue down.
+
 "Room for two" and "three items" are part of the models: what `check` proves, it proves for these numbers. A consumer's death is played: its
 work throws, and its end of the queue reports it. A process that is killed would be noticed by its closed connection.
 

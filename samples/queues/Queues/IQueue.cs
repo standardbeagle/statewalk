@@ -6,7 +6,13 @@ public readonly record struct Item(string Producer, int Number)
     public override string ToString() => $"{Producer}{Number}";
 }
 
-/// <summary>A queue with room for a fixed number of items. Items on their way to a consumer take room until they are consumed.</summary>
+/// <summary>
+/// A queue with room for a fixed number of items. Items on their way to a consumer take room until they are consumed.
+/// <para>
+/// <c>stop</c> is for the end of the whole queue. It is no way to give up one call and go on: the message queue may still deliver an item
+/// to the call that gave up, and nobody would finish with it. The models have no such step.
+/// </para>
+/// </summary>
 public interface IQueue
 {
     /// <summary>Puts an item, and waits while there is no room.</summary>
