@@ -1,4 +1,4 @@
-// The player's core runs in a plain page, so nothing it loads may need Node or Vitest: every import is followed from its two
+// The player's core runs in a plain page, so nothing it loads may need Node or Vitest: every import is followed from its
 // entries, types too, since a page's project type-checks them.
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -24,7 +24,7 @@ function outside(entry: string, read = (file: string) => readFileSync(file, 'utf
 }
 
 describe('the player without Node or Vitest', () => {
-  for (const entry of ['player/player.ts', 'player/page-host.ts']) {
+  for (const entry of ['player/player.ts', 'player/page-host.ts', 'player/app.ts']) {
     it(`${entry} loads only the kit's own files and React's types`, () => {
       expect(outside(join(kit, entry))).toEqual([]);
     });
