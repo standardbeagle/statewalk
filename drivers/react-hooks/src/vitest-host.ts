@@ -27,7 +27,25 @@ export const vitestHost: Host = {
   },
   react: realReact,
   act: (fn) => act(fn),
-  renderHook: (hook, initialProps, wrapper) => renderHook(hook, { initialProps, wrapper }),
+  renderHook(hook, initialProps, wrapper) {
+    // One of its own, gone with the component: renderHook leaves its container in the page until the test ends, and a test here
+    // mounts hundreds of times, each query of the document slower than the last.
+    const container = document.body.appendChild(document.createElement('div'));
+    try {
+      const { result, rerender, unmount } = renderHook(hook, { initialProps, wrapper, container });
+      return {
+        result,
+        rerender,
+        unmount() {
+          unmount();
+          container.remove();
+        },
+      };
+    } catch (e) {
+      container.remove();
+      throw e;
+    }
+  },
 };
 
 /** A session in this Vitest worker. */

@@ -27,7 +27,12 @@ export function renderHookWith<P, R>(
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
   const render = (of: P) => root.render(R.createElement(wrapper, null, R.createElement(Harness, { of })));
-  render(props);
+  try {
+    render(props);
+  } catch (e) {
+    container.remove();
+    throw e;
+  }
   return {
     result,
     rerender: render,

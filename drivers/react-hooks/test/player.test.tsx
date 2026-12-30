@@ -1,7 +1,7 @@
 // The player on small plans written by hand: what each verdict is, and what a long walk changes.
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { defineHookDriver, describePlayFailure, PlanPlayer, playerHost, type Plan } from '../src/index.ts';
+import { defineHookDriver, describePlayFailure, HookSession, PlanPlayer, playerHost, type Plan } from '../src/index.ts';
 
 vi.mock('react', async (importOriginal) => (await import('../src/react-instrument.ts')).instrumentReact(await importOriginal()));
 
@@ -93,4 +93,19 @@ describe('a plan played', () => {
     expect(await kinds({ observe: () => ({ state: 'Mounted', fields: { n: 0 } }) })).toMatchObject({ outcome: 'fail', failure: { kind: 'state-mismatch', at: null } });
     expect(await kinds({ observe: () => { throw new Error('no such cell'); } })).toMatchObject({ outcome: 'error' });
   });
+});
+
+it('leaves nothing on the page, however often either host mounted', async () => {
+  const spec = counter((n) => n + 1, { hook: () => { throw new Error('no'); } });
+  const session = new HookSession(counter((n) => n + 1));
+  const mount = { op: 'perform', machine: 'Counter', action: 'mount', instance: 'c' } as const;
+  for (let i = 0; i < 3; i++) {
+    await session.handle({ op: 'reset' });
+    expect(await session.handle(mount)).toEqual({ result: 'done' });
+  }
+  expect(document.body.children.length).toBe(1);
+  await session.close();
+  await (await player(counter((n) => n + 1), plan(), false)).playAll();
+  await (await player(spec)).playAll();
+  expect(document.body.children.length).toBe(0);
 });

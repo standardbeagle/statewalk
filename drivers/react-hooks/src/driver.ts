@@ -263,7 +263,7 @@ export class HookSession<P = any, R = any, S = any> {
 
   /** Unmounts, restores every patch and the real timers. */
   async close(): Promise<void> {
-    if (this.harness && this.phase === 'Mounted') {
+    if (this.harness && this.phase !== 'Unmounted') {
       try {
         await this.host.act(async () => this.harness!.unmount());
       } catch {
