@@ -40,9 +40,20 @@ public sealed class World : IEquatable<World>
     public World With(int i, string state)
     {
         if (_states[i] == state) return this;
-        var copy = (string[])_states.Clone();
+        var copy = _states.AsSpan().ToArray();
         copy[i] = state;
         return new World(copy, _hash - Hash(i, _states[i]) + Hash(i, state), Facts);
+    }
+
+    /// <summary>The hash of <see cref="With(int, string)"/>, without making that world. For worlds without <see cref="Facts"/>.</summary>
+    internal int HashWith(int i, string state) => (int)(_hash - Hash(i, _states[i]) + Hash(i, state));
+
+    /// <summary>Whether this is what <paramref name="other"/> is with the change. For worlds without <see cref="Facts"/>.</summary>
+    internal bool IsWith(World other, int at, string state)
+    {
+        for (var i = 0; i < _states.Length; i++)
+            if (_states[i] != (i == at ? state : other._states[i])) return false;
+        return true;
     }
 
     public World With(DataValues facts) => new(_states, _hash, facts);

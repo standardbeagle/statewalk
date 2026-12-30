@@ -317,20 +317,28 @@ public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IRe
     public IReadOnlyList<LetDef> Lets { get; init; } = [];
 
     /// <summary>Its states are views of its fields: no step sets one, and each instance is in the one whose condition holds.</summary>
-    public bool IsView => States.Any(s => s.When != null);
+    public bool IsView
+    {
+        get
+        {
+            for (var i = 0; i < States.Count; i++)
+                if (States[i].When != null) return true;
+            return false;
+        }
+    }
 
     /// <summary>False for a name no state has, as when no view or more than one holds.</summary>
     public bool Unborn(string state)
     {
-        foreach (var s in States)
-            if (s.Name == state) return s.Unborn;
+        for (var i = 0; i < States.Count; i++)
+            if (States[i].Name == state) return States[i].Unborn;
         return false;
     }
 
     public StateDef State(string name)
     {
-        foreach (var s in States)
-            if (s.Name == name) return s;
+        for (var i = 0; i < States.Count; i++)
+            if (States[i].Name == name) return States[i];
         throw new InvalidOperationException($"machine '{Name}' has no state '{name}'");
     }
 
@@ -526,8 +534,8 @@ public sealed record Model(
 
     public MachineDef Machine(string name)
     {
-        foreach (var m in Machines)
-            if (m.Name == name) return m;
+        for (var i = 0; i < Machines.Count; i++)
+            if (Machines[i].Name == name) return Machines[i];
         throw new InvalidOperationException($"the model has no machine '{name}'");
     }
 

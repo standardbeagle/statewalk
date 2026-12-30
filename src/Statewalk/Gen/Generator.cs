@@ -81,7 +81,7 @@ public static class Generator
             if (probes.Count == 0) continue;
             sb.AppendLine($"Scenario: refusals when {w.Describe(b.Model)}");
             WritePath(sb, b.Model, b.Space.WayTo(w), b.Binder.CanObserve);
-            WriteProbes(sb, probes);
+            foreach (var p in probes) WriteProbe(sb, p);
             sb.AppendLine();
             count++;
         }
@@ -226,11 +226,18 @@ public static class Generator
         var count = 0;
         foreach (var w in space.States)
         {
-            var probes = Refusals.In(model, w).ToList();
-            if (probes.Count == 0) continue;
-            sb.AppendLine($"Scenario: refusals when {w.Describe(model)}");
-            WritePath(sb, model, space.WayTo(w));
-            WriteProbes(sb, probes);
+            var any = false;
+            foreach (var p in Refusals.In(model, w))
+            {
+                if (!any)
+                {
+                    sb.AppendLine($"Scenario: refusals when {w.Describe(model)}");
+                    WritePath(sb, model, space.WayTo(w));
+                }
+                any = true;
+                WriteProbe(sb, p);
+            }
+            if (!any) continue;
             sb.AppendLine();
             count++;
         }
@@ -260,13 +267,10 @@ public static class Generator
         return seen.Count;
     }
 
-    private static void WriteProbes(StringBuilder sb, IEnumerable<Probe> probes)
+    private static void WriteProbe(StringBuilder sb, Probe p)
     {
-        foreach (var p in probes)
-        {
-            sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}   # forbidden: {p.Reason}");
-            sb.AppendLine("  Expect refused");
-        }
+        sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}   # forbidden: {p.Reason}");
+        sb.AppendLine("  Expect refused");
     }
 
     private static Step WithActor(Model.Model model, Step s) => s.Actor != null ? s : s with { Actor = Semantics.ActorsFor(model, s.Action).First().Name };

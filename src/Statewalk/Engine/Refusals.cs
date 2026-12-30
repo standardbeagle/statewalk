@@ -74,24 +74,35 @@ public static class Refusals
     {
         var model = space.Model;
         // Most attempts are the same few in every world, so they are told apart by themselves before their keys are made.
-        var (met, seen, keys) = (new HashSet<(Step, string)>(), new HashSet<Probe>(ReferenceEqualityComparer.Instance), new HashSet<string>(StringComparer.Ordinal));
+        var (met, seen, keys) = (model.Instances.Select(_ => new List<string>()).ToArray(), new HashSet<Probe>(ReferenceEqualityComparer.Instance), new HashSet<string>(StringComparer.Ordinal));
         foreach (var w in space.States)
-        foreach (var p in Attempts(model, w, met))
+        foreach (var p in Attempts(model, w, BringsNew(w)))
             if (p.Waits == waits && seen.Add(p) && keys.Add(p.Key)) yield return waits ? p : p.In(model, w);
+
+        bool BringsNew(World w)
+        {
+            var any = false;
+            for (var i = 0; i < met.Length; i++)
+            {
+                if (met[i].Contains(w[i])) continue;
+                met[i].Add(w[i]);
+                any = true;
+            }
+            return any;
+        }
     }
 
-    /// <param name="met">The steps and states asked about already, which are left out where what is forbidden depends on nothing else.</param>
-    private static IEnumerable<Probe> Attempts(Model.Model model, World world, HashSet<(Step, string)>? met = null)
+    /// <param name="bringsNew">False when each instance was in its state in some world asked about before: then what depends on nothing else is left out.</param>
+    private static IEnumerable<Probe> Attempts(Model.Model model, World world, bool bringsNew = true)
     {
         foreach (var a in model.BoundActions)
         {
             var action = a.Action;
-            if (action.Environment || action.Follows) continue;
+            if (action.Environment || action.Follows || !bringsNew && a.LooksAtItselfAlone) continue;
             for (var i = 0; i < a.Steps.Length; i++)
             {
                 var (name, state) = (a.Steps[i].Instance, world[a.At[i]]);
                 if (a.Machine.Unborn(state) != action.Creates) continue;
-                if (met != null && a.LooksAtItselfAlone && !met.Add((a.Steps[i], state))) continue;
                 var move = Semantics.MoveIn(model, world, action, name, state);
                 // Of the instances that are not created yet, the first is tried.
                 if (action.Creates && move == null) continue;

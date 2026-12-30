@@ -81,8 +81,21 @@ public static class Semantics
     {
         for (var i = 0; i < model.Instances.Count; i++)
             if (model.Machine(model.Instances[i].Machine) is { IsView: true } m)
-                world = world.With(i, Holding(model, m, world, i) is [var only] ? only : "?");
+                world = world.With(i, TheOne(model, m, world, i) ?? "?");
         return world;
+    }
+
+    private static string? TheOne(Model.Model model, MachineDef m, World world, int i)
+    {
+        var env = new WorldEnv(model, world, null, model.Instances[i].Name);
+        string? only = null;
+        for (var s = 0; s < m.States.Count; s++)
+        {
+            if (!m.States[s].When!.Holds(env)) continue;
+            if (only != null) return null;
+            only = m.States[s].Name;
+        }
+        return only;
     }
 
     private static List<string> Holding(Model.Model model, MachineDef m, World world, int i)
@@ -117,21 +130,20 @@ public static class Semantics
         foreach (var inv in model.Invariants)
         foreach (var subject in inv.Machine == null ? [null] : model.Machine(inv.Machine) is var m ? m.Instances.Where(i => !m.Unborn(world[model.IndexOf(i.Name)])).Select(i => (string?)i.Name) : [])
             if (None(inv.Expr, new WorldEnv(model, world, null, subject))) return $"invariant {inv.Name} reads through a reference that is none";
-        foreach (var declared in model.Actions)
-        foreach (var a in model.Bindings(declared))
-        foreach (var inst in model.Machine(a.Machine).Instances)
+        foreach (var bound in model.BoundActions)
+        for (var i = 0; i < bound.Steps.Length; i++)
         {
-            var unborn = model.Machine(a.Machine).Unborn(world[model.IndexOf(inst.Name)]);
-            if (a.Cases.Count > 0 ? unborn != a.Creates : MoveFor(a, world[model.IndexOf(inst.Name)]) == null) continue;
-            var env = Env(model, world, a, inst.Name);
+            var (a, inst, state) = (bound.Action, bound.Steps[i].Instance, world[bound.At[i]]);
+            if (a.Cases.Count > 0 ? bound.Machine.Unborn(state) != a.Creates : MoveFor(a, state) == null) continue;
+            var env = Env(model, world, a, inst);
             var met = None(a.Requires, env);
             if (!met && a.Requires?.Holds(env) != false)
             {
                 foreach (var c in a.Cases)
                     if (met = None(c.When, env)) break;
                     else if (c.When?.Holds(env) != false) break;
-                if (!met && MoveIn(model, world, a, inst.Name) is { } move)
-                    met = a.DataOps.Concat(move.DataOps).Any(o => None(o.When, env) || o.When?.Holds(env) != false && model.IsFact(model.SlotOf(o.Instance ?? inst.Name, o.Field)) && None(o.Value, env))
+                if (!met && MoveIn(model, world, a, inst, state) is { } move)
+                    met = a.DataOps.Concat(move.DataOps).Any(o => None(o.When, env) || o.When?.Holds(env) != false && model.IsFact(model.SlotOf(o.Instance ?? inst, o.Field)) && None(o.Value, env))
                           || a.Effects.Concat(move.Effects).Any(e => None(e.When, env));
             }
             if (met) return $"{a.Machine}.{a.Name} reads through a reference that is none{(a.Changes.Concat(a.Cases.SelectMany(c => c.Changes)).Any() ? ", or changes through one that is none or names the acting record itself" : "")}";
@@ -173,10 +185,11 @@ public static class Semantics
     /// <summary>The step with its outcome (<see cref="Take"/>); null when the model does not enable it.</summary>
     public static Edge? EdgeOf(Model.Model model, World world, ActionDef action, string instance) => At(model, action, instance) is >= 0 and var i ? EdgeOf(model, world, new Step(action, instance), i) : null;
 
-    private static Edge? EdgeOf(Model.Model model, World world, Step step, int at)
+    private static Edge? EdgeOf(Model.Model model, World world, Step step, int at, KnownWorlds? known = null)
     {
         if (AllowedMove(model, world, step.Action, step.Instance, at) is not { } move) return null;
-        var after = After(model, world, step.Action, step.Instance, at, move);
+        var after = known != null && world.Facts == null && step.Action.Effects.Count == 0 && move.Effects.Count == 0 && known.Find(world, at, move.To) is { } found
+            ? found : After(model, world, step.Action, step.Instance, at, move);
         if (!model.HasFollows) return new Edge(world, step, move, after);
         var taken = new List<Taken> { new(world, step, move, after) };
         var been = new HashSet<World> { after };
@@ -264,13 +277,16 @@ public static class Semantics
     public static IEnumerable<Step> EnabledSteps(Model.Model model, World world) => EdgesFrom(model, world).Select(e => e.Step);
 
     /// <summary>The <see cref="EnabledSteps"/> of a world, each with its outcome.</summary>
-    public static IEnumerable<Edge> EdgesFrom(Model.Model model, World world)
+    public static IEnumerable<Edge> EdgesFrom(Model.Model model, World world) => EdgesFrom(model, world, null);
+
+    /// <param name="known">Worlds found already: a step that leads to one of them is given that one.</param>
+    internal static IEnumerable<Edge> EdgesFrom(Model.Model model, World world, KnownWorlds? known)
     {
         foreach (var a in model.BoundActions)
         {
             if (a.Action.Follows || a.Actors.Length == 0) continue;
             for (var i = 0; i < a.Steps.Length; i++)
-                if (EdgeOf(model, world, a.Steps[i], a.At[i]) is { } edge) yield return edge;
+                if (EdgeOf(model, world, a.Steps[i], a.At[i], known) is { } edge) yield return edge;
         }
     }
 
@@ -356,6 +372,40 @@ public static class Semantics
 public sealed record Violation(string Kind, string Rule, World State, IReadOnlyList<Step> Path);
 
 /// <summary>
+/// The worlds a search has found, each with its number. Most steps lead to one of them, so it can be asked for a world with one
+/// change without making it first.
+/// </summary>
+internal sealed class KnownWorlds
+{
+    private readonly record struct Changed(World World, int At, string State);
+
+    private sealed class Comparer : IEqualityComparer<World>, IAlternateEqualityComparer<Changed, World>
+    {
+        public bool Equals(World? x, World? y) => x is null ? y is null : x.Equals(y);
+
+        public int GetHashCode(World w) => w.GetHashCode();
+
+        public bool Equals(Changed change, World other) => other.IsWith(change.World, change.At, change.State);
+
+        public int GetHashCode(Changed change) => change.World.HashWith(change.At, change.State);
+
+        public World Create(Changed change) => change.World.With(change.At, change.State);
+    }
+
+    private readonly Dictionary<World, int> _numbers = new(new Comparer());
+    private readonly Dictionary<World, int>.AlternateLookup<Changed> _changed;
+
+    public KnownWorlds() => _changed = _numbers.GetAlternateLookup<Changed>();
+
+    public void Add(World world, int number) => _numbers.Add(world, number);
+
+    public bool TryGetValue(World world, out int number) => _numbers.TryGetValue(world, out number);
+
+    /// <summary>The known world that <paramref name="world"/>, which has no facts, is with the change; null when it is not known.</summary>
+    public World? Find(World world, int at, string state) => _changed.TryGetValue(new Changed(world, at, state), out var known, out _) ? known : null;
+}
+
+/// <summary>
 /// The reachable state graph of a model, found breadth-first from the initial world, so the path kept
 /// to every state is a shortest one. Steps are tried in declaration order, so the graph is deterministic.
 /// </summary>
@@ -364,7 +414,7 @@ public sealed class StateSpace
     public const int DefaultLimit = 200_000;
 
     /// <summary>Every world that was found, by its place in <see cref="_found"/>. All that is kept of the graph points to these.</summary>
-    private readonly Dictionary<World, int> _known = [];
+    private readonly KnownWorlds _known = new();
     private readonly List<(World World, Edge? By)> _found = [];
     /// <summary>Where the edges out of each state begin in <see cref="Edges"/>, which has them state after state; and where each edge leads.</summary>
     private readonly List<int> _out = [], _to = [];
@@ -385,7 +435,7 @@ public sealed class StateSpace
     public static StateSpace Explore(Model.Model model, int limit = DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null)
     {
         var space = new StateSpace(model);
-        space._known[model.Initial] = 0;
+        space._known.Add(model.Initial, 0);
         space._found.Add((model.Initial, null));
         var brokenSeen = new HashSet<string>();
         var orders = model.HasFollows ? new FollowOrders(model, limit) : null;
@@ -413,7 +463,7 @@ public sealed class StateSpace
                 continue;
             }
             var any = false;
-            foreach (var edge in Semantics.EdgesFrom(model, w))
+            foreach (var edge in Semantics.EdgesFrom(model, w, space._known))
             {
                 var step = edge.Step;
                 any = true;
@@ -427,7 +477,7 @@ public sealed class StateSpace
                 else if (space._found.Count >= limit) (space.Truncated, to) = (true, -1);
                 else
                 {
-                    space._known[edge.To] = to = space._found.Count;
+                    space._known.Add(edge.To, to = space._found.Count);
                     space._found.Add((edge.To, edge));
                 }
                 space._to.Add(to);
@@ -439,7 +489,7 @@ public sealed class StateSpace
         return space;
     }
 
-    public bool Reachable(World w) => _known.ContainsKey(w);
+    public bool Reachable(World w) => _known.TryGetValue(w, out _);
 
     /// <summary>The shortest path from the initial world to a reachable world.</summary>
     public IReadOnlyList<Step> PathTo(World w) => [.. WayTo(w).Select(e => e.Step)];
@@ -448,7 +498,7 @@ public sealed class StateSpace
     public IReadOnlyList<Edge> WayTo(World w)
     {
         var way = new List<Edge>();
-        for (var by = _known.TryGetValue(w, out var at) ? _found[at].By : null; by != null; by = _found[_known[by.From]].By) way.Add(by);
+        for (var by = _known.TryGetValue(w, out var at) ? _found[at].By : null; by != null; by = _known.TryGetValue(by.From, out at) ? _found[at].By : null) way.Add(by);
         way.Reverse();
         return way;
     }
