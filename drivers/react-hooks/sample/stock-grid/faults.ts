@@ -1,24 +1,28 @@
 /**
  * Faults somebody else chose, one at a time in the grid: the player has to say of every scenario what the main driver says, in
- * Vitest and in a plain page in Chromium, with walks and without. Which faults are caught is written down here, the missed ones too.
+ * Vitest and in the page (bundle.ts) in a browser, with walks and without. Which faults are caught is written down here, the missed ones too.
  * Each part is a test file of its own (faults.N.test.ts), so that they run side by side.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
-import { build } from 'vite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as playwright from 'playwright';
 import faulty from 'virtual:faulty-grids';
-import { PlanPlayer, playerHost, runHookModel, type PlayedPlan } from '../../src/index.ts';
+import { buildPage } from '../../src/bundle.ts';
+import { PlanPlayer, playerHost, runHookModel } from '../../src/index.ts';
 import { planOf } from '../../src/generated.ts';
 import type { Plan } from '../../src/index.ts';
+import type { StatewalkPage } from '../../src/player/app.ts';
+import type { PageResult } from '../../src/player/report.ts';
 import { gridDriver } from './bindings.tsx';
 import { StockGrid } from './StockGrid.tsx';
-import { faultyGrids } from './faulty.ts';
+import { faultyGrid } from './faulty.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const model = join(here, 'stock-grid.kdl');
-const grids = [{ name: 'none', what: 'the grid as it is', StockGrid }, ...faulty];
+const grids = [{ name: 'none', what: 'the grid as it is', layout: false, StockGrid }, ...faulty];
 
 /** The faults no scenario shows, and why. The model was finished before they were chosen, and was not changed for them. */
 const missed: Record<string, string> = {
@@ -28,30 +32,33 @@ const missed: Record<string, string> = {
   'page-clamp-uses-old-state': 'the model has the rule, but gen covers moves and pairs of them, and none empties the page that is shown',
 };
 
+/** The browsers of Playwright to compare with, by name. */
+const browsers = (process.env.PAGE_BROWSERS ?? 'chromium').split(',') as Array<'chromium' | 'firefox' | 'webkit'>;
+
 interface InPage {
-  fresh: Record<string, PlayedPlan>;
-  walks: Record<string, PlayedPlan>;
+  fresh: PageResult;
+  walks: PageResult;
 }
 
-/** Plays every grid in a page that has nothing but the bundle. */
-async function playInChromium(plan: Plan, only: string[]): Promise<InPage> {
-  const built = await build({
-    configFile: false,
-    logLevel: 'error',
-    mode: 'development',
-    define: { 'process.env.NODE_ENV': '"development"' },
-    plugins: [faultyGrids()],
-    build: { write: false, minify: false, lib: { entry: join(here, 'page.tsx'), formats: ['iife'], name: 'stockGrid' } },
-  });
-  const [{ output }] = [built].flat() as Array<{ output: Array<{ code: string }> }>;
-  const browser = await chromium.launch();
+/** Builds the page of a grid and plays it in a browser that has nothing else. */
+async function playInPage(browser: playwright.Browser, plan: Plan, fault: string): Promise<InPage> {
+  const { html } = await buildPage({ spec: join(here, 'page.tsx'), plan, vite: { plugins: fault === 'none' ? [] : [faultyGrid(fault)] } });
+  const dir = mkdtempSync(join(tmpdir(), 'swrh-page-'));
   try {
+    writeFileSync(join(dir, 'page.html'), html);
     const page = await browser.newPage();
-    await page.addScriptTag({ content: output[0].code });
-    const play = (walks: boolean) => page.evaluate(([p, w, o]) => (globalThis as any).playInPage(p, w, o), [plan, walks, only] as const);
-    return { fresh: await play(false), walks: await play(true) };
+    await page.goto(pathToFileURL(join(dir, 'page.html')).href);
+    const play = (walks: boolean) =>
+      page.evaluate(async (w) => {
+        const { statewalk } = globalThis as unknown as { statewalk: StatewalkPage };
+        await statewalk.run({ walks: w });
+        return statewalk.result()!;
+      }, walks);
+    const played = { fresh: await play(false), walks: await play(true) };
+    await page.close();
+    return played;
   } finally {
-    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -66,29 +73,48 @@ const failing = (played: { scenarios: Array<{ outcome: string }> }) => played.sc
 export function compareVerdicts(part: number, parts: number): void {
   const mine = grids.filter((_, i) => i % parts === part);
   let plan: Plan;
-  let inPage: InPage;
+  const open: Array<[string, playwright.Browser]> = [];
   beforeAll(async () => {
     plan = await planOf(process.env.STATEWALK ?? 'statewalk', model);
-    inPage = await playInChromium(plan, mine.map((g) => g.name));
+    for (const name of browsers) open.push([name, await playwright[name].launch()]);
   }, 300_000);
 
   const table: string[] = [];
-  afterAll(() => console.log(`fault: scenarios that fail alone / in walks / only in the walk\n${table.join('\n')}`));
+  afterAll(async () => {
+    for (const [, browser] of open) await browser.close();
+    console.log(`fault: scenarios that fail alone / in walks / only in the walk, and ms for all of them\n${table.join('\n')}`);
+  });
+  const row = (where: string, played: { scenarios: Array<{ outcome: string; failure: { onlyInWalk: boolean } | null }> }, alone: { scenarios: Array<{ outcome: string }> }, ms: number[]) =>
+    table.push(`${where}: ${failing(alone)} / ${failing(played)} / ${played.scenarios.filter((s) => s.failure?.onlyInWalk).length}, ${ms.map(Math.round).join(' / ')} ms`);
 
-  describe.each(mine)('$name: $what', ({ name, StockGrid }) => {
+  describe.each(mine)('$name: $what', ({ name, layout, StockGrid }) => {
     it('gets one verdict from the main driver, the player and the page', async () => {
       const spec = gridDriver(name, StockGrid);
       const main = await runHookModel(spec, { model, confirm: false });
+      const times = [performance.now()];
       const fresh = await new PlanPlayer(spec, plan, await playerHost(), { walks: false }).playAll();
+      times.push(performance.now());
       const walks = await new PlanPlayer(spec, plan, await playerHost()).playAll();
-      table.push(`${name}: ${failing(fresh)} / ${failing(walks)} / ${walks.scenarios.filter((s) => s.failure?.onlyInWalk).length}`);
-      expect({
-        playerAndMainDriver: differing(verdicts(fresh), verdicts(main)),
-        vitestAndPage: differing(verdicts(fresh), verdicts(inPage.fresh[name])),
-        vitestAndPageInWalks: differing(verdicts(walks), verdicts(inPage.walks[name])),
-      }).toEqual({ playerAndMainDriver: [], vitestAndPage: [], vitestAndPageInWalks: [] });
-      const caught = name !== 'none' && !(name in missed);
+      times.push(performance.now());
+      row(`${name} in Vitest`, walks, fresh, [times[1] - times[0], times[2] - times[1]]);
+      expect(differing(verdicts(fresh), verdicts(main))).toEqual([]);
+      const caught = name !== 'none' && !layout && !(name in missed);
       expect({ alone: failing(fresh) > 0, inWalks: failing(walks) > 0 }).toEqual({ alone: caught, inWalks: caught });
+
+      for (const [where, browser] of open) {
+        const page = await playInPage(browser, plan, name);
+        row(`${name} in ${where}`, page.walks, page.fresh, [page.fresh.ms, page.walks.ms]);
+        const alone = differing(verdicts(fresh), verdicts(page.fresh));
+        const inWalks = differing(verdicts(walks), verdicts(page.walks));
+        if (!layout) expect({ where, alone, inWalks }).toEqual({ where, alone: [], inWalks: [] });
+        else {
+          // The one difference there may be: jsdom has no layout, so every scenario passes there, and the page sees the row go.
+          expect(alone.length).toBeGreaterThan(0);
+          expect([...alone, ...inWalks].filter((d) => !d.endsWith(': pass and fail: data-mismatch'))).toEqual([]);
+          const rows = page.fresh.scenarios.flatMap((s) => s.failure?.mismatches ?? []).map((m) => `${m.instance.replace(/^.*\./, '')} ${m.observed}`);
+          expect([...new Set(rows)]).toEqual(['place 0']);
+        }
+      }
     });
   });
 }

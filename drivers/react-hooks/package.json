@@ -9,17 +9,25 @@
     ".": "./src/index.ts"
   },
   "bin": {
-    "statewalk-react-driver": "./cli/statewalk-react-driver.mjs"
+    "statewalk-react-driver": "./cli/statewalk-react-driver.mjs",
+    "statewalk-page": "./cli/statewalk-page.mjs",
+    "statewalk-browserstack": "./cli/browserstack.mjs"
   },
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.page.json"
   },
   "peerDependencies": {
+    "@sinonjs/fake-timers": ">=13",
     "@testing-library/react": ">=14",
     "react": ">=18",
     "react-dom": ">=18",
+    "vite": ">=6",
     "vitest": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "@sinonjs/fake-timers": { "optional": true },
+    "vite": { "optional": true }
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.5.0",
@@ -31,7 +39,7 @@
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.7",
     "jsdom": "31.3.0",
-    "playwright": "1.64.0",
+    "playwright": "1.65.2",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-router": "7.18.8",
