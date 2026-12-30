@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The two queues, built normally: STATEWALK_SEAMS is not defined, so every pause point in them is compiled out, and nothing of
+       Statewalk.Seams is referenced or shipped. Queues.Race compiles the same files with the points kept. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Statewalk.Seams/Statewalk.Seams.csproj" Private="false" />
+  </ItemGroup>
+</Project>

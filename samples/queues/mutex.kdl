@@ -1,0 +1,143 @@
+// The mutex queue inside: each step of a put and of a take, as threads meet between them. A thread locks, looks for room (or an item),
+// writes (or takes), releases the lock and wakes the sleepers; or it finds nothing and goes to sleep. It looks again when it is woken.
+model "mutex-queue"
+fixture "empty-with-room-for-two"
+include "item.kdl"
+
+actor "scheduler" role="scheduler"
+
+machine "Producer" {
+    state "Outside" initial=#true observe="about to lock"
+    state "Locked" observe="has the lock"
+    state "Looked" observe="has looked for room"
+    state "Wrote" observe="its item is in the line, the lock still held"
+    state "Unlocked" observe="released the lock, the sleepers not yet woken"
+    state "Asleep" observe="sleeps until somebody wakes it"
+    state "Done" terminal=#true observe="put all its items"
+    field "holds" type="bool" observe="whether it has the lock"
+    field "saw" one-of="nothing room full"
+    instance "a"
+    instance "b"
+
+    let "left" "count(Item where maker == self and place == unmade)"
+    let "line" "count(Item where place == waiting)"
+
+    action "lock" {
+        requires "not any(Producer where holds) and not any(Consumer where holds)" waits=#true
+        move from="Outside" to="Locked"
+        set "holds" #true
+    }
+    action "look" environment=#true {
+        move from="Locked" to="Looked"
+        set "saw" "if(line < 2, room, full)"
+    }
+    action "write" environment=#true {
+        requires "saw == room"
+        move from="Looked" to="Wrote"
+        set "saw" "nothing"
+        change "Item" where="maker == self and isNext" { set "place" "waiting"; set "ahead" "line"; }
+    }
+    action "release" environment=#true {
+        move from="Wrote" to="Unlocked"
+        set "holds" #false
+    }
+    action "wake" environment=#true {
+        move from="Unlocked" to="Outside"
+        change "Producer" where="state is Asleep" { to "Outside"; }
+        change "Consumer" where="state is Asleep" { to "Outside"; }
+    }
+    action "finishes" follows=#true {
+        requires "left == 0"
+        move from="Outside" to="Done"
+    }
+    // Joining the sleepers and releasing the lock are one step to everybody else, since it joins before it releases.
+    action "sleep" environment=#true {
+        requires "saw == full"
+        move from="Looked" to="Asleep"
+        set "saw" "nothing"
+        set "holds" #false
+    }
+}
+
+machine "Consumer" {
+    state "Outside" initial=#true observe="about to lock"
+    state "Locked" observe="has the lock"
+    state "Looked" observe="has looked for an item"
+    state "Took" observe="its item is out of the line, the lock still held"
+    state "Unlocked" observe="released the lock, the sleepers not yet woken"
+    state "Asleep" terminal=#true observe="sleeps until somebody wakes it"
+    field "holds" type="bool" observe="whether it has the lock"
+    field "saw" one-of="nothing something empty"
+    instance "c"
+    instance "d"
+
+    let "line" "count(Item where place == waiting)"
+
+    action "lock" {
+        requires "not any(Producer where holds) and not any(Consumer where holds)" waits=#true
+        move from="Outside" to="Locked"
+        set "holds" #true
+    }
+    action "look" environment=#true {
+        move from="Locked" to="Looked"
+        set "saw" "if(line > 0, something, empty)"
+    }
+    action "take" environment=#true {
+        requires "saw == something"
+        move from="Looked" to="Took"
+        set "saw" "nothing"
+        change "Item" where="place == waiting and ahead == 0" { set "place" "consumed"; add "times" 1; }
+        change "Item" where="place == waiting and ahead > 0" { add "ahead" -1; }
+    }
+    action "release" environment=#true {
+        move from="Took" to="Unlocked"
+        set "holds" #false
+    }
+    action "wake" environment=#true {
+        move from="Unlocked" to="Outside"
+        change "Producer" where="state is Asleep" { to "Outside"; }
+        change "Consumer" where="state is Asleep" { to "Outside"; }
+    }
+    action "sleep" environment=#true {
+        requires "saw == empty"
+        move from="Looked" to="Asleep"
+        set "saw" "nothing"
+        set "holds" #false
+    }
+}
+
+eventually "every-item-is-consumed-in-the-end" "count(Item where place == consumed) == 3" within=60
+
+// Rules of this design alone.
+invariant "one-thread-holds-the-lock" "count(Producer where holds) + count(Consumer where holds) <= 1"
+invariant "nobody-sleeps-beside-an-item" "any(Consumer where state is Asleep) and any(Item where place == waiting) => any(Producer where state in (Wrote, Unlocked))"
+
+variant "lost-wake-up" expect="every-item-is-consumed-in-the-end nobody-sleeps-beside-an-item" description="a thread releases the lock first and joins the sleepers after it: whoever wakes them in between misses it" {
+    change "Consumer.sleep" "move" from="Looked" to="Leaving"
+    change "Producer.sleep" "move" from="Looked" to="Leaving"
+    add "Consumer" {
+        state "Leaving" observe="released the lock, not yet among the sleepers"
+        action "join" environment=#true { move from="Leaving" to="Asleep"; }
+    }
+    add "Producer" {
+        state "Leaving" observe="released the lock, not yet among the sleepers"
+        action "join" environment=#true { move from="Leaving" to="Asleep"; }
+    }
+}
+
+variant "looks-before-locking" expect="the-capacity-is-kept" description="a producer looks for room before it has the lock, and writes on what it saw then" {
+    remove "Producer.look" "move" from="Locked"
+    add "Producer.look" { move from="Outside" to="Looked"; }
+    remove "Producer.lock" "move" from="Outside"
+    add "Producer.lock" { move from="Looked" to="Locked"; }
+    remove "Producer.write" "move" from="Looked"
+    add "Producer.write" { move from="Locked" to="Wrote"; }
+    remove "Producer.sleep" "move" from="Looked"
+    add "Producer.sleep" { move from="Locked" to="Asleep"; }
+}
+
+// No fault of the queue, but the limit of `eventually`: it assumes nothing about whose turn it is. A consumer that asks again and again,
+// in place of sleeping, can do so for ever while the producer never gets a turn.
+variant "asks-again-and-again" expect="every-item-is-consumed-in-the-end" description="a consumer that finds nothing tries again at once" {
+    change "Consumer.sleep" "move" from="Looked" to="Outside"
+}

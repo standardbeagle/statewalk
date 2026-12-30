@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.11.0 (2026-12-30)
 
+- **A sample of one set of promises over two designs** (`samples/queues`): a queue on a mutex and one on message passing, one model of their outside, a model of the steps inside each, and
+  four faults that break a named promise in the model and, with pause points, in the real code.
 - **`gen` combines unusual values.** For an action with two or more parameters it also writes `combinations.feature`, in which every two values of two parameters are together at least once,
   with at most one value outside its domain per scenario. `--combinations N` (default 200) is the most scenarios per action and `--seed N` says which; `gen` counts what is left out, in its text
   and in `--json`. The other files are as before, and so is all of `gen` for a model whose actions have one parameter at most.

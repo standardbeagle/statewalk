@@ -1,0 +1,55 @@
+// A queue from outside: put, take, full, empty. Two producers put three items into a queue with room for two, and two consumers take
+// them. A put into a full queue and a take from an empty one are held, and go on by themselves once they can.
+// Both queues are driven with this one model; samples/queues/README.md has the commands.
+model "queue"
+fixture "empty-with-room-for-two"
+include "item.kdl"
+
+actor "caller" role="caller"
+
+machine "Producer" {
+    state "Free" initial=#true terminal=#true observe="no put of it is open"
+    state "Held" observe="its put waits for room"
+    instance "a"
+    instance "b"
+
+    let "left" "count(Item where maker == self and place == unmade)"
+    let "line" "count(Item where place == waiting)"
+
+    action "put" environment=#true {
+        requires "self is Free and left > 0"
+        case "line < 2" { change "Item" where="maker == self and isNext" { set "place" "waiting"; set "ahead" "line"; }; }
+        else { to "Held"; }
+    }
+    action "putGoesOn" follows=#true {
+        requires "line < 2"
+        move from="Held" to="Free"
+        change "Item" where="maker == self and isNext" { set "place" "waiting"; set "ahead" "line"; }
+    }
+}
+
+machine "Consumer" {
+    state "Free" initial=#true terminal=#true observe="no take of it is open"
+    state "Held" terminal=#true observe="its take waits for an item"
+    instance "c"
+    instance "d"
+
+    let "line" "count(Item where place == waiting)"
+
+    // One take at a time is held here: which of two gets the next item is not something the queues promise.
+    action "take" environment=#true {
+        requires "self is Free and not any(Consumer where state is Held)"
+        case "line > 0" {
+            change "Item" where="place == waiting and ahead == 0" { set "place" "consumed"; add "times" 1; }
+            change "Item" where="place == waiting and ahead > 0" { add "ahead" -1; }
+        }
+        else { to "Held"; }
+    }
+    action "takeGoesOn" follows=#true {
+        requires "line > 0"
+        move from="Held" to="Free"
+        change "Item" where="place == waiting and ahead == 0" { set "place" "consumed"; add "times" 1; }
+    }
+}
+
+eventually "every-item-is-consumed-in-the-end" "count(Item where place == consumed) == 3" within=60

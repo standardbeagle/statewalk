@@ -318,24 +318,6 @@ public static class Program
         return ExitPass;
     }
 
-    /// <summary>A rule that breaks in <paramref name="State"/>. For an eventually, <paramref name="Way"/> goes on from there without it, and <paramref name="Why"/> says what is wrong with that.</summary>
-    private sealed record Found(string Kind, string Rule, string? Instance, string State, List<string> Path, List<string>? Way = null, string? Why = null);
-
-    /// <summary>What is wrong in a model's reachable worlds, each rule once.</summary>
-    private static List<Found> Violations(Model.Model model, StateSpace space, DataSpace? data)
-    {
-        var violations = space.Violations.Select(v => new Found(v.Kind, v.Rule, null, v.State.Describe(model), v.Path.Select(s => s.ToString()).ToList())).ToList();
-        // A rule that reads data is judged by data exploration, not by the control-only space.
-        if (data != null)
-            violations.AddRange(data.Violations.Where(v => violations.All(x => x.Rule != v.Rule))
-                .Select(v => new Found(v.Kind, v.Rule, v.Instance, DataSpace.Describe(model, v.State), v.Path.Select(s => s.ToString()).ToList())));
-        // Part of the graph says nothing about every way on; a truncated exploration fails by itself.
-        if (!space.Truncated)
-            violations.AddRange(model.Eventually.Select(e => Eventually.Check(space, e)).OfType<Overdue>()
-                .Select(v => new Found("eventually", v.Rule.Name, null, v.From.Describe(model), [.. v.Path.Select(s => s.ToString())], [.. v.Way.Select(s => s.ToString())], v.Why)));
-        return violations;
-    }
-
     private static JsonArray ViolationsJson(IEnumerable<Found> violations) =>
         new(violations.Select(v => (JsonNode?)WithWay(v, new JsonObject
         {
@@ -360,57 +342,46 @@ public static class Program
         if (v.Way != null) o.WriteLine($"  and on without it: {(v.Way.Count == 0 ? "" : string.Join(" → ", v.Way) + ": ")}{v.Why}");
     }
 
-    /// <summary>Explores each variant and holds it to its <c>expect</c>: every rule it names must break. Returns what was found, as JSON.</summary>
+    /// <summary>Explores each variant and holds it to its <c>expect</c>. Returns what was found, as JSON.</summary>
     private static (bool Ok, JsonArray? Json) CheckVariants(string file, Model.Model model, TextWriter o)
     {
         var allOk = true;
         var json = new JsonArray();
         foreach (var def in model.Variants)
         {
-            var variant = LoadModel(file, def.Name);
-            var (space, data) = Explore(variant);
-            var violations = Violations(variant, space, data);
-            bool Expected(string rule, Found v) =>
-                rule == VariantDef.Deadlock ? v.Kind == "deadlock" : v.Kind is "invariant" or "eventually" && v.Rule == rule;
-            var missing = def.Expect.Where(r => !violations.Any(v => Expected(r, v))).ToList();
-            var others = violations.Where(v => !def.Expect.Any(r => Expected(r, v))).Select(v => v.Kind == "deadlock" ? VariantDef.Deadlock : v.Rule).Distinct().ToList();
-            var truncated = space.Truncated || data?.Truncated == true;
-            allOk &= missing.Count == 0;
+            var variant = new VariantCheck(def, Explore(LoadModel(file, def.Name)));
+            var check = variant.Check;
+            allOk &= variant.Ok;
             foreach (var r in def.Expect)
             {
-                if (missing.Contains(r))
+                if (variant.Breaking(r) is not { } v)
                 {
-                    o.WriteLine($"VARIANT {def.Name}: {r} does not break{(truncated ? " within the state limit" : "")}, and it must");
+                    o.WriteLine($"VARIANT {def.Name}: {r} does not break{(check.Truncated ? " within the state limit" : "")}, and it must");
                     continue;
                 }
-                var v = violations.First(x => Expected(r, x));
                 o.WriteLine($"variant {def.Name}: breaks {r}, as expected");
                 WritePath(o, v);
             }
-            if (others.Count > 0) o.WriteLine($"  also breaks: {string.Join(", ", others)}");
+            if (variant.AlsoBreaks.Count > 0) o.WriteLine($"  also breaks: {string.Join(", ", variant.AlsoBreaks)}");
             json.Add(new JsonObject
             {
                 ["name"] = def.Name,
-                ["model"] = variant.Name,
-                ["ok"] = missing.Count == 0,
+                ["model"] = check.Model.Name,
+                ["ok"] = variant.Ok,
                 ["expect"] = Strings(def.Expect),
-                ["missing"] = Strings(missing),
-                ["alsoBreaks"] = Strings(others),
-                ["states"] = space.States.Count,
-                ["truncated"] = truncated,
-                ["violations"] = ViolationsJson(violations),
+                ["missing"] = Strings(variant.Missing),
+                ["alsoBreaks"] = Strings(variant.AlsoBreaks),
+                ["states"] = check.Space.States.Count,
+                ["truncated"] = check.Truncated,
+                ["violations"] = ViolationsJson(check.Violations),
             });
         }
         return (allOk, json);
     }
 
-    /// <summary>The model's states and, when it declares data, those with its data; the terminal is told how many there are so far.</summary>
-    private static (StateSpace Space, DataSpace? Data) Explore(Model.Model model)
-    {
-        void Seen(int states, string what) => _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{what} explored"));
-        var space = StateSpace.Explore(model, seen: n => Seen(n, ""));
-        return (space, model.HasData && !model.Decides ? DataSpace.Explore(model, seen: n => Seen(n, " with data")) : null);
-    }
+    /// <summary>Explores the model; the terminal is told how many states there are so far.</summary>
+    private static ModelCheck Explore(Model.Model model) => ModelCheck.Of(model, (states, withData) =>
+        _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{(withData ? " with data" : "")} explored")));
 
     private static int Check(string[] argv)
     {
@@ -419,7 +390,8 @@ public static class Program
         if (a.Has("--variants") && a.Has("--variant")) throw new UsageException("check takes --variant NAME (that one, as a model) or --variants (all, each against its expect), not both");
         var model = LoadModel(a.Positional[0], a["--variant"]);
         _status = ProgramStatus.Begin($"checking {model.Name}");
-        var (space, data) = Explore(model);
+        var check = Explore(model);
+        var (space, data) = (check.Space, check.Data);
         var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
         Directory.CreateDirectory(outDir);
         var name = TlaExport.ModuleName(model);
@@ -429,10 +401,7 @@ public static class Program
         File.WriteAllText(files[2], MermaidExport.Render(model, space));
         var (t, p, r) = Coverage.Targets(space);
         var pt = Coverage.ParamTargets(model);
-        var warnings = space.UnreachableMoves().Select(u => $"no reachable state enables {u}").ToList();
-        warnings.AddRange(model.Eventually.Where(e => !space.Truncated && space.States.All(w => e.Expr.Holds(model, w))).Select(e => $"eventually '{e.Name}' holds in every reachable state: make it an invariant"));
-        var violations = Violations(model, space, data);
-        var truncated = space.Truncated || data?.Truncated == true;
+        var (warnings, violations, truncated) = (check.Warnings(), check.Violations, check.Truncated);
         var o = Out;
         o.WriteLine($"model {model.Name}: {model.Machines.Count} machines, {model.Instances.Count} instances, {model.Actions.Count()} actions, {model.Invariants.Count} invariants{(model.Eventually.Count > 0 ? $", {model.Eventually.Count} eventually" : "")}, {model.DataSlots.Count} data fields");
         SayKind(model, NothingRan);
@@ -454,7 +423,7 @@ public static class Program
         }
         o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd");
         var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, o) : (Ok: true, Json: (JsonArray?)null);
-        var exit = violations.Count == 0 && !truncated && variants.Ok ? ExitPass : ExitFailures;
+        var exit = check.Ok && variants.Ok ? ExitPass : ExitFailures;
         if (_json)
         {
             var report = new JsonObject

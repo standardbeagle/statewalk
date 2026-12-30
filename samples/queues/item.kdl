@@ -1,0 +1,31 @@
+// What both queues promise, and the one thing the promises speak about: an item. All three models include this file, so there is
+// one text of these promises and nothing to keep in step. "Every item is consumed in the end" is an `eventually`, which an included
+// file cannot hold: it stands in each model, and a test compares the three.
+//
+// Where an item is:
+//   unmade     its producer has not put it yet
+//   waiting    in the queue's line
+//   onItsWay   given to a consumer that has not acknowledged it. The mutex queue never has one: taking is one step under its lock
+//   consumed   for good
+//   lost       put, and in none of those places
+record "Item" {
+    field "place" one-of="unmade waiting onItsWay consumed lost" observe="where the item is"
+    field "times" type="int" bound=2 observe="how often it was consumed"
+    field "ahead" type="int" min=0 max=2 observe="how many items stand before it in the line; 0 when it is not in the line"
+    field "maker" ref="Producer" observe="who puts it"
+    field "after" ref="Item" observe="the item its producer puts before it, or none"
+
+    instance "a1" { set "maker" "a"; }
+    instance "a2" { set "maker" "a"; set "after" "a1"; }
+    instance "b1" { set "maker" "b"; }
+
+    // Its producer's turn has come to it, and it may be given out: the item before it is consumed.
+    let "isNext" "place == unmade and (after == none or after.place != unmade)"
+    let "mayGo" "place == waiting and ahead == 0 and (after == none or after.place == consumed)"
+
+    invariant "nothing-is-lost" "place != lost"
+    invariant "nothing-is-consumed-twice" "times <= 1"
+    invariant "a-producers-items-keep-their-order" "after != none and times > 0 => after.times > 0"
+    // Items on their way count, in both queues: a consumer that dies gives its item back, and there has to be room for it.
+    invariant "the-capacity-is-kept" "count(Item where place in (waiting, onItsWay)) <= 2"
+}
