@@ -103,7 +103,8 @@ Here is what the model language covers:
     machines' effects) never acts, so it may end in any state; mark some of its states `terminal` when only those
     are a proper end, and a lock still held once everyone is done is reported;
   - `unborn`, for an instance the product has not created yet;
-  - `observe-as`, for two model states the product shows the same way;
+  - `observe-as`, for two model states the product shows the same way: a save on its way, and one with another waiting behind it
+    (`state "Queued" observe-as="Pending"`). `gen` then goes on from there until what happens next tells the two apart;
   - `observe="..."`, the contract's sentence for how a person or client sees the state;
   - `when="lock == none and wrong > 0"`, for a state that is a view of the machine's own fields. Then all its states are, no step sets
     one, and `check` proves that every reachable world is in exactly one. A driver may leave the state out of its reply: the fields say it;
@@ -319,6 +320,13 @@ toy one. [testwalk's members sample](https://github.com/standardbeagle/testwalk/
 Python driver that drives a running web app over HTTP. statewalk never
 waits on a timer. Waiting for the product is the driver's job, done on events such as a Playwright wait
 for a state with a deadline.
+
+### A driver answers only from what the product shows
+
+Answer a look from the product: the page, the API's answer, the request that is on its way. Never answer it from the driver's own notes of what it has done.
+Such a driver repeats the model's expectation and passes on the bug: one that counted the saves it had asked for said `Queued` while the product had dropped the second.
+Where the product shows two states the same way, give them the same `observe-as` in the model and answer with that name. The generated scenarios then
+go on to the step that tells them apart.
 
 ### A large driver is a finding about the application
 

@@ -81,7 +81,8 @@ coverage they are not. So a model has a kind. An **application** model is eviden
   declared instance already exists. That world is at the model's capacity, not stuck, and both the BFS and
   the TLA+ export (`AtCapacity`) treat it as an end.
 - **Observation** maps model states to what the product shows (`observe-as`). Two model states that look
-  the same are told apart only by what happens next, which is what the transition pairs exercise.
+  the same are told apart only by what happens next, which is what the transition pairs exercise, and what a
+  generated scenario goes on to where it ends in such a state ("Coverage").
 
 ## Data
 
@@ -188,6 +189,23 @@ only confirms the BFS shortest path plus the failing step; for a failure that de
   an existing instance left it out.
 
 `gen` writes one scenario per transition, per pair, per world that has probes and per parameter value.
+
+**A scenario does not stop where the product could be in another state and look the same.** A second save that waits behind the first and one that
+was dropped look alike until the first is answered, so a scenario that ends there passes on the bug. Where a transition, a pair or an in-domain
+parameter value ends in a state that shares its `observe-as` with others of its machine, `gen` compares the world it ended in with the same
+world with the other state put in, and adds the shortest further steps after which the two differ: in what is observed, or in whether the step is allowed.
+
+- Of steps that tell equally soon, one of the environment comes first. The answer to what is on its way disturbs less than another act of a person,
+  which could repair what it should show.
+- Every instance of the end world counts, not only the one that acted: an effect elsewhere is as hidden.
+- The steps are the model's own, and at a binder those the binder performs, on the machines it observes. A comment in the scenario says which states they tell apart.
+- States that no steps tell apart are left as they are. So are the states of a view, which follow from its fields.
+- Where one way cannot tell all look-alikes apart, the one that tells most is taken, then the shortest, then the one with fewest acts of a person.
+- Whether a field differs is judged from the data of the shortest path to that world, with every parameter at its default.
+- Refusal scenarios stay in the world they probe, and nothing can follow a wait.
+- It rests on the model saying which states look alike. A driver that answers `Queued` from its own list of what was done hides the
+  same bug, and no scenario can show it: `gen` cannot know that the product never said so.
+
 `run` reports which targets the run actually touched. Probes the driver answered `unsupported`, probes with
 no route, allowed steps the driver cannot perform and codes the adapter cannot see are each listed
 separately: they were not checked.
