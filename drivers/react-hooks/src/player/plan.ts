@@ -29,7 +29,9 @@ export interface PlannedScenario {
 export interface NotChecked {
   what: string;
   why: string;
-  /** The scenarios it is about, where it is about some. */
+  /** How many scenarios the plan leaves out for it. */
+  count?: number;
+  /** The scenarios it is about, where it is about some; without them for a file that is left out whole. */
   scenarios?: string[];
 }
 

@@ -585,7 +585,6 @@ public static class Program
         return ExitPass;
     }
 
-    /// <summary>The binder that --binders and --binder name, placed in its file; without --binder the one at each level the model names. Null when neither is given.</summary>
     private static int Plan(string[] argv)
     {
         var a = Args.Parse(argv, ["--out", "--variant"]);
@@ -613,6 +612,7 @@ public static class Program
         return ExitPass;
     }
 
+    /// <summary>The binder that --binders and --binder name, placed in its file; without --binder the one at each level the model names. Null when neither is given.</summary>
     private static IReadOnlyList<(Placement Placement, BinderSpace Binder)>? PlacementsFor(Args a, Model.Model model)
     {
         if (!a.Has("--binders") && !a.Has("--binder")) return null;

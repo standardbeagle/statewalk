@@ -64,16 +64,18 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
             if (Follow(s, name, feature, out var why) is { } played) playable.Add(played);
             else left.Add((name, feature, why!));
         }
+        var features = playable.Select(p => p.Feature).ToHashSet(StringComparer.Ordinal);
         var start = Look(Start);
         var scenarios = new JsonArray([.. InOrder(playable)]);
         var notChecked = new JsonArray();
         void Not(string what, string why) => notChecked.Add(new JsonObject { ["what"] = what, ["why"] = why });
         foreach (var group in left.GroupBy(l => (l.Feature, l.Why)))
-            notChecked.Add(new JsonObject
-            {
-                ["what"] = $"{group.Count()} scenario{(group.Count() == 1 ? "" : "s")} of {group.Key.Feature}", ["why"] = group.Key.Why,
-                ["scenarios"] = new JsonArray([.. group.Select(l => (JsonNode)l.Name)]),
-            });
+        {
+            var o = new JsonObject { ["what"] = $"{group.Count()} scenario{(group.Count() == 1 ? "" : "s")} of {group.Key.Feature}", ["why"] = group.Key.Why, ["count"] = group.Count() };
+            // refusals.feature can hold tens of thousands: a file left out as a whole says enough by its name.
+            if (features.Contains(group.Key.Feature)) o["scenarios"] = new JsonArray([.. group.Select(l => (JsonNode)l.Name)]);
+            notChecked.Add(o);
+        }
         Not("refusals and roles", "the player sends only steps the model allows, so nothing says what the product does with one it forbids, for its state, its values or the role that asks");
         if (model.Levels.Count > 0) Not($"the levels {string.Join(", ", model.Levels)}", "a component test runs none of them and counts as coverage of none; run the model with --binders");
         foreach (var (field, why) in _open) Not(field, why);
@@ -97,7 +99,9 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
 
     private Played? Follow(Scenario s, string name, string feature, out string? why)
     {
-        why = null;
+        why = s.Steps.Any(x => x is ExpectRefusedStep) ? "a step has to be refused, and the player sends only steps the model allows"
+            : s.Steps.Any(x => x is ExpectWaitingStep) ? "a step has to wait, and the player cannot tell a call that waits" : null;
+        if (why != null) return null;
         var walk = new ScenarioWalk(model);
         walk.GoOnFrom(Blank(walk.Data));
         var steps = new List<Sent>();
@@ -108,11 +112,6 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
         {
             foreach (var a in walk.AttemptsOf(s.Steps[k], k + 1 < s.Steps.Count ? s.Steps[k + 1] : null)!)
             {
-                if (a.Expect != Expected.Done)
-                {
-                    why = a.Expect == Expected.Refused ? "a step has to be refused, and the player sends only steps the model allows" : "a step has to wait, and the player cannot tell a call that waits";
-                    break;
-                }
                 var transitions = LocalTransition.All(model, walk.World, a.Step);
                 shows.Add(new Shown([.. transitions.Select(t => t.ToString()), .. a.Step.Action.Params.Select(p => Coverage.ParamKey(a.Step.Action, p, Params.TextOf(a.Step.Action, p, a.Args)))],
                     last == null ? null : $"{last}, then {transitions[0]}"));

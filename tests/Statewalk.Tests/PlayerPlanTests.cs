@@ -116,7 +116,7 @@ public class PlayerPlanTests
         var model = Sample(path);
         var plan = Written(model);
         var planned = plan["scenarios"]!.AsArray().Count;
-        var left = plan["notChecked"]!.AsArray().Sum(n => n!["scenarios"]?.AsArray().Count ?? 0);
+        var left = plan["notChecked"]!.AsArray().Sum(n => (int?)n!["count"] ?? 0);
         Assert.Equal(Generator.Generate(model).Sum(g => g.Scenarios), planned + left);
         Assert.All(plan["notChecked"]!.AsArray(), n => Assert.False(string.IsNullOrWhiteSpace((string?)n!["why"])));
     }
