@@ -425,6 +425,56 @@ public class LookAlikeTests
         Assert.EndsWith("Do answer on save as net\n  Expect save is Pending", Ending(Text(model, "transitions.feature"), "leave save: Pending -> Queued"));
     }
 
+    /// <summary>Two instances are in doubt at the end. Leaving the cell again would tell of the one as soon, but it is an act that could mend the other.</summary>
+    [Fact]
+    public void Of_ways_equally_long_the_one_with_fewest_acts_of_a_person_is_taken()
+    {
+        var model = Models.Load("""
+            model "cell"
+            actor "pat" role="person"
+            actor "net" role="network"
+            machine "Cell" {
+                state "Stored" initial=#true terminal=#true
+                state "Typed" observe-as="Shown"
+                state "Sent" observe-as="Shown"
+                instance "cell"
+                action "type" { move from="Stored" to="Typed"; move from="Sent" to="Typed"; roles "person"; }
+                action "leave" {
+                    move from="Typed" to="Sent"
+                    roles "person"
+                    requires "save is Idle"
+                    effect instance="save" from="Idle" to="Pending"
+                }
+                action "leaveWhileSaving" {
+                    move from="Typed" to="Sent"
+                    roles "person"
+                    requires "save is Pending"
+                    effect instance="save" from="Pending" to="Queued"
+                }
+                action "leaveUntouched" { move from="Sent" to="Sent"; roles "person"; }
+            }
+            machine "Save" {
+                state "Idle" initial=#true terminal=#true
+                state "Pending"
+                state "Queued" observe-as="Pending"
+                instance "save"
+                action "answer" environment=#true {
+                    move from="Pending" to="Idle"
+                    roles "network"
+                    effect instance="cell" from="Sent" to="Stored"
+                }
+                action "answerFirst" environment=#true { move from="Queued" to="Pending"; roles "network"; }
+            }
+            """);
+        Assert.EndsWith("""
+              # goes on, since save is Queued, which looks like Pending; cell is Sent, which looks like Typed
+              Do answerFirst on save as net
+              Expect save is Pending
+              Do answer on save as net
+              Expect save is Idle
+            """.ReplaceLineEndings("\n"), Ending(Text(model, "transitions.feature"), "leaveWhileSaving cell: Typed -> Sent"));
+    }
+
     [Fact]
     public void States_no_step_tells_apart_are_left_as_they_are()
     {

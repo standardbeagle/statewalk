@@ -55,7 +55,7 @@ internal sealed class LookAlikes
         var others = Others(end).ToList();
         // Steps that tell one look-alike apart can lead another to the same world, where it is lost: the order that tells most is kept.
         return _ways[end] = Enumerable.Range(0, others.Count).Select(first => Along(end, [others[first], .. others.Where((_, i) => i != first)]))
-            .OrderByDescending(w => w.Tells.Count).ThenBy(w => w.Steps.Count).FirstOrDefault() ?? None;
+            .OrderByDescending(w => w.Tells.Count).ThenBy(w => w.Steps.Count).ThenBy(w => w.Steps.Count(s => !s.Action.Environment)).FirstOrDefault() ?? None;
     }
 
     private Way Along(World at, IReadOnlyList<(World World, string Name)> others)
