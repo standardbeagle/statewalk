@@ -161,8 +161,10 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
         var after = Semantics.Apply(model, before.World, step.Action, step.Instance)!;
         return Enumerable.Range(0, model.Instances.Count).Any(i =>
         {
-            if (after[i] == before.World[i]) return false;
-            var states = model.MachineOf(model.Instances[i].Name).States;
+            // The states of a view follow from its fields, which are compared: another state would be other data.
+            var machine = model.MachineOf(model.Instances[i].Name);
+            if (machine.IsView || after[i] == before.World[i]) return false;
+            var states = machine.States;
             var look = states.First(s => s.Name == after[i]).ObserveAs;
             return states.Count(s => s.ObserveAs == look) > 1;
         });

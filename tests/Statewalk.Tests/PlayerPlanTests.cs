@@ -146,6 +146,15 @@ public class PlayerPlanTests
     }
 
     [Fact]
+    public void States_that_their_fields_tell_apart_cost_no_mounts()
+    {
+        // The page opens once per mount. Two scenarios show something of that step: the step itself, and typing right after it.
+        var scenarios = Written(Models.Load(Note))["scenarios"]!.AsArray();
+        Assert.Equal([0, 1], Enumerable.Range(0, scenarios.Count).Where(i => scenarios[i]!["join"] == null));
+        Assert.True(scenarios.Count > 5);
+    }
+
+    [Fact]
     public void A_joined_scenario_names_earlier_ones_that_showed_what_it_skips()
     {
         var scenarios = Written(Models.Load(Shelf))["scenarios"]!.AsArray();
@@ -245,6 +254,26 @@ public class PlayerPlanTests
             action "leave" { move from="Queued" to="Sent"; roles "person"; }
             action "drop" { move from="Queued" to="New"; roles "person"; }
             action "back" { move from="Sent" to="New"; roles "person"; }
+        }
+        """;
+
+    /// <summary>A note that is a view of its text: typed and saved look alike, and the field says which it is.</summary>
+    private const string Note = """
+        model "note"
+        actor "pat" role="person"
+        machine "Page" {
+            state "None" unborn=#true
+            state "Open" initial=#true terminal=#true
+            instance "page" initial="None"
+            action "mount" creates=#true { move from="None" to="Open"; roles "person"; }
+        }
+        machine "Note" {
+            field "typed" type="bool" initial=#false
+            state "Typed" when="typed" observe-as="Unmarked"
+            state "Saved" when="not typed" observe-as="Unmarked" terminal=#true
+            instance "n"
+            action "type" { roles "person"; requires "page is Open and not typed" bound=#true; set "typed" #true; }
+            action "save" { roles "person"; requires "page is Open and typed" bound=#true; set "typed" #false; }
         }
         """;
 
