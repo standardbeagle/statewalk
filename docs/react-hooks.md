@@ -138,14 +138,14 @@ of the model. The plan is kept in `node_modules/.cache` like the result of `chec
 - **Each scenario is a Vitest test**, so `-t` runs one and a debugger stops in one.
 - **Tests that follow one another share a mount.** This is a deliberate exception to the rule that tests are independent: the plan
   joins scenarios into long walks on one mounted component. A test that is run alone, or follows a failure, mounts fresh and does
-  all of its own steps. `walks: false` mounts for every scenario.
+  all of its own steps. So does one whose first steps were left to an earlier test that did not pass or was not run. `walks: false` mounts for every scenario.
 - **A failure in a walk is played again alone**, and that is what the test reports. When it passes alone, the test still fails and says
   `only in the long walk`, with every step since the mount: something an earlier step left behind matters. Long walks find faults this way
   that no fresh mount shows.
 - **Tests are not retried**, whatever the project's `retry`: a second try would mount fresh and hide such a failure.
 - **A project's own `afterEach` still runs between tests.** The player does not render through `@testing-library/react`, so its cleanup does
   not unmount a walk, but a hook that empties `document.body` or resets a store the component reads does break one. Use `walks: false` there.
-- **What is not checked is listed** as skipped tests with the reason, and never counts as passed: refusals and roles, waits, levels, values only a run can
+- **What is not checked is listed** as skipped tests with the reason, and never counts as passed: refusals and roles, waits, levels, pairs of values `gen` had no room for, values only a run can
   know, steps the binding answers `unsupported`, fields it never shows. Failures are not made smaller, as `hookModel` does.
 
 `features` plays scenarios you wrote, each one whole. `sample/stock-grid` is the worked example.

@@ -55,6 +55,8 @@ class Stopped extends Error {
     readonly kind: string,
     message: string,
     readonly mismatches: PlayFailure['mismatches'] = [],
+    /** The request the binding does not support. */
+    readonly request?: number,
   ) {
     super(message);
   }
@@ -69,6 +71,13 @@ export class PlanPlayer {
   private sent: string[] = [];
   private resets = 0;
   private readonly everShown = new Set<string>();
+  private readonly passed = new Set<number>();
+  /** The requests the binding has performed at least once: one it answers unsupported later is missing because of the walk. */
+  private readonly performed = new Set<number>();
+  /** The last call that uses the session, and its number: a new one makes an older one that still runs (its test timed out) stop. */
+  private last: Promise<unknown> = Promise.resolve();
+  private call = 0;
+  private running = 0;
   private readonly found = new Map<string, NotChecked & { scenarios: string[] }>();
 
   constructor(
@@ -86,26 +95,46 @@ export class PlanPlayer {
    * Plays one scenario: on from the one before it when that was the last one played and it passed, and from a fresh mount
    * otherwise. What goes wrong on a shared mount is played again alone, and that is the verdict, unless only the walk shows it.
    */
-  async play(index: number): Promise<PlayedScenario> {
+  play(index: number): Promise<PlayedScenario> {
+    return this.next(() => this.playNow(index));
+  }
+
+  private next<T>(use: () => Promise<T>): Promise<T> {
+    const call = ++this.call;
+    const start = () => {
+      this.running = call;
+      return use();
+    };
+    const mine = this.last.then(start);
+    this.last = mine.catch(() => undefined);
+    return mine;
+  }
+
+  private async playNow(index: number): Promise<PlayedScenario> {
     const { steps, join } = this.plan.scenarios[index];
-    const joined = this.walks && join !== undefined && this.endOf === index - 1;
+    const joined = this.walks && join !== undefined && this.endOf === index - 1 && join.needs.every((n) => this.passed.has(n));
     this.endOf = undefined;
     if (!joined) return this.ended(index, joined, await this.run(steps, index, true));
     const inWalk = await this.run([...join.way, ...steps.slice(join.at)], index);
     if (!inWalk) return this.ended(index, joined);
     const walked = this.failureOf(inWalk, true);
     const alone = await this.run(steps, index, true);
-    if (alone || inWalk.outcome === 'not_checked') return this.ended(index, joined, alone);
+    if (alone && (alone.outcome !== 'not_checked' || inWalk.outcome === 'not_checked')) return this.ended(index, joined, alone);
+    // A step on the way here that the binding can never do says nothing about this scenario.
+    if (inWalk.outcome === 'not_checked' && !this.performed.has(inWalk.request!)) return this.ended(index, joined);
     const { name, feature } = this.plan.scenarios[index];
-    return { name, feature, outcome: inWalk.outcome, failure: walked, joined };
+    this.passed.delete(index);
+    return { name, feature, outcome: inWalk.outcome === 'error' ? 'error' : 'fail', failure: walked, joined };
   }
 
   private ended(index: number, joined: boolean, stopped?: Stopped): PlayedScenario {
     const { name, feature } = this.plan.scenarios[index];
     if (!stopped) {
       this.endOf = index;
+      this.passed.add(index);
       return { name, feature, outcome: 'pass', failure: null, joined };
     }
+    this.passed.delete(index);
     if (stopped.outcome !== 'not_checked') return { name, feature, outcome: stopped.outcome, failure: this.failureOf(stopped, false), joined };
     this.note(stopped.kind, stopped.message, name);
     return { name, feature, outcome: 'not_checked', failure: null, why: `${stopped.kind}: ${stopped.message}`, joined };
@@ -126,9 +155,11 @@ export class PlanPlayer {
   }
 
   /** Unmounts the component and puts everything back. */
-  async close(): Promise<void> {
-    this.endOf = undefined;
-    await this.session.close();
+  close(): Promise<void> {
+    return this.next(() => {
+      this.endOf = undefined;
+      return this.session.close();
+    });
   }
 
   private note(what: string, why: string, scenario: string): void {
@@ -153,9 +184,11 @@ export class PlanPlayer {
         this.compare(this.plan.start, 'after reset', scenario);
       }
       for (const step of steps) {
+        if (this.call !== this.running) throw new Error(`${scenario} was given up: another scenario was started before it ended`);
         const { text, request } = this.plan.requests[step.do];
         this.sent.push(text);
-        this.judge(await this.session.handle(request), text, request.op === 'advance');
+        this.judge(await this.session.handle(request), step.do);
+        this.performed.add(step.do);
         this.compare(step.see, `after ${text}`, scenario);
       }
       return undefined;
@@ -165,16 +198,17 @@ export class PlanPlayer {
     }
   }
 
-  private judge(reply: ProtocolReply, step: string, timePasses: boolean): void {
+  private judge(reply: ProtocolReply, at: number): void {
+    const { text: step, request } = this.plan.requests[at];
     const said = `${reply.code ?? ''}${reply.message ? `: ${reply.message}` : ''}`;
     switch (reply.result) {
       case 'done':
         return;
       case 'refused':
-        if (timePasses) throw new Stopped('error', 'driver-fault', `${step}: the binding answered refused to time passing (${said})`);
+        if (request.op === 'advance') throw new Stopped('error', 'driver-fault', `${step}: the binding answered refused to time passing (${said})`);
         throw new Stopped('fail', 'refused-allowed', `the component refused ${step} (${said}), which the model allows`);
       case 'unsupported':
-        throw new Stopped('not_checked', step, `the binding cannot perform it${reply.message ? `: ${reply.message}` : ''}`);
+        throw new Stopped('not_checked', step, `the binding cannot perform it${reply.message ? `: ${reply.message}` : ''}`, [], at);
       default:
         throw new Stopped('error', 'driver-fault', `${step}: ${reply.message ?? reply.result}`);
     }
@@ -214,7 +248,7 @@ export function describePlayFailure(s: PlayedScenario): string {
   const f = s.failure!;
   const lines = [`${f.kind} at ${f.at ?? '(reset)'}: ${f.message}`];
   for (const m of f.mismatches) lines.push(`  ${m.instance}: expected ${m.expected}, observed ${m.observed}`);
-  if (f.onlyInWalk) lines.push('  only in the long walk: played alone from a fresh mount, this scenario passes. Something an earlier step left behind matters.');
+  if (f.onlyInWalk) lines.push('  only in the long walk: played alone from a fresh mount, this scenario does not fail. Something an earlier step left behind matters.');
   else if (s.joined) lines.push('  it fails from a fresh mount too, and this is that path');
   lines.push(`  path from the mount (${f.path.length} steps): ${f.path.join(' -> ')}`);
   return lines.join('\n');

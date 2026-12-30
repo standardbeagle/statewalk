@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Statewalk.Driver;
 using Statewalk.Engine;
+using Statewalk.Gen;
 using Statewalk.Model;
 using Statewalk.Runner;
 using Statewalk.Scenarios;
@@ -30,7 +31,10 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
     /// <summary>A step a player sends, and where the model is after it.</summary>
     private sealed record Sent(Step Step, IReadOnlyDictionary<string, string> Args, DataNode After);
 
-    /// <summary>What the runner would count as covered by a step: its transitions and values, and its pair with the step before.</summary>
+    /// <summary>
+    /// What a step shows: its transitions and values, all its values together, and its pair with the step before. A step that ends in a
+    /// state which looks like another one shows it only with the steps after it, up to one that ends where nothing looks alike.
+    /// </summary>
     private sealed record Shown(IReadOnlyList<string> Own, string? Pair);
 
     private sealed record Played(string Name, string Feature, IReadOnlyList<Sent> Steps, IReadOnlyList<Shown> Shows)
@@ -51,7 +55,8 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
 
     private DataNode Start => new(model.Initial, Blank(model.InitialData));
 
-    public JsonObject Write(IReadOnlyList<ScenarioFile> files)
+    /// <param name="notCombined">What the scenarios leave out of the combined values, where <c>gen</c> made them.</param>
+    public JsonObject Write(IReadOnlyList<ScenarioFile> files, NotCombined? notCombined = null)
     {
         var playable = new List<Played>();
         var left = new List<(string Name, string Feature, string Why)>();
@@ -76,6 +81,7 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
             if (features.Contains(group.Key.Feature)) o["scenarios"] = new JsonArray([.. group.Select(l => (JsonNode)l.Name)]);
             notChecked.Add(o);
         }
+        if (notCombined is { PairsNotReached: > 0 }) Not($"{notCombined.PairsNotReached} pairs of parameter values", "gen made no scenario for them within its budget of combinations");
         Not("refusals and roles", "the player sends only steps the model allows, so nothing says what the product does with one it forbids, for its state, its values or the role that asks");
         if (model.Levels.Count > 0) Not($"the levels {string.Join(", ", model.Levels)}", "a component test runs none of them and counts as coverage of none; run the model with --binders");
         foreach (var (field, why) in _open) Not(field, why);
@@ -106,6 +112,7 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
         walk.GoOnFrom(Blank(walk.Data));
         var steps = new List<Sent>();
         var shows = new List<Shown>();
+        var alike = new List<bool>();
         LocalTransition? last = null;
         if (Breaks(walk.World, walk.Data) is { } atOnce) why = atOnce;
         for (var k = 0; k < s.Steps.Count && why == null; k++)
@@ -113,9 +120,10 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
             foreach (var a in walk.AttemptsOf(s.Steps[k], k + 1 < s.Steps.Count ? s.Steps[k + 1] : null)!)
             {
                 var transitions = LocalTransition.All(model, walk.World, a.Step);
-                shows.Add(new Shown([.. transitions.Select(t => t.ToString()), .. a.Step.Action.Params.Select(p => Coverage.ParamKey(a.Step.Action, p, Params.TextOf(a.Step.Action, p, a.Args)))],
+                shows.Add(new Shown([.. transitions.Select(t => t.ToString()), .. a.Step.Action.Params.Select(p => Coverage.ParamKey(a.Step.Action, p, Params.TextOf(a.Step.Action, p, a.Args))), .. a.Step.Action.Params.Count > 1 ? [PathStep.Of(model, walk.World, a.Step, a.Args, Expected.Done).ToString()] : Array.Empty<string>()],
                     last == null ? null : $"{last}, then {transitions[0]}"));
                 last = transitions[0];
+                alike.Add(LooksLikeAnother(a.Step, walk));
                 walk.Take(a.Step, a.Args, null);
                 walk.GoOnFrom(Blank(walk.Data));
                 steps.Add(new Sent(a.Step, a.Args, new DataNode(walk.World, walk.Data)));
@@ -124,7 +132,16 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
                 break;
             }
         }
-        return why == null ? new Played(name, feature, steps, shows) : null;
+        return why == null ? new Played(name, feature, steps, [.. shows.Select((s, k) => Until(s, k))]) : null;
+
+        Shown Until(Shown s, int k)
+        {
+            var end = k;
+            while (end < steps.Count - 1 && alike[end]) end++;
+            if (end == k) return s;
+            var after = $", seen by {string.Join(", ", shows.Skip(k + 1).Take(end - k).Select(x => x.Own[0]))}";
+            return new Shown([.. s.Own.Select(o => o + after)], s.Pair == null ? null : s.Pair + after);
+        }
     }
 
     /// <summary>A rule the model itself breaks: the runner would report it of a product that does just what the model says.</summary>
@@ -136,6 +153,19 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
             if (Semantics.HasSubject(model, inv, world) && !Semantics.Judged(model, inv, world, data)) _unjudged.Add(inv.Name);
         }
         return null;
+    }
+
+    /// <summary>Whether the state the step brought its instance to is observed as another one too.</summary>
+    private bool LooksLikeAnother(Step step, ScenarioWalk before)
+    {
+        var after = Semantics.Apply(model, before.World, step.Action, step.Instance)!;
+        return Enumerable.Range(0, model.Instances.Count).Any(i =>
+        {
+            if (after[i] == before.World[i]) return false;
+            var states = model.MachineOf(model.Instances[i].Name).States;
+            var look = states.First(s => s.Name == after[i]).ObserveAs;
+            return states.Count(s => s.ObserveAs == look) > 1;
+        });
     }
 
     /// <summary>The data without what only a run can know: a value compared within a tolerance goes on from the one that was seen.</summary>
@@ -153,18 +183,22 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
     /// </summary>
     private IEnumerable<JsonNode> InOrder(List<Played> remaining)
     {
-        var shown = new HashSet<string>(StringComparer.Ordinal);
+        var shown = new Dictionary<string, int>(StringComparer.Ordinal);
+        var number = 0;
         DataNode? here = null;
         while (remaining.Count > 0)
         {
             var (next, at, way) = joined && here is { } from ? Nearest(from, remaining) ?? (remaining[0], 0, null) : (remaining[0], 0, null);
             remaining.Remove(next);
-            foreach (var s in next.Shows) shown.UnionWith(s.Pair == null ? s.Own : [.. s.Own, s.Pair]);
+            var needs = way == null ? [] : next.Shows.Take(at + 1).SelectMany((s, k) => (k < at ? s.Own : []).Concat(s.Pair == null ? [] : [s.Pair])).Select(x => shown[x]).Distinct().Order().ToList();
+            foreach (var s in next.Shows)
+            foreach (var x in s.Pair == null ? s.Own : [.. s.Own, s.Pair]) shown.TryAdd(x, number);
+            number++;
             foreach (var p in remaining)
-                while (p.Skippable + 1 < p.Steps.Count && p.Shows[p.Skippable].Own.All(shown.Contains) && shown.Contains(p.Shows[p.Skippable + 1].Pair!)) p.Skippable++;
+                while (p.Skippable + 1 < p.Steps.Count && p.Shows[p.Skippable].Own.All(shown.ContainsKey) && shown.ContainsKey(p.Shows[p.Skippable + 1].Pair!)) p.Skippable++;
             here = next.At(next.Steps.Count, Start);
             var o = new JsonObject { ["name"] = next.Name, ["feature"] = next.Feature, ["steps"] = Steps(next.Steps) };
-            if (way != null) o["join"] = new JsonObject { ["way"] = Steps(way), ["at"] = at };
+            if (way != null) o["join"] = new JsonObject { ["way"] = Steps(way), ["at"] = at, ["needs"] = new JsonArray([.. needs.Select(n => (JsonNode)n)]) };
             yield return o;
         }
 

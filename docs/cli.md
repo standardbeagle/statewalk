@@ -117,8 +117,9 @@ FAILED  a busy afternoon  (orders.feature, 0.4 s)
 is that player ([react-hooks.md](react-hooks.md), "Playing a plan"). A plan proves nothing by itself; what it leaves out is in its `notChecked`.
 
 - Without scenario files it holds what `gen` writes, in an order where a scenario can go on from the end of the one before it (`join`: the steps that lead there, and the first
-  of its own steps still to play). It is joined only where the model is in the same state with the same data, and only steps whose transitions, pairs and values an earlier
-  scenario showed are left out. The scenarios you name are kept in their order and played whole.
+  of its own steps still to play). It is joined only where the model is in the same state with the same data, and only steps whose transitions, pairs, values and combined values
+  earlier scenarios showed are left out. `needs` are those scenarios by number: when one of them did not pass, the scenario has to be played whole. A step into a state
+  that looks like another one counts as shown only together with the steps after it that tell the two apart. The scenarios you name are kept in their order and played whole.
 - `requests` are the driver protocol's `perform` and `advance`, without `id` and `expect`. `looks` are what every instance has to show, in the order of `instances`. A step names one of each
   by number (`do`, `see`), and `start` is the look after a reset.
 - `notChecked` lists each thing the plan cannot check as `{ what, why, count?, scenarios? }`: scenarios that need a refusal or a wait, roles, the model's levels, and every field whose value

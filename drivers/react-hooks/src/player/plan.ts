@@ -21,8 +21,11 @@ export interface PlannedScenario {
   feature: string;
   /** The whole scenario, from a reset. */
   steps: PlannedStep[];
-  /** How it goes on from where the scenario before it ended: the way there, and the first of its own steps still to play. */
-  join?: { way: PlannedStep[]; at: number };
+  /**
+   * How it goes on from where the scenario before it ended: the way there, the first of its own steps still to play, and the
+   * scenarios that showed the steps before that one. Unless all of those passed, it has to be played whole.
+   */
+  join?: { way: PlannedStep[]; at: number; needs: number[] };
 }
 
 /** Something that was not checked, and why. */

@@ -18,8 +18,8 @@ function plan(over: Partial<Plan> = {}): Plan {
     start: 0,
     scenarios: [
       { name: 'one', feature: 'f', steps: [{ do: 0, see: 1 }, { do: 1, see: 2 }] },
-      { name: 'two', feature: 'f', steps: [{ do: 0, see: 1 }, { do: 1, see: 2 }, { do: 1, see: 3 }], join: { way: [], at: 2 } },
-      { name: 'three', feature: 'f', steps: [{ do: 0, see: 1 }, { do: 1, see: 2 }, { do: 1, see: 3 }, { do: 1, see: 4 }], join: { way: [], at: 3 } },
+      { name: 'two', feature: 'f', steps: [{ do: 0, see: 1 }, { do: 1, see: 2 }, { do: 1, see: 3 }], join: { way: [], at: 2, needs: [0] } },
+      { name: 'three', feature: 'f', steps: [{ do: 0, see: 1 }, { do: 1, see: 2 }, { do: 1, see: 3 }, { do: 1, see: 4 }], join: { way: [], at: 3, needs: [0, 1] } },
     ],
     notChecked: [{ what: 'refusals', why: 'none are sent' }],
     ...over,
@@ -55,7 +55,8 @@ describe('a plan played', () => {
   it('plays a scenario by itself from a fresh mount', async () => {
     const p = await player(counter((n) => n + 1));
     expect(await p.play(2)).toMatchObject({ outcome: 'pass', joined: false });
-    expect(await p.play(1)).toMatchObject({ outcome: 'pass', joined: false });
+    expect(await p.play(0)).toMatchObject({ outcome: 'pass', joined: false });
+    expect(await p.play(1)).toMatchObject({ outcome: 'pass', joined: true });
     expect(await p.play(2)).toMatchObject({ outcome: 'pass', joined: true });
     await p.close();
   });
@@ -74,6 +75,8 @@ describe('a plan played', () => {
     const { ok, scenarios } = await (await player(counter((n, mount) => (n === 1 && mount === 1 ? 5 : n + 1)))).playAll();
     expect(ok).toBe(false);
     expect(scenarios.map((s) => s.outcome)).toEqual(['pass', 'fail', 'pass']);
+    // Its skipped steps were shown by the one that failed, so it is played whole.
+    expect(scenarios[2].joined).toBe(false);
     expect(scenarios[1].failure!.onlyInWalk).toBe(true);
     expect(describePlayFailure(scenarios[1])).toContain('only in the long walk');
   });
@@ -108,4 +111,46 @@ it('leaves nothing on the page, however often either host mounted', async () => 
   await (await player(counter((n) => n + 1), plan(), false)).playAll();
   await (await player(spec)).playAll();
   expect(document.body.children.length).toBe(0);
+});
+
+it('plays a scenario whole when one that showed its first steps did not pass, though the one before it did', async () => {
+  const p = plan();
+  p.scenarios[2].join!.needs = [0];
+  const only = await player(counter((n) => n + 1), p);
+  await only.play(1);
+  expect(await only.play(2)).toMatchObject({ outcome: 'pass', joined: false });
+});
+
+it('fails when the walk, and only the walk, takes a step out of reach', async () => {
+  let performs = 0;
+  const cannot = (whole: boolean) => counter((n) => n + 1, { actions: { add: ({ result }: any) => (++performs === 2 || (whole && performs > 2) ? 'unsupported' : result.add()) } });
+  const lost = await (await player(cannot(false))).playAll();
+  expect(lost.scenarios[1]).toMatchObject({ outcome: 'fail', failure: { onlyInWalk: true } });
+  performs = 0;
+  const both = await (await player(cannot(true))).playAll();
+  expect(both.scenarios[1]).toMatchObject({ outcome: 'not_checked' });
+});
+
+it('does not hold a step on the way against a scenario when the binding can never do it', async () => {
+  const p = plan();
+  p.requests.push({ text: 'wave on c as pat', request: { op: 'perform', machine: 'Counter', action: 'wave', instance: 'c', actor: 'pat', args: {} } });
+  p.scenarios[1].join!.way = [{ do: 2, see: 2 }];
+  const { scenarios } = await (await player(counter((n) => n + 1, { actions: { add: ({ result }: any) => result.add(), wave: () => 'unsupported' } }), p)).playAll();
+  expect(scenarios.map((s) => s.outcome)).toEqual(['pass', 'pass', 'pass']);
+});
+
+it('keeps a failure of the walk that a fresh mount cannot get to check', async () => {
+  let performs = 0;
+  const spec = counter((n) => (n === 1 ? 5 : n + 1), { actions: { add: ({ result }: any) => (++performs > 2 ? 'unsupported' : result.add()) } });
+  expect((await (await player(spec)).playAll()).scenarios[1]).toMatchObject({ outcome: 'fail', failure: { kind: 'data-mismatch' } });
+});
+
+it('stops a scenario whose test was given up before it plays the next', async () => {
+  const p = await player(counter((n) => n + 1));
+  const givenUp = p.play(2);
+  await Promise.resolve();
+  const next = p.play(0);
+  await expect(givenUp).rejects.toThrow('was given up');
+  expect(await next).toMatchObject({ outcome: 'pass' });
+  await p.close();
 });

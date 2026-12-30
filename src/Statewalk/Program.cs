@@ -591,12 +591,13 @@ public static class Program
         if (a.Positional.Count == 0 || a["--out"] is not { } path) throw new UsageException("plan takes one model file, the scenarios to plan (default: what gen writes) and --out FILE");
         var model = LoadModel(a.Positional[0], a["--variant"]);
         var generated = a.Positional.Count == 1;
+        var made = generated ? Generator.Generate(model) : [];
         List<ScenarioFile> files = generated
-            ? [.. Generator.Generate(model).Select(g => ScenarioParser.Parse(g.Text, g.FileName))]
+            ? [.. made.Select(g => ScenarioParser.Parse(g.Text, g.FileName))]
             : [.. Files([.. a.Positional.Skip(1)], "*.feature", "scenario").Select(ScenarioParser.Load)];
         var problems = files.SelectMany(f => f.Scenarios).SelectMany(s => ScenarioParser.Validate(model, s)).ToList();
         if (problems.Count > 0) throw new ScenarioException(problems);
-        var plan = new PlayerPlan(model, joined: generated).Write(files);
+        var plan = new PlayerPlan(model, joined: generated).Write(files, made.Select(g => g.NotCombined).FirstOrDefault(n => n != null));
         File.WriteAllText(path, plan.ToJsonString());
         var (scenarios, notChecked) = (plan["scenarios"]!.AsArray(), plan["notChecked"]!.AsArray());
         var fresh = scenarios.Count(s => s!["join"] == null);

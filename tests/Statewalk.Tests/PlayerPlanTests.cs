@@ -129,6 +129,35 @@ public class PlayerPlanTests
     }
 
     [Fact]
+    public void A_walk_tries_values_together_and_goes_on_until_look_alikes_differ()
+    {
+        var plan = Written(Models.Load(Queue));
+        string Text(JsonNode step) => (string)plan["requests"]![(int)step["do"]!]!["text"]!;
+        var walks = Walks(plan).Select(w => " -> " + string.Join(" -> ", w.Select(Text)) + " -> ").ToList();
+        foreach (var scenario in plan["scenarios"]!.AsArray())
+        {
+            // Every step into Queued, which looks like Sent, with the steps on both sides of it.
+            var steps = StepsOf(scenario!).Select(Text).ToList();
+            for (var k = 0; k < steps.Count; k++)
+                if (steps[k].StartsWith("send", StringComparison.Ordinal))
+                    Assert.Contains(walks, w => w.Contains(" -> " + string.Join(" -> ", steps.Skip(k - 1).Take(3)) + " -> ", StringComparison.Ordinal));
+        }
+        Assert.Contains(walks, w => w.Contains("size=9, wrap=box", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_joined_scenario_names_earlier_ones_that_showed_what_it_skips()
+    {
+        var scenarios = Written(Models.Load(Shelf))["scenarios"]!.AsArray();
+        for (var i = 0; i < scenarios.Count; i++)
+            if (scenarios[i]!["join"] is { } join)
+            {
+                Assert.All(join["needs"]!.AsArray(), n => Assert.InRange((int)n!, 0, i - 1));
+                if ((int)join["at"]! > 0) Assert.NotEmpty(join["needs"]!.AsArray());
+            }
+    }
+
+    [Fact]
     public void A_scenario_somebody_wrote_is_played_whole()
     {
         const string text = "Scenario: a\n  Do open on s as pat\n  Do shut on s as pat\nScenario: b\n  Do open on s as pat\n  Do shut on s as pat\n";
@@ -193,6 +222,31 @@ public class PlayerPlanTests
             Assert.True(row[2]?.ToJsonString() == read?.ToJsonString(), $"{row.ToJsonString()} was read as {read?.ToJsonString() ?? "null"}");
         }
     }
+
+    /// <summary>A parcel is sent, and looks the same whether it left or waits: only what comes next tells.</summary>
+    private const string Queue = """
+        model "queue"
+        actor "pat" role="person"
+        machine "Parcel" {
+            state "New" initial=#true terminal=#true
+            state "Packed" terminal=#true
+            state "Sent" terminal=#true
+            state "Queued" observe-as="Sent" terminal=#true
+            instance "p"
+            action "pack" { move from="New" to="Packed"; roles "person"; }
+            action "unpack" { move from="Packed" to="New"; roles "person"; }
+            action "send" {
+                move from="Packed" to="Queued"
+                move from="New" to="Queued"
+                roles "person"
+                param "size" type="int" min=1 max=9 default=1
+                param "wrap" one-of="none box" default="none"
+            }
+            action "leave" { move from="Queued" to="Sent"; roles "person"; }
+            action "drop" { move from="Queued" to="New"; roles "person"; }
+            action "back" { move from="Sent" to="New"; roles "person"; }
+        }
+        """;
 
     /// <summary>A shelf that opens and shuts, whose weight the driver reports and whose age is compared within a tolerance.</summary>
     private const string Shelf = """

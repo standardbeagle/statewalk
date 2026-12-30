@@ -36,6 +36,10 @@ export async function playerHost(): Promise<Host> {
 }
 
 export function planTests(spec: HookDriverSpec, opts: PlanTestsOptions): void {
+  if (process.env.STATEWALK_DRIVER_SOCKET) {
+    test.skip(`${opts.name ?? basename(opts.model)}: this worker is statewalk's driver, and plays no plan`, () => undefined);
+    return;
+  }
   // One after the other in the plan's order, whatever the project's setting: the tests share a component.
   describe(opts.name ?? `${basename(opts.model)} played`, { concurrent: false, shuffle: false }, async () => {
     const plan = await planOf(opts.statewalk ?? process.env.STATEWALK ?? 'statewalk', resolve(opts.model), opts.features === undefined ? undefined : [opts.features].flat().map((f) => resolve(f)));
