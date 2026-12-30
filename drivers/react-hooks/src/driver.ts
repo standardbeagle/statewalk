@@ -1,10 +1,10 @@
 /**
  * The statewalk driver for a React hook: one session per scenario, answering the JSON-lines protocol
- * (hello, reset, perform, advance, observe, bye) by rendering the hook with renderHook and driving it.
+ * (hello, reset, perform, advance, observe, bye) by rendering the hook and driving it. The clock, act and
+ * rendering come from a host (host.ts), so nothing here needs Node or Vitest.
  */
 import type { ComponentType, ReactNode } from 'react';
-import { vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import type { FakeTimerOptions, Host, RenderedHook } from './host.ts';
 import { ResourceTracker, type OwnCode, type ResourceCounts } from './resources.ts';
 import { Requests, createEmitter, createStore, type DeferredOptions, type Emitter, type Request, type Store } from './requests.ts';
 import { resetTracker, tracker } from './react-instrument.ts';
@@ -18,18 +18,6 @@ const realSetTimeout: (fn: () => void, ms: number) => unknown = globalThis.setTi
 
 /** The most a step moves the fake clock for zero-delay timers: a timer that sets itself again without end stops here. */
 const MAX_ZERO_DELAY_MS = 50;
-
-type ReactModule = typeof import('react');
-let realReact: ReactModule | undefined;
-/** The unmocked React: the kit's own components must never count as the hook's effects. */
-export async function react(): Promise<ReactModule> {
-  if (!realReact) {
-    const mod: any = await vi.importActual('react');
-    realReact = (mod.default ?? mod) as ReactModule;
-    setReact(realReact);
-  }
-  return realReact;
-}
 
 /** Everything the kit gives a spec for one scenario. Fresh on every reset. */
 export interface Kit {
@@ -132,7 +120,7 @@ export interface HookDriverSpec<P = any, R = any, S = any> {
   /** The model's machine whose instance rN is request N. Default 'Request'. */
   requestMachine?: string;
   /** Fake timers for the scenario (default on). Pass options to choose what is faked. */
-  fakeTimers?: boolean | Parameters<typeof vi.useFakeTimers>[0];
+  fakeTimers?: boolean | FakeTimerOptions;
   /** Always mount in StrictMode (the `mount_strict` action does it for one mount). */
   strict?: boolean;
   /** Decides which source files are the code under test, for resource attribution. */
@@ -190,7 +178,7 @@ export class HookSession<P = any, R = any, S = any> {
   private undo: Array<() => void> = [];
   private kit: Kit | undefined;
   private setup: S | undefined;
-  private harness: { rerender(p: P): void; unmount(): void; result: { current: R } } | undefined;
+  private harness: RenderedHook<P, R> | undefined;
   private props: P | undefined;
   private phase: ObserveContext<P, R, S>['phase'] = 'None';
   private error: unknown;
@@ -205,7 +193,10 @@ export class HookSession<P = any, R = any, S = any> {
   private mountCounts = new Map<string, number>();
   private router: RouterHarness | undefined;
 
-  constructor(private readonly spec: HookDriverSpec<P, R, S>) {}
+  constructor(
+    private readonly spec: HookDriverSpec<P, R, S>,
+    private readonly host: Host,
+  ) {}
 
   private get hookMachine(): string {
     return this.spec.hookMachine ?? 'Hook';
@@ -249,7 +240,7 @@ export class HookSession<P = any, R = any, S = any> {
   async close(): Promise<void> {
     if (this.harness && this.phase === 'Mounted') {
       try {
-        await act(async () => this.harness!.unmount());
+        await this.host.act(async () => this.harness!.unmount());
       } catch {
         /* a crashed tree may refuse to unmount: it is going away either way */
       }
@@ -258,7 +249,7 @@ export class HookSession<P = any, R = any, S = any> {
     while (this.undo.length) this.undo.pop()!();
     this.resources?.restore();
     this.resources = undefined;
-    vi.useRealTimers();
+    this.host.clock.restore();
   }
 
   private async reset(): Promise<void> {
@@ -273,7 +264,7 @@ export class HookSession<P = any, R = any, S = any> {
     this.renderCounts = new Map();
     this.mountCounts = new Map();
     if (this.spec.fakeTimers !== false) {
-      vi.useFakeTimers(typeof this.spec.fakeTimers === 'object' ? this.spec.fakeTimers : undefined);
+      this.host.clock.install(typeof this.spec.fakeTimers === 'object' ? this.spec.fakeTimers : undefined);
     }
     this.resources = new ResourceTracker(this.spec.ownCode);
     this.resources.install();
@@ -282,8 +273,15 @@ export class HookSession<P = any, R = any, S = any> {
     this.router = this.spec.router?.({ kit: this.kit, setup: this.setup as S });
   }
 
+  /** The unmocked React: the kit's own components must never count as the hook's effects. */
+  private async react(): Promise<typeof import('react')> {
+    const real = await this.host.react();
+    setReact(real);
+    return real;
+  }
+
   private async makeKit(): Promise<Kit> {
-    const R = await react();
+    const R = await this.react();
     const requests = new Requests(() => session.stepCount);
     const resources = this.resources!;
     const count = (d: 1 | -1) => resources.subscribed(d);
@@ -379,20 +377,20 @@ export class HookSession<P = any, R = any, S = any> {
   private async drain(): Promise<void> {
     for (let i = 0; i < 6; i++) {
       await new Promise<void>((r) => realSetImmediate(r));
-      if (vi.isFakeTimers()) vi.advanceTimersByTime(0);
+      if (this.host.clock.installed()) this.host.clock.advance(0);
     }
     // A zero-delay timer on real timers (TanStack Query tells its observers on one) fires after the immediates above.
-    if (!vi.isFakeTimers()) await new Promise<void>((r) => realSetTimeout(r, 0));
+    if (!this.host.clock.installed()) await new Promise<void>((r) => realSetTimeout(r, 0));
   }
 
   /** What a settle round compares: renders, requests started and timers due. */
   private progress(): string {
-    return `${this.hookCalls}/${this.kit?.requests.all().length ?? 0}/${vi.isFakeTimers() ? vi.getTimerCount() : 0}`;
+    return `${this.hookCalls}/${this.kit?.requests.all().length ?? 0}/${this.host.clock.installed() ? this.host.clock.pending() : 0}`;
   }
 
   private async inAct<T>(fn: () => T | Promise<T>, mayMoveClock = true): Promise<T> {
     let out!: T;
-    await act(async () => {
+    await this.host.act(async () => {
       out = await fn();
       await this.drain();
     });
@@ -403,8 +401,8 @@ export class HookSession<P = any, R = any, S = any> {
     // effect's cleanup may still clear it.
     for (let due = this.nestedLeft(); due.length > 0; due = this.nestedLeft()) {
       this.zeroDelayMs++;
-      await act(async () => {
-        vi.advanceTimersByTime(1);
+      await this.host.act(async () => {
+        this.host.clock.advance(1);
         await this.drain();
       });
       // One that is still there was taken away without clearTimeout.
@@ -416,7 +414,7 @@ export class HookSession<P = any, R = any, S = any> {
 
   /** The zero-delay timers other timers set that are still pending, while this step may move it for them. */
   private nestedLeft(): number[] {
-    if (!vi.isFakeTimers() || vi.getTimerCount() === 0 || this.zeroDelayMs >= MAX_ZERO_DELAY_MS) return [];
+    if (!this.host.clock.installed() || this.host.clock.pending() === 0 || this.zeroDelayMs >= MAX_ZERO_DELAY_MS) return [];
     return this.resources?.pendingNested() ?? [];
   }
 
@@ -425,7 +423,7 @@ export class HookSession<P = any, R = any, S = any> {
     // its effect starts a write. Keep going until two rounds in a row change nothing, so the step's consequences land in it.
     for (let quiet = 0, round = 0; quiet < 2 && round < 20; round++) {
       const before = this.progress();
-      await act(async () => {
+      await this.host.act(async () => {
         await this.drain();
       });
       quiet = this.progress() === before ? quiet + 1 : 0;
@@ -433,7 +431,7 @@ export class HookSession<P = any, R = any, S = any> {
   }
 
   private async mount(props: P, strict: boolean): Promise<void> {
-    const R = await react();
+    const R = await this.react();
     const kit = this.kit!;
     const setup = this.setup as S;
     const session = this;
@@ -470,10 +468,10 @@ export class HookSession<P = any, R = any, S = any> {
     };
     this.props = props;
     await this.inAct(() => {
-      this.harness = renderHook((p: P) => {
+      this.harness = this.host.renderHook((p: P) => {
         this.hookCalls++;
         return this.spec.hook(p, { kit, setup });
-      }, { initialProps: props, wrapper: Wrapper }) as any;
+      }, props, Wrapper);
     });
     if (this.phase !== 'Crashed') this.phase = 'Mounted';
     tracker().phase = 'mounted';
@@ -555,7 +553,7 @@ export class HookSession<P = any, R = any, S = any> {
       }
       case 'tick': {
         const ms = Number(args.ms ?? 0);
-        await this.inAct(() => vi.advanceTimersByTime(ms));
+        await this.inAct(() => this.host.clock.advance(ms));
         return { result: 'done' };
       }
       case 'emit': {
@@ -588,12 +586,12 @@ export class HookSession<P = any, R = any, S = any> {
     else if (req.clockTo) ms = this.spec.clock?.[req.clockTo];
     if (ms === undefined) {
       // An environment action with a bare clock: let every pending timer run.
-      await this.inAct(() => vi.runOnlyPendingTimers());
+      await this.inAct(() => this.host.clock.runPending());
       return { result: 'done' };
     }
     const custom = this.spec.actions?.[req.action ?? ''];
     if (custom) return this.perform({ ...req, op: 'perform', args: { ...(req.args ?? {}), ms } });
-    await this.inAct(() => vi.advanceTimersByTime(ms!));
+    await this.inAct(() => this.host.clock.advance(ms!));
     return { result: 'done' };
   }
 

@@ -20,7 +20,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generatedFeatures, parse, sh } from './generated.ts';
-import { HookSession, type HookDriverSpec, type ProtocolRequest } from './driver.ts';
+import type { HookDriverSpec, ProtocolRequest } from './driver.ts';
+import { HookSession } from './vitest-host.ts';
 
 export interface HookModelOptions {
   /** The model file, relative to the working directory or absolute. */
