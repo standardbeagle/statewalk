@@ -13,8 +13,8 @@ and the rules that must always hold. From it, statewalk can:
 - report a disagreement with the model's shortest path to it, and replay that path once to see whether the
   mismatch recurs.
 
-Nothing about it is probabilistic. Exploration is breadth-first in declaration order, so the same model
-always generates the same scenarios and the same shortest paths.
+Exploration is breadth-first in declaration order, so the same model always generates the same scenarios and the
+same shortest paths. Only a `fuzzed` space draws lots, from a seed that gives the same walks every time.
 
 ## What a model proves
 
@@ -26,6 +26,16 @@ coverage they are not. So a model has a kind. An **application** model is eviden
   the same as one that needs none.
 - Left out, it is `application`. The mistake is then a model that asks for a driver it does not need, not one that quietly counts for nothing.
 - It changes no verdict: the same model has the same states and violations. Which kinds a project requires to be driven is the test runner's rule (testwalk's models tier).
+
+## State spaces
+
+One model cannot be small enough to explore and large enough to be the whole product. A project therefore has several spaces (`spaces.kdl`), and each names what kind of evidence
+it has: `complete`, `partial`, `fuzzed`, `proved` or `concept`. [docs/design/state-spaces.md](docs/design/state-spaces.md) has the reasons and the measurements. In short:
+
+- **The kind is a claim, and the run is held to it.** statewalk says how large a space is and suggests a kind; it never changes one, since a claim that adjusts itself says nothing.
+- **Kinds are not added up.** A proof is about the model and a walk is about the product. One percentage over both would be true of neither.
+- **Scenarios are the common form.** A tour, a walk and a scouted path are all scenarios of the text kind, so one runner judges them, one shrinker makes them smaller, and `run` takes their files.
+- **The home of a rule allows at least what the full models allow.** That is what makes a small model's result count for a large one, so it is checked move by move and not by comparing texts.
 
 ## Model semantics
 
@@ -274,7 +284,7 @@ driver's size is therefore a measure of the application, and `testability` repor
 ## What it does not do (yet)
 
 - **Unbounded data.** Model checking tries boundary values, not every value, and stops at each field's
-  `bound`. A rule that only breaks between the tried values is not found by `check` or TLC (the runner
+  `bound`. Only a `proved` space speaks for every value. A rule that only breaks between the tried values is not found by `check` or TLC (the runner
   still checks every value a scenario uses).
 - **Concurrency.** Steps run one at a time, and two tabs racing is not modelled.
 - **Time.** Only the environment actions and parameters the model declares touch time.

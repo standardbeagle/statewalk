@@ -61,7 +61,7 @@ Before it drives anything, statewalk prints how many states there are and about 
 "at least". It then suggests:
 
 - `complete` when the space is explored to its end and driving it takes 50,000 requests or fewer; `partial` when it takes more; `fuzzed` when it is cut off;
-- a split, when no action, guard or rule connects some machines with the others. The parts add up where the whole multiplies.
+- a split, when a space is too large and no action, guard or rule connects some machines with the others. The parts add up where the whole multiplies.
   With no such split it names the machine that multiplies most.
 
 A suggestion is a line in the report. **The kind is never changed**: what a project claims is a decision, and one that changes by itself is no claim.
@@ -157,6 +157,8 @@ space "orders-scouted" model="orders.kdl" evidence="partial" driver="..." reques
 The path is walked through the driven model, which says what to expect of each step. A path with a step that has no counterpart, or that the driven model does
 not allow on the way, is **reported and not run**.
 
+A variant gives a path where it lets a step through that the scout forbids. One that only changes an amount no guard or case reads forbids nothing, and gives none.
+
 **A scout knows only what its model knows.** So `fuzz=25` percent of the requests (the default; it cannot be 0) go to walks over the whole driven model, and the
 report names the actions no scout step stands for. When the product differs, the report says where that was found. If it was in a walk at an action the scout does
 not have, the scout's model is what should learn it.
@@ -179,15 +181,20 @@ It **fails** when
 - for one of the flows, no variant of the home changes an action of that flow and breaks the rule. Without it nobody has shown that the rule depends on the flow.
 
 **Drift.** Reading the same declarations (an `include` for actions) was the other choice. It would hold the texts together, and a home that has to be smaller cannot
-have the same text. What matters is the direction: the home must allow *everything* the full model allows. Then a rule that holds in the home holds in the full
-model. So each explored move of a spanned space is made in the home, with the acting record and the shared ones as the full model has them. The home must
-allow it with the same result on what they share. A step that touches nothing of the home's is allowed. A state the home does not tell apart is named:
-`state "Order.Paid" as="Placed"`. The home may allow more; that costs a false alarm, never a missed one. Where the full space is cut off the
-report says over how many moves this was looked at.
+have the same text. What matters is the direction: the home must allow *everything* the full model allows. So each explored
+move of a spanned space is made in the home, with the acting record and the shared ones as the full model has them. The home must allow it with the same result on what they share. A step that touches nothing of the home's is allowed. A state the home does not tell apart is named:
+`state "Order.Paid" as="Placed"`. The home may allow more; that costs a false alarm, never a missed one. Where the full space is cut off, its
+first states are not enough: no order of eight has been shipped in the first few thousand. So 200 walks through the full model are looked at too, and the report says over how many moves. The rule itself is judged in every one of those states as well, with what the full model lacks as the home starts it.
+
+The home is still smaller: two orders and a shelf of two stand for eight and six. A rule that breaks only with larger numbers than the home has shows in neither. Where that is a
+worry, the home can be `proved`.
 
 **On the product.** A rule checked in the home holds for the model. When the home is driven, statewalk looks for a passed scenario that acts in every flow
 the rule spans and in which the rule was judged on what the driver observed. Until there is one, the report says **holds for the model only**. This does not fail: it is the
 truth about a design nobody has built yet.
+
+A product that differs in the home need not break the rule: accepting one return too many is not yet a wrong shelf. So after a failure there, the product is taken along the way
+each variant breaks the rule, with the variant saying what to expect. Where the rule then breaks on what is observed, the report names the variant and the way.
 
 ## Not here
 
@@ -196,4 +203,24 @@ truth about a design nobody has built yet.
 
 ## Measured
 
-To be filled in from the sample.
+On `samples/spaces`: ten faults of an order are put back in the driver one at a time, and each is looked for with five seeds, so 50 searches for each way. The scouted way runs the 24 paths the
+scout finds and the driven model has a place for, and then walks. The other runs walks alone, from the same seeds. A budget is in requests, up to the first failure.
+
+| requests | found by scouted paths, then walks | found by walks alone |
+|---|---|---|
+| 100 | 15 | 12 |
+| 200 | 25 | 23 |
+| 400 | 25 | 24 |
+| 800 | 40 | 29 |
+| 1,600 | 42 | 35 |
+| 3,200 | 45 | 41 |
+
+The scouted paths find more at every budget, and most of the difference is what happens at the edge of the shelf:
+
+- Better by far: selling what is not there (31 requests; walks need 151 to 1,901), the last piece promised twice (31; walks miss it in two of five seeds within 6,000), cancelling what has left
+  (441; walks miss it in two of five).
+- Worse: what goes wrong on nearly every path. A cancelled order that puts nothing back takes the scouted way 110 requests and walks 30 to 100. When only a *paid* order does so, it takes 1,590 to 1,690
+  against 70 to 170: the scout knows no payment, so only the walks after its paths find it. That is what the share for walks is for.
+- Neither: an order that leaves unpacked is found in two of five seeds. The scout knows no packing, and it takes a refused attempt in one state of one order.
+
+The scouted paths are the same for every seed, so its 50 searches are not 50 independent ones: they are ten faults, and one scout. `ScoutTests` makes the measurement again on every run.

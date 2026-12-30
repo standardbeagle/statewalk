@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Each state space of a project names its kind of evidence** (`statewalk spaces <spaces.kdl>`): `complete`, `partial`, `fuzzed`, `proved` or `concept`. Each is held to what it claims and reported by
+  kind, with no total over the kinds. A space that claims `complete` and is cut off fails; a large one that claims a kind that fits it does not. `--estimate` says how large each is before
+  a long run, and suggests a kind or a split ([docs/design/state-spaces.md](docs/design/state-spaces.md)).
+- **Seeded fuzzing past the state limit.** Walk K of a seed is the same on every system, so a failure is found again with `--seed N --walk K`. A run that finds nothing says what it did not reach.
+- **Proofs.** The invariants of a `proved` space are checked to be inductive by Apalache in a container, for every value of a parameter and every length of path.
+- **A concept model can scout for the driver**: short paths to where a product is likely to be wrong, each with its reason, in the steps of the driven model.
+- **A rule that spans spaces has one home**, a small model that is held against the full ones move by move, and that breaks in a variant of each flow.
+- `run --requests N` and `--minutes N` are a budget. What it left out is named, in `--json` as `notRun`.
+- `samples/spaces`: a shop with a space of every kind, a scout, a spanning rule, and twelve faults to put back.
+
 ## 1.11.0 (2026-12-30)
 
 - **A sample of one set of promises over two designs** (`samples/queues`): a queue on a mutex and one on message passing, one model of their outside, a model of the steps inside each, and
