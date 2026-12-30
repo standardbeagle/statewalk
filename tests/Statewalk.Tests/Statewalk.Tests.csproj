@@ -15,5 +15,10 @@
     <ProjectReference Include="../../src/Statewalk/Statewalk.csproj" />
     <!-- Started as a process by the binder tests, never loaded. -->
     <ProjectReference Include="../../samples/order/Order.Driver/Order.Driver.csproj" ReferenceOutputAssembly="false" />
+    <!-- Queues is only read from disk and its driver started as a process. The race build is loaded too, for its pause points. -->
+    <ProjectReference Include="../../samples/queues/Queues/Queues.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../samples/queues/Queues.Driver/Queues.Driver.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../samples/queues/Queues.Race/Queues.Race.csproj" />
+    <ProjectReference Include="../../src/Statewalk.Seams/Statewalk.Seams.csproj" />
   </ItemGroup>
 </Project>
