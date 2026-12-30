@@ -93,7 +93,7 @@ async function compile(project: InlineConfig, spec: string): Promise<{ script: s
         sourcemap: false,
         cssCodeSplit: false,
         assetsInlineLimit: Number.MAX_SAFE_INTEGER,
-        lib: { entry: ENTRY, formats: ['iife'], name: 'statewalkPage' },
+        lib: { entry: ENTRY, formats: ['iife'], name: 'statewalkPage', cssFileName: 'page' },
       },
     } satisfies InlineConfig),
   );

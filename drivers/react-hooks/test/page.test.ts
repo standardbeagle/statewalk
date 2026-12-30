@@ -79,7 +79,10 @@ describe('the page as one file', () => {
     expect(result.fingerprint).toEqual(built.fingerprint);
     expect(JSON.parse((await page.locator('#statewalk-result').textContent())!)).toEqual(result);
     for (const print of Object.values(built.fingerprint)) expect(await page.locator('main').textContent()).toContain(print);
-    expect((await page.evaluate(() => (globalThis as unknown as { statewalk: StatewalkPage }).statewalk.run())).fingerprint).toEqual(built.fingerprint);
+    const summary = await page.evaluate(() => (globalThis as unknown as { statewalk: StatewalkPage }).statewalk.run());
+    expect(summary.fingerprint).toEqual(built.fingerprint);
+    // An agent reads it: it does not name each scenario that something was not checked in.
+    expect(JSON.stringify(summary).length).toBeLessThan(5_000);
   });
 
   it('has the same fingerprint when nothing changed, and another build when only the code did', async () => {

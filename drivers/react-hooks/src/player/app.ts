@@ -179,14 +179,15 @@ function createView(page: StatewalkPage) {
       if (state.phase === 'broken') return say(`Broke off: ${state.error}`);
       if (state.phase === 'ready') return say('Ready');
       const { result } = state;
+      const { failures, notChecked } = summaryOf(result);
       const { pass, fail, error, not_checked } = result.counts;
       say(`${result.ok ? 'Passed' : 'Not passed'}: ${pass} passed, ${fail} failed, ${error} errors, ${not_checked} not checked, in ${Math.round(result.ms)} ms`);
       json = document.body.appendChild(Object.assign(document.createElement('script'), { type: 'application/json', id: 'statewalk-result' }));
       json.textContent = JSON.stringify(result);
       report.append(
         el('p', `${result.browser}. ${result.only === null ? 'All scenarios' : `Only "${result.only}"`}, ${result.walks ? 'in walks' : 'each from a fresh mount'}.`),
-        ...section('Failed', summaryOf(result).failures.map((f) => el('li', f.name, el('pre', f.text)))),
-        ...section('Not checked', result.notChecked.map((n) => el('li', `${n.what}: ${n.why}${n.count ?? n.scenarios ? ` (${n.count ?? n.scenarios!.length} scenarios)` : ''}`))),
+        ...section('Failed', failures.map((f) => el('li', f.name, el('pre', f.text)))),
+        ...section('Not checked', notChecked.map((n) => el('li', `${n.what}: ${n.why}${n.count ? ` (${n.count} scenarios)` : ''}`))),
         el('details', '', el('summary', `Passed (${pass})`), el('ul', '', ...result.scenarios.filter((s) => s.outcome === 'pass').map((s) => el('li', `${s.name} (${s.ms.toFixed(1)} ms)`)))),
       );
     },

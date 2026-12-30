@@ -31,9 +31,10 @@ export interface PageResult {
   notChecked: NotChecked[];
 }
 
-/** A result without the scenarios that passed. */
-export interface PageSummary extends Omit<PageResult, 'schema' | 'scenarios'> {
+/** A result without the names of scenarios that did not fail: a few KB, where the result has hundreds. */
+export interface PageSummary extends Omit<PageResult, 'schema' | 'scenarios' | 'notChecked'> {
   failures: Array<{ name: string; text: string }>;
+  notChecked: Array<Omit<NotChecked, 'scenarios'>>;
 }
 
 export function resultOf(run: Omit<PageResult, 'schema' | 'ok' | 'counts'>): PageResult {
@@ -42,6 +43,10 @@ export function resultOf(run: Omit<PageResult, 'schema' | 'ok' | 'counts'>): Pag
   return { schema: 'statewalk.page-result/1', ...run, counts, ok: counts.pass > 0 && counts.fail + counts.error === 0 };
 }
 
-export function summaryOf({ schema: _, scenarios, ...rest }: PageResult): PageSummary {
-  return { ...rest, failures: scenarios.filter((s) => s.failure).map((s) => ({ name: s.name, text: describePlayFailure(s) })) };
+export function summaryOf({ schema: _, scenarios, notChecked, ...rest }: PageResult): PageSummary {
+  return {
+    ...rest,
+    failures: scenarios.filter((s) => s.failure).map((s) => ({ name: s.name, text: describePlayFailure(s) })),
+    notChecked: notChecked.map(({ what, why, count, scenarios: about }) => ({ what, why, count: count ?? about?.length })),
+  };
 }
