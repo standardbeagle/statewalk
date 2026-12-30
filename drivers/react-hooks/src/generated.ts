@@ -1,6 +1,6 @@
 /**
- * What `statewalk check` and `gen` make of a model, kept on disk so that every test and Vitest worker
- * that uses the model shares one result.
+ * What `statewalk check`, `gen` and `plan` make of a model, kept on disk so that every test and Vitest
+ * worker that uses the model shares one result.
  *
  * An entry is a directory named by the hash of all that decides its content, so nothing is ever
  * invalidated: a changed model, included file or statewalk version has another name. It is written
@@ -9,12 +9,14 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import type { Plan } from './player/plan.ts';
 
-/** Part of every entry's name: raise it when the kit runs check or gen differently or stores something else. */
+/** Part of every entry's name: raise it when the kit runs statewalk differently or stores something else. */
 const FORMAT = 1;
 
-/** An entry's result.json: the generated files, by name in its features/, or why there are none. */
+/** An entry's result.json: the files made, by name, or why there are none. */
 type Entry = { files: string[] } | { failure: string };
 
 interface Output {
@@ -104,16 +106,48 @@ async function generate(statewalk: string, model: string, dir: string): Promise<
   return { files: (gen.files as Array<{ path: string }>).map((f) => basename(f.path)) };
 }
 
+/** Runs plan on a model that passes check, writing into `dir`. With `features`, only those files' scenarios. */
+async function writePlan(statewalk: string, model: string, dir: string, features: string[] = []): Promise<Entry> {
+  const planned = parse('plan', await sh(statewalk, ['plan', model, ...features, '--out', join(dir, 'plan.json'), '--json']));
+  if (!planned.ok) throw new Error(`statewalk plan ${basename(model)} failed: ${JSON.stringify(planned)}`);
+  return { files: ['plan.json'] };
+}
+
+const CACHE = join('node_modules', '.cache');
+
 /**
  * The feature files `statewalk gen` writes for a model that `statewalk check` passes, made once and then
- * read from `cache`. Throws what is wrong with the model, each time it is asked. Workers that start at
- * the same moment may each make the result; the first to finish is the one all of them use.
+ * read from `cache`. Throws what is wrong with the model, each time it is asked.
  */
-export async function generatedFeatures(
-  statewalk: string,
-  model: string,
-  cache = resolve('node_modules', '.cache', 'statewalk-react-hooks'),
-): Promise<string[]> {
+export async function generatedFeatures(statewalk: string, model: string, cache = resolve(CACHE, 'statewalk-react-hooks')): Promise<string[]> {
+  const { dir, files } = await kept(statewalk, model, cache, (made) => generate(statewalk, model, made));
+  return files.map((f) => join(dir, 'features', f));
+}
+
+/**
+ * The plan of a model that `statewalk check` passes: of all that `gen` writes, made once and kept, or of the
+ * scenario files named.
+ */
+export async function planOf(statewalk: string, model: string, features?: string[]): Promise<Plan> {
+  await generatedFeatures(statewalk, model);
+  if (!features) {
+    const { dir } = await kept(statewalk, model, resolve(CACHE, 'statewalk-react-hooks-plans'), (made) => writePlan(statewalk, model, made));
+    return JSON.parse(readFileSync(join(dir, 'plan.json'), 'utf8')) as Plan;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'swrh-'));
+  try {
+    await writePlan(statewalk, model, dir, features);
+    return JSON.parse(readFileSync(join(dir, 'plan.json'), 'utf8')) as Plan;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * What `make` writes for a model: the entry's directory and its files, made once and then read from `cache`. Workers that start at the
+ * same moment may each make them; the first to finish is the one all of them use.
+ */
+async function kept(statewalk: string, model: string, cache: string, make: (dir: string) => Promise<Entry>): Promise<{ dir: string; files: string[] }> {
   const version = await versionOf(statewalk);
   for (;;) {
     const key = keyOf(statewalk, version, model);
@@ -122,7 +156,7 @@ export async function generatedFeatures(
       mkdirSync(cache, { recursive: true });
       const aside = mkdtempSync(`${dir}.`);
       try {
-        const made = await generate(statewalk, model, aside);
+        const made = await make(aside);
         // Edited while statewalk read it: this result belongs to neither text for certain.
         if (keyOf(statewalk, version, model) !== key) continue;
         writeFileSync(join(aside, 'result.json'), JSON.stringify(made));
@@ -137,6 +171,6 @@ export async function generatedFeatures(
     }
     const entry = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')) as Entry;
     if ('failure' in entry) throw new Error(entry.failure);
-    return entry.files.map((f) => join(dir, 'features', f));
+    return { dir, files: entry.files };
   }
 }
