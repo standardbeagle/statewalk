@@ -4,17 +4,20 @@
  *
  * An entry is a directory named by the hash of all that decides its content, so nothing is ever
  * invalidated: a changed model, included file or statewalk version has another name. It is written
- * aside and renamed into place, so an entry that exists is complete.
+ * aside and renamed into place, so an entry that exists is complete. The entries used last are kept, `KEPT` of them.
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Plan } from './player/plan.ts';
 
 /** Part of every entry's name: raise it when the kit runs statewalk differently or stores something else. */
 const FORMAT = 1;
+
+/** The most entries a cache holds: many times the models one project runs at once, so an entry in use is never among the oldest. */
+const KEPT = 100;
 
 /** An entry's result.json: the files made, by name, or why there are none. */
 type Entry = { files: string[] } | { failure: string };
@@ -113,6 +116,22 @@ async function writePlan(statewalk: string, model: string, dir: string, features
   return { files: ['plan.json'] };
 }
 
+/** Removes what was used longest ago beyond `KEPT`, and with it what a killed writer left aside. */
+function dropOldest(cache: string): void {
+  const usedAt = (name: string) => statSync(join(cache, name), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  const byUse = readdirSync(cache).map((name) => ({ name, at: usedAt(name) })).sort((a, b) => b.at - a.at);
+  for (const { name } of byUse.slice(KEPT)) {
+    const gone = join(cache, `${name}.gone`);
+    try {
+      renameSync(join(cache, name), gone); // first, so that nobody finds it half removed
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; // another worker removed it
+      throw e;
+    }
+    rmSync(gone, { recursive: true, force: true });
+  }
+}
+
 const CACHE = join('node_modules', '.cache');
 
 /**
@@ -162,6 +181,7 @@ async function kept(statewalk: string, model: string, cache: string, make: (dir:
         writeFileSync(join(aside, 'result.json'), JSON.stringify(made));
         try {
           renameSync(aside, dir);
+          dropOldest(cache);
         } catch (e) {
           if (!existsSync(dir)) throw e; // else another worker was first
         }
@@ -169,6 +189,8 @@ async function kept(statewalk: string, model: string, cache: string, make: (dir:
         rmSync(aside, { recursive: true, force: true });
       }
     }
+    const now = new Date();
+    utimesSync(dir, now, now);
     const entry = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')) as Entry;
     if ('failure' in entry) throw new Error(entry.failure);
     return { dir, files: entry.files };

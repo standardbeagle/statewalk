@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The React hooks kit's caches no longer grow without end.** Each keeps the 100 results used last.
+
 ## 1.11.0 (2026-12-30)
 
 - **A sample of one set of promises over two designs** (`samples/queues`): a queue on a mutex and one on message passing, one model of their outside, a model of the steps inside each, and
