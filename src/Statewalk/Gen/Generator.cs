@@ -61,7 +61,7 @@ public static class Generator
         var count = 0;
         foreach (var e in b.Space.Edges.Where(steps.Contains))
         {
-            var name = LocalTransition.Of(b.Model, e.From, e.Step).ToString();
+            var name = LocalTransition.Of(b.Model, e).ToString();
             sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
             WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)), b.Binder.CanObserve, alike);
             sb.AppendLine();
@@ -182,9 +182,8 @@ public static class Generator
         sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", a.Params.Zip(payload.Values, (p, v) => $"{p.Name}={v}"))}");
         if (payload.Outside == null)
         {
-            var after = Semantics.Apply(model, edge.From, step.Action, step.Instance)!;
-            sb.AppendLine($"  Expect {step.Instance} is {after[model.IndexOf(step.Instance)]}");
-            WriteOn(sb, model, after, alike, observes);
+            sb.AppendLine($"  Expect {step.Instance} is {edge.To[model.IndexOf(step.Instance)]}");
+            WriteOn(sb, model, edge.To, alike, observes);
         }
         else sb.AppendLine($"  Expect refused {payload.Outside.Refusal}");
         sb.AppendLine();
@@ -199,7 +198,7 @@ public static class Generator
         var count = 0;
         foreach (var e in space.Edges)
         {
-            var all = LocalTransition.All(model, e.From, e.Step);
+            var all = LocalTransition.All(model, e.Taken);
             foreach (var t in all.Where(seen.Add))
             {
                 sb.AppendLine($"Scenario: {t}{(t == all[0] ? "" : $", follows {all[0]}")}");
@@ -220,10 +219,10 @@ public static class Generator
         foreach (var e1 in space.Edges)
         {
             if (!outgoing.TryGetValue(e1.To, out var nexts)) continue;
-            var t1 = LocalTransition.Of(model, e1.From, e1.Step);
+            var t1 = LocalTransition.Of(model, e1);
             foreach (var e2 in nexts)
             {
-                var t2 = LocalTransition.Of(model, e2.From, e2.Step);
+                var t2 = LocalTransition.Of(model, e2);
                 if (!seen.Add((t1, t2))) continue;
                 var prefix = PathTo(space, e1.From);
                 sb.AppendLine($"Scenario: {t1}, then {t2}");

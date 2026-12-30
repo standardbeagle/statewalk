@@ -21,11 +21,11 @@ public static class Planner
         while (queue.Count > 0 && seen.Count < limit)
         {
             var w = queue.Dequeue();
-            foreach (var step in Semantics.EnabledSteps(model, w))
+            foreach (var edge in Semantics.EdgesFrom(model, w))
             {
+                var (step, next) = (edge.Step, edge.To);
                 var who = actor ?? Semantics.ActorsFor(model, step.Action).First().Name;
                 if (!Semantics.ActorAllowed(model, step.Action, who)) continue;
-                var next = Semantics.Apply(model, w, step.Action, step.Instance)!;
                 if (!seen.Add(next)) continue;
                 parents[next] = (w, step with { Actor = who });
                 if (goal(next)) return Unwind(parents, start, next);

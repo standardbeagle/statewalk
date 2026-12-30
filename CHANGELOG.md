@@ -11,6 +11,7 @@
 - **A rule that spans spaces has one home**, a small model that is held against the full ones move by move, and that breaks in a variant of each flow.
 - `run --requests N` and `--minutes N` are a budget. What it left out is named, in `--json` as `notRun`.
 - `samples/spaces`: a shop with a space of every kind, a scout, a spanning rule, and twelve faults to put back.
+- **The React hooks kit's caches no longer grow without end.** Each keeps the 100 results used last.
 
 ## 1.11.0 (2026-12-30)
 

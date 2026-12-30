@@ -15,6 +15,11 @@ export interface StockGridProps {
 const PAGE_SIZE = 2;
 /** How long a save may take before the grid says that no answer came. */
 const PATIENCE_MS = 10_000;
+/** In pixels. A row grows to its editor, which is a finger's target. */
+const ROW = 28;
+const EDITOR = 44;
+/** The room a full page of rows takes with its header, kept on a shorter page so that the buttons below stay where they are. */
+const ROOM = (PAGE_SIZE + 1) * ROW;
 
 type Column = 'name' | 'quantity';
 type Filter = 'all' | 'stocked';
@@ -170,49 +175,46 @@ export function StockGrid({ items, save }: StockGridProps) {
           <option value="stocked">In stock</option>
         </select>
       </label>
-      <table>
-        <thead>
-          <tr>
-            <th>Selected</th>
-            {header('name', 'Name')}
-            {header('quantity', 'Quantity')}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ id, name, quantity }) => (
-            <tr key={id} data-row={id}>
-              <td>
-                <input type="checkbox" aria-label={`Select ${name}`} checked={selected.has(id)} onChange={() => dispatch({ type: 'select', id })} />
-              </td>
-              <td>{name}</td>
-              <td>
-                {editing?.id === id ? (
-                  <input
-                    aria-label={`Quantity of ${name}`}
-                    value={editing.draft}
-                    onChange={(e) => dispatch({ type: 'draft', text: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') commit();
-                      if (e.key === 'Escape') dispatch({ type: 'close' });
-                    }}
-                  />
-                ) : (
-                  <button aria-label={`Edit ${name}`} onClick={() => dispatch({ type: 'edit', id })}>
-                    {quantity}
-                  </button>
-                )}
-              </td>
+      <div style={{ minHeight: ROOM }}>
+        <table style={{ borderCollapse: 'collapse' }}>
+          <thead>
+            <tr style={{ height: ROW }}>
+              <th>Selected</th>
+              {header('name', 'Name')}
+              {header('quantity', 'Quantity')}
             </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr>
-            <td colSpan={3} data-total>
-              {state.items.reduce((sum, item) => sum + item.quantity, 0)}
-            </td>
-          </tr>
-        </tfoot>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map(({ id, name, quantity }) => (
+              <tr key={id} data-row={id} style={{ height: ROW }}>
+                <td>
+                  <input type="checkbox" aria-label={`Select ${name}`} checked={selected.has(id)} onChange={() => dispatch({ type: 'select', id })} />
+                </td>
+                <td>{name}</td>
+                <td>
+                  {editing?.id === id ? (
+                    <input
+                      aria-label={`Quantity of ${name}`}
+                      style={{ height: EDITOR, boxSizing: 'border-box' }}
+                      value={editing.draft}
+                      onChange={(e) => dispatch({ type: 'draft', text: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commit();
+                        if (e.key === 'Escape') dispatch({ type: 'close' });
+                      }}
+                    />
+                  ) : (
+                    <button aria-label={`Edit ${name}`} onClick={() => dispatch({ type: 'edit', id })}>
+                      {quantity}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p data-total>{state.items.reduce((sum, item) => sum + item.quantity, 0)}</p>
       <nav aria-label="Pages">
         <button aria-label="Previous page" disabled={state.page === 1} onClick={() => dispatch({ type: 'turn', to: state.page - 1 })} />
         <span>
