@@ -61,8 +61,10 @@ sealed class QueueDriver(string name, Func<CancellationToken, IQueue> open) : ID
     private bool IsSettled()
     {
         if (_calls.Values.FirstOrDefault(c => c.IsFaulted) is { } broken) broken.GetAwaiter().GetResult();
+        // Counted before the look, so that the look sees all that an ended call did.
+        var open = _calls.Values.Count(c => !c.IsCompleted);
         var queue = _queue.Look();
-        return !queue.Busy && _calls.Values.Count(c => !c.IsCompleted) == queue.Held;
+        return !queue.Busy && open == queue.Held;
     }
 
     public Task<Reply> ObserveAsync(Request r, CancellationToken ct) => Task.FromResult(r.Machine == "Item"
