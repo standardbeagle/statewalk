@@ -22,7 +22,7 @@ public class QueueSampleTests : IDisposable
     private static string Built(string project) =>
         Path.Combine(Models.RepoRoot, "samples", "queues", project, "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", $"{project}.dll").Replace('\\', '/');
 
-    private static string OutsideDriver(string queue) => $"dotnet \"{Built("Queues.Driver")}\" {queue}";
+    private static string OutsideDriver(string queue, Fault fault = Fault.None) => $"dotnet \"{Built("Queues.Driver")}\" {queue}{(fault == Fault.None ? "" : $" {fault}")}";
 
     private static string StepsDriver(string model, Fault fault) => $"dotnet \"{Built("Queues.Race")}\" {model} {fault}";
 
@@ -71,6 +71,19 @@ public class QueueSampleTests : IDisposable
     {
         var (exit, json) = await RunAll("queue", OutsideDriver(queue));
         Assert.True(exit == 0, json.ToJsonString());
+    }
+
+    /// <summary>The outside model starts a call only when the one before has ended or is held, and no consumer dies in it, so it finds none of the faults. The inner models do.</summary>
+    [Theory]
+    [InlineData("mutex", Fault.LostWakeUp)]
+    [InlineData("mutex", Fault.LooksBeforeLocking)]
+    [InlineData("messages", Fault.DeliveredTwice)]
+    [InlineData("messages", Fault.LostWithItsConsumer)]
+    public async Task A_queue_with_a_fault_passes_from_outside(string queue, Fault fault)
+    {
+        var (exit, json) = await RunAll("queue", OutsideDriver(queue, fault));
+        Assert.True(exit == 0, json.ToJsonString());
+        Assert.Equal(46, json["scenarios"]!.AsArray().Count);
     }
 
     [Theory]

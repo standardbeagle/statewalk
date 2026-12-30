@@ -3,20 +3,22 @@ using Queues;
 using Queues.Drivers;
 using Statewalk.Driver;
 
-// Drives samples/queues/queue.kdl against either queue, in its normal build: Queues.Driver mutex | messages.
+// Drives samples/queues/queue.kdl against either queue, in its normal build: Queues.Driver mutex | messages [fault].
+// The faults are those of Queues.Fault, as for Queues.Race.
 ThreadPool.SetMinThreads(16, 16);
-Func<CancellationToken, IQueue> open = args is [var which] ? which switch
+var fault = args.Length > 1 ? Enum.Parse<Fault>(args[1]) : Fault.None;
+Func<CancellationToken, IQueue> open = args is [var which, .. { Length: <= 1 }] ? which switch
 {
-    "mutex" => _ => new MutexQueue(capacity: 2),
+    "mutex" => _ => new MutexQueue(capacity: 2, fault),
     "messages" => stop =>
     {
-        var queue = new MessageQueue(capacity: 2);
+        var queue = new MessageQueue(capacity: 2, fault);
         Task.Run(() => queue.Run(stop));
         return queue;
     },
     _ => throw new ArgumentException($"no such queue: {which}"),
-} : throw new ArgumentException("which queue: mutex or messages");
-return await DriverHost.RunAsync(new QueueDriver(args[0], open));
+} : throw new ArgumentException("which queue: mutex or messages, and then a fault or nothing");
+return await DriverHost.RunAsync(new QueueDriver(fault == Fault.None ? args[0] : $"{args[0]} with {fault}", open));
 
 /// <summary>Each put and take is a call on a thread of its own, since the queue may hold it. After a step the driver waits until every call that is still open is one the queue holds.</summary>
 sealed class QueueDriver(string name, Func<CancellationToken, IQueue> open) : IDriverHandler
