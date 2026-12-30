@@ -41,8 +41,8 @@ public static class Planner
         return ShortestPath(model, start, w => w[i] == state, actor);
     }
 
-    public static IReadOnlyList<Step>? ToWorld(Model.Model model, World start, World target) =>
-        ShortestPath(model, start, w => w.Equals(target));
+    public static IReadOnlyList<Step>? ToWorld(Model.Model model, World start, World target, int limit = StateSpace.DefaultLimit) =>
+        ShortestPath(model, start, w => w.Equals(target), limit: limit);
 
     private static List<Step> Unwind(Dictionary<World, (World Parent, Step Step)> parents, World start, World end)
     {
