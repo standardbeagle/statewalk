@@ -13,7 +13,7 @@
  * statewalk run that testwalk owns), the test serves that socket instead and statewalk judges.
  */
 import { test } from 'vitest';
-import { createServer, createConnection, type Socket } from 'node:net';
+import { createConnection, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generatedFeatures, parse, sh } from './generated.ts';
 import type { HookDriverSpec, ProtocolRequest } from './driver.ts';
+import { listenForDriver } from './socket.ts';
 import { HookSession } from './vitest-host.ts';
 
 export interface HookModelOptions {
@@ -31,6 +32,8 @@ export interface HookModelOptions {
   /** Run the generated refusal scenarios and pass --refusals to `statewalk run`. Off by default: a hook
    *  model's forbidden attempts are mostly its own bounds, which the hook has no reason to refuse. */
   refusals?: boolean;
+  /** Replay each failure, to confirm it and to find a shorter path to it (default). False: only the verdicts. */
+  confirm?: boolean;
   /** The statewalk command. Default $STATEWALK, else `statewalk` on PATH. */
   statewalk?: string;
   /** The Vitest test's name. Default `statewalk <model file>`. */
@@ -102,14 +105,13 @@ export async function runHookModel(spec: HookDriverSpec, opts: HookModelOptions)
     const features = opts.features
       ? [opts.features].flat().map((f) => resolve(f))
       : generated.filter((f) => opts.refusals || basename(f) !== 'refusals.feature');
-    const sock = join(work, 'driver.sock');
     const session = new HookSession(spec);
     const served: Promise<void>[] = [];
-    const server = createServer((s) => served.push(serveSocket(s, session)));
-    await new Promise<void>((ok) => server.listen(sock, ok));
+    const socket = await listenForDriver(work, (s) => served.push(serveSocket(s, session)));
     try {
-      const args = ['run', model, ...features, '--driver', `node '${RELAY}' '${sock}'`, '--json', '--deadline', String(opts.deadline ?? 60)];
+      const args = ['run', model, ...features, '--driver', `node '${RELAY}' '${socket.path}'`, '--json', '--deadline', String(opts.deadline ?? 60)];
       if (opts.refusals) args.push('--refusals');
+      if (opts.confirm === false) args.push('--no-confirm');
       const r = await sh(statewalk, args);
       await Promise.all(served);
       const run = parse('run', r) as StatewalkRun & { schema?: string; message?: string };
@@ -117,7 +119,7 @@ export async function runHookModel(spec: HookDriverSpec, opts: HookModelOptions)
       run.wallMs = Date.now() - started;
       return run;
     } finally {
-      server.close();
+      socket.close();
       await session.close();
     }
   } finally {
