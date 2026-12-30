@@ -19,7 +19,8 @@ public sealed class ProbeClaims
 }
 
 /// <summary>What a run produced: every scenario's result in scenario order, and the coverage of all of them.</summary>
-public sealed record ScheduledRun(IReadOnlyList<ScenarioResult> Results, Coverage Coverage);
+/// <param name="NotRun">The scenarios after those, which a spent budget kept from starting.</param>
+public sealed record ScheduledRun(IReadOnlyList<ScenarioResult> Results, Coverage Coverage, IReadOnlyList<string> NotRun);
 
 /// <summary>
 /// Runs scenarios on one or more drivers (<c>run --jobs N</c>), one scenario per driver at a time.
@@ -35,7 +36,8 @@ public sealed record ScheduledRun(IReadOnlyList<ScenarioResult> Results, Coverag
 /// </para>
 /// </summary>
 /// <param name="finished">Told how many scenarios are over, after each.</param>
-public sealed class ScenarioScheduler(Model.Model model, RunOptions options, TextWriter log, TextWriter? diagnostics = null, Action<int>? finished = null)
+/// <param name="budget">Asked before each scenario; none starts once it is spent.</param>
+public sealed class ScenarioScheduler(Model.Model model, RunOptions options, TextWriter log, TextWriter? diagnostics = null, Action<int>? finished = null, RunBudget? budget = null)
 {
     /// <summary>The most drivers one run starts (<c>--jobs</c>).</summary>
     public const int MaxJobs = 64;
@@ -84,7 +86,7 @@ public sealed class ScenarioScheduler(Model.Model model, RunOptions options, Tex
                     diagnostics?.WriteLine($"statewalk: driver {w + 1} exited{code}{(last == null ? "" : $" during scenario '{last}'")}; it takes no more scenarios");
                     return;
                 }
-                if (Volatile.Read(ref abandoned) != 0) return;
+                if (Volatile.Read(ref abandoned) != 0 || budget?.Spent() != null) return;
                 var i = Interlocked.Increment(ref next);
                 if (i >= scenarios.Count) return;
                 var s = scenarios[i];
@@ -117,6 +119,8 @@ public sealed class ScenarioScheduler(Model.Model model, RunOptions options, Tex
         await Task.WhenAll(Enumerable.Range(0, drivers.Count).Select(w => Task.Run(() => GuardedAsync(w), ct)));
         var coverage = new Coverage { Adapter = adapter };
         foreach (var c in coverages) coverage.Add(c);
-        return new ScheduledRun(results.Select((r, i) => r ?? throw new InvalidOperationException($"scenario {i} has no result")).ToList(), coverage);
+        // Taken in order, so what a budget left out is the end of the list.
+        var started = budget == null ? scenarios.Count : Math.Min(next + 1, scenarios.Count);
+        return new ScheduledRun(results.Take(started).Select((r, i) => r ?? throw new InvalidOperationException($"scenario {i} has no result")).ToList(), coverage, [.. scenarios.Skip(started).Select(s => s.Name)]);
     }
 }
