@@ -31,6 +31,9 @@ public sealed record RunOptions
     /// <summary>The driver's hello lists the <c>clock</c> capability, so environment steps with a clock are sent as <c>advance</c>.</summary>
     public bool Clock { get; init; }
 
+    /// <summary>The driver's hello lists the <c>observe-all</c> capability, so all instances are looked at with one request.</summary>
+    public bool ObserveAll { get; init; }
+
     /// <summary>
     /// The binder the driver is run as. It is asked to observe only the machines it declares, and <c>unsupported</c> to a
     /// step it declares it performs is a driver fault: its declaration is wrong.
@@ -478,17 +481,28 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         var dataMismatches = new List<Mismatch>();
         var observedData = new object[model.DataSlots.Count];
         var data = ctx.Data;
+        bool Looks(InstanceDef inst) => through?.Binder.CanObserve(inst.Machine) ?? Observes(inst.Machine);
+        var asked = through?.Driver ?? driver;
+        Queue<Reply>? all = null;
+        if (options.ObserveAll && model.Instances.Where(Looks).Select(i => new Look(i.Machine, i.Name)).ToList() is { Count: > 1 } looks)
+        {
+            var reply = await asked.SendAsync(new Request { Op = "observe", All = looks }, ct);
+            Collect(ctx, reply);
+            if (!reply.Is("ok") || reply.All?.Count != looks.Count)
+                throw new Stop(Outcome.Error, "driver-fault", $"observe all: {reply.Message ?? (reply.Is("ok") ? $"{reply.All?.Count ?? 0} answers for {looks.Count} instances" : reply.Result)}", before, step, probeCheck);
+            all = new(reply.All);
+        }
         for (var i = 0; i < model.Instances.Count; i++)
         {
             var inst = model.Instances[i];
-            if (!(through?.Binder.CanObserve(inst.Machine) ?? Observes(inst.Machine)))
+            if (!Looks(inst))
             {
                 // Not this binder's to see: taken as the model has it, and no rule that reads it is judged here.
                 observed[i] = model.Machine(inst.Machine).State(ctx.World[i]).ObserveAs;
                 foreach (var f in model.Machine(inst.Machine).Fields) observedData[model.SlotOf(inst.Name, f.Name)] = Unknown.Value;
                 continue;
             }
-            var reply = await (through?.Driver ?? driver).SendAsync(new Request { Op = "observe", Machine = inst.Machine, Instance = inst.Name }, ct);
+            var reply = all?.Dequeue() ?? await asked.SendAsync(new Request { Op = "observe", Machine = inst.Machine, Instance = inst.Name }, ct);
             Collect(ctx, reply);
             var machine = model.Machine(inst.Machine);
             // A driver that shows the fields a view is made of has shown the state: naming it is the model's work, not the driver's.

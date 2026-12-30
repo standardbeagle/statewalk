@@ -117,6 +117,8 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
     private readonly Model.Model _model;
     private readonly List<(PartUse Use, IDriver Driver)> _parts = [];
     private readonly Dictionary<string, JsonNode> _held = new(StringComparer.Ordinal);
+    /// <summary>The parts whose hello lists <c>observe-all</c>. The others are asked for one instance at a time, whatever the configuration as a whole can.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<IDriver, bool> _looksAtAll = [];
 
     public ConfiguredDriver(BinderDef binder, Model.Model model, Func<BinderDef, IDriver> start)
     {
@@ -163,6 +165,15 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
                 return new Reply { Result = "ok", Artifacts = artifacts.Count == 0 ? null : artifacts };
             case "perform" or "advance":
                 return await AskAsync(_parts.First(p => p.Use.Serves(ActionOf(request))), request, ct);
+            case "observe" when request.All is { } looks:
+                var seen = new Dictionary<Look, Reply>(ReferenceEqualityComparer.Instance);
+                foreach (var some in looks.GroupBy(l => _parts.First(p => p.Use.Binder.CanObserve(l.Machine))))
+                {
+                    var reply = await LookAsync(some.Key, request with { All = [.. some] }, ct);
+                    if (!reply.Is("ok")) return reply;
+                    foreach (var (look, one) in some.Zip(reply.All!)) seen[look] = one;
+                }
+                return new Reply { Result = "ok", All = [.. looks.Select(l => seen[l])] };
             case "observe":
                 return await AskAsync(_parts.First(p => p.Use.Binder.CanObserve(request.Machine!)), request, ct);
             default:
@@ -180,8 +191,9 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
     {
         public async Task<Reply> SendAsync(Request request, CancellationToken ct = default)
         {
+            if (request.All != null) return await all.LookAsync(part, request, ct);
             if (request.Op is "perform" or "advance" or "observe") return await all.AskAsync(part, request, ct);
-            var reply = await ConfiguredDriver.SendAsync(part, request.Op == "hello" ? request with { Adapter = part.Use.Binder.Adapter } : request, ct);
+            var reply = await all.SendAsync(part, request.Op == "hello" ? request with { Adapter = part.Use.Binder.Adapter } : request, ct);
             // Who acts signs in anew at every reset: a session of the run that saved is none of this one.
             if (reply.Is("ok") && request.Op == "save") return reply with { Gives = all._held.Where(h => all._model.IndexOf(Handed.Split(h.Key).Owner) >= 0).ToDictionary(h => h.Key, h => h.Value) };
             if (reply.Is("ok") && request.Op == "restore") foreach (var (key, value) in request.Given ?? []) all._held[key] = value;
@@ -191,17 +203,40 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
+    /// <summary>Asks one part to look at several instances: in one request when it can, or each by itself.</summary>
+    private async Task<Reply> LookAsync((PartUse Use, IDriver Driver) part, Request request, CancellationToken ct)
+    {
+        if (_looksAtAll.ContainsKey(part.Driver))
+        {
+            var reply = await SendAsync(part, request with { All = [.. request.All!.Select(l => l with { Given = GivenTo(part.Use, l) })] }, ct);
+            return reply.Is("ok") && reply.All?.Count != request.All!.Count ? Reply.Fault($"binder '{part.Use.Binder.Name}': {reply.All?.Count ?? 0} answers for {request.All!.Count} instances") : reply;
+        }
+        var all = new List<Reply>();
+        foreach (var look in request.All!) all.Add(await AskAsync(part, new Request { Op = "observe", Machine = look.Machine, Instance = look.Instance }, ct));
+        return new Reply { Result = "ok", All = all };
+    }
+
+    /// <summary>
+    /// What a look at a record is given. That of a record that exists is known to be there before anything runs; one that is not created yet is
+    /// looked at without it: the driver says that there is none.
+    /// </summary>
+    private Dictionary<string, JsonNode>? GivenTo(PartUse use, Look look)
+    {
+        var given = (use.Binder.BindOf(look.Machine)?.Needs ?? []).Where(n => _held.ContainsKey(KeyOf(n, look))).ToDictionary(n => n, n => _held[KeyOf(n, look)], StringComparer.Ordinal);
+        return given.Count == 0 ? null : given;
+        static string KeyOf(string need, Look look) => $"{look.Instance}.{Handed.Split(need).Value}";
+    }
+
     private async Task<Reply> AskAsync((PartUse Use, IDriver Driver) part, Request request, CancellationToken ct)
     {
-        var bind = request.Op == "observe" ? part.Use.Binder.BindOf(request.Machine!) : part.Use.Binder.BindOf(ActionOf(request));
+        if (request.Op == "observe") return await SendAsync(part, request with { Given = GivenTo(part.Use, new Look(request.Machine!, request.Instance!)) }, ct);
+        var bind = part.Use.Binder.BindOf(ActionOf(request));
         string Key(string name) => Handed.Split(name) is var (owner, value) && owner == "self" ? $"{request.Instance}.{value}" : owner == "actor" ? $"{request.Actor}.{value}" : $"{request.Args![owner]}.{value}";
         var given = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
         foreach (var need in bind?.Needs ?? [])
         {
-            // What a step or a look at a record that exists needs is known to be there before anything runs. A record that is not created yet is
-            // looked at without it: the driver says that there is none. An attempt the model forbids has nothing to be made with.
-            if (!_held.TryGetValue(Key(need), out var value) && request.Op == "observe") continue;
-            if (value == null) return new Reply { Result = "unsupported", Message = $"nothing has given {Key(need)} yet, which binder '{part.Use.Binder.Name}' needs for it" };
+            // What a step needs is known to be there before anything runs. An attempt the model forbids has nothing to be made with.
+            if (!_held.TryGetValue(Key(need), out var value)) return new Reply { Result = "unsupported", Message = $"nothing has given {Key(need)} yet, which binder '{part.Use.Binder.Name}' needs for it" };
             given[need] = value;
         }
         var reply = await SendAsync(part, request with { Given = given.Count == 0 ? null : given }, ct);
@@ -219,9 +254,10 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
         return reply.Gives?.Keys.FirstOrDefault(k => !wanted.ContainsKey(k)) is { } odd ? Reply.Fault($"binder '{use.Binder.Name}' does not declare that {node} gives {odd}, and its driver did") : null;
     }
 
-    private static async Task<Reply> SendAsync((PartUse Use, IDriver Driver) part, Request request, CancellationToken ct)
+    private async Task<Reply> SendAsync((PartUse Use, IDriver Driver) part, Request request, CancellationToken ct)
     {
         var reply = await part.Driver.SendAsync(request, ct);
+        if (request.Op == "hello" && reply.Can("observe-all")) _looksAtAll[part.Driver] = true;
         return reply.Is("fault") ? reply with { Message = $"binder '{part.Use.Binder.Name}': {reply.Message}" } : reply;
     }
 

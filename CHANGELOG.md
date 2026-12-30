@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`check` and `gen` of a large model are much faster**, and print and write the same. The search keeps what every step came to, and the coverage targets, the diagram and the scenarios
+  read it there instead of working it out again. [docs/performance.md](docs/performance.md) has the least time each command can take, what it takes, and how to measure both.
+- **A driver can look at every instance with one request.** One that lists `observe-all` in its hello capabilities gets `observe` with `all`, a list of instances, and answers for each of
+  them. A DriverKit handler only has to list it, and can override `ObserveAllAsync` to read them all with one question to its product. In a configuration each part is asked as it can be. A
+  driver that does not list it is asked as before.
+- **A request to a driver costs less**: one thread per driver writes it and reads the answer.
+
 ## 1.11.0 (2026-12-30)
 
 - **A sample of one set of promises over two designs** (`samples/queues`): a queue on a mutex and one on message passing, one model of their outside, a model of the steps inside each, and
