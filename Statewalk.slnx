@@ -12,5 +12,8 @@
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/order/Order.Driver/Order.Driver.csproj" />
+    <Project Path="samples/queues/Queues/Queues.csproj" />
+    <Project Path="samples/queues/Queues.Driver/Queues.Driver.csproj" />
+    <Project Path="samples/queues/Queues.Race/Queues.Race.csproj" />
   </Folder>
 </Solution>

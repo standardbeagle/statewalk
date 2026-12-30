@@ -411,6 +411,9 @@ normal build, and the driver's `SeamControl` (in process) or `SeamDirectory` (ac
 the point its next step begins. `SeamsAbsence.Assert` proves a shipped build carries none of it. The guide:
 [Finding races with pause points](https://dev.standardbeagle.com/testwalk/models/races/).
 
+[`samples/queues`](samples/queues/README.md) is a whole example: a queue on a mutex and one on message passing, held to the same promises, with faults
+that each break one of them in the model and in the real code.
+
 ## Try it
 
 ```

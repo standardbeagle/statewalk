@@ -1,0 +1,118 @@
+// The message queue inside. A producer sends an item to the queue; the queue delivers it to a consumer that asked for one; the consumer
+// receives it, works with it and acknowledges it, and only then is it consumed. The item of a consumer that dies goes back to the front.
+model "message-queue"
+fixture "empty-with-room-for-two"
+include "item.kdl"
+
+actor "scheduler" role="scheduler"
+
+machine "Producer" {
+    state "Sending" initial=#true observe="has an item to send"
+    state "Done" terminal=#true observe="sent all its items"
+    instance "a"
+    instance "b"
+
+    let "left" "count(Item where maker == self and place == unmade)"
+    let "line" "count(Item where place == waiting)"
+
+    action "send" {
+        requires "count(Item where place in (waiting, onItsWay)) < 2" waits=#true
+        move from="Sending" to="Sending"
+        change "Item" where="maker == self and isNext" { set "place" "waiting"; set "ahead" "line"; }
+    }
+    action "finishes" follows=#true {
+        requires "left == 0"
+        move from="Sending" to="Done"
+    }
+}
+
+machine "Consumer" {
+    state "Idle" initial=#true observe="about to ask for an item"
+    state "Asking" terminal=#true observe="asked, and nothing is delivered yet"
+    state "Delivered" observe="an item lies in its mailbox"
+    state "Holding" observe="works with an item it has not acknowledged"
+    state "Dead" observe="ended while it held an item"
+    field "has" ref="Item" observe="the item in its mailbox or its hands, or none"
+    field "turn" type="int" min=0 max=1
+    instance "c"
+    instance "d"
+
+    action "ask" environment=#true {
+        move from="Idle" to="Asking"
+        set "turn" "count(Consumer where state is Asking)"
+    }
+    // The queue's own step: the first item of the line to the first consumer that asked. Not while an earlier item of the same producer is
+    // on its way, or two consumers could finish them in the wrong order.
+    action "deliver" environment=#true {
+        param "item" ref="Item"
+        requires "turn == 0 and item.mayGo"
+        move from="Asking" to="Delivered"
+        set "has" "item"
+        change "item" { set "place" "onItsWay"; }
+        change "Item" where="place == waiting and ahead > 0" { add "ahead" -1; }
+        change "Consumer" where="state is Asking and turn > 0" { set "turn" 0; }
+    }
+    action "receive" environment=#true { move from="Delivered" to="Holding"; }
+    action "acknowledge" environment=#true {
+        move from="Holding" to="Idle"
+        set "has" "none"
+        change "has" { set "place" "consumed"; add "times" 1; }
+    }
+    action "dies" environment=#true fault=#true {
+        move from="Holding" to="Dead"
+        set "has" "none"
+        change "Item" where="place == waiting" { add "ahead" 1; }
+        change "has" { set "place" "waiting"; set "ahead" 0; }
+    }
+    action "returns" environment=#true { move from="Dead" to="Idle"; }
+
+    // A rule of this design alone.
+    invariant "one-consumer-has-an-item" "has != none => count(Consumer where has == self.has) == 1"
+}
+
+// What the queue itself is about to do. Its steps are nobody's to ask for, so one it should not take can only be seen this way.
+machine "Queue" {
+    state "Resting" initial=#true observe="its thread waits for post"
+    state "Delivering" observe="its thread is about to deliver an item"
+    instance "queue"
+    action "hasWork" follows=#true { move from="Resting" to="Delivering"; requires "any(Item where mayGo) and any(Consumer where state is Asking)"; }
+    action "hasNone" follows=#true { move from="Delivering" to="Resting"; requires "not (any(Item where mayGo) and any(Consumer where state is Asking))"; }
+}
+
+eventually "every-item-is-consumed-in-the-end" "count(Item where place == consumed) == 3" within=60
+
+variant "delivered-twice" expect="nothing-is-consumed-twice" description="no acknowledgement yet: the queue takes the item for undelivered and gives it out again" {
+    add "Consumer" {
+        action "deliverAgain" environment=#true {
+            param "item" ref="Item"
+            requires "turn == 0 and item.place == onItsWay and not any(Item where mayGo)"
+            move from="Asking" to="Delivered"
+            set "has" "item"
+            change "Consumer" where="state is Asking and turn > 0" { set "turn" 0; }
+        }
+    }
+    change "Queue.hasWork" "requires" from="any(Item where mayGo) and any(Consumer where state is Asking)" to="any(Item where mayGo or place == onItsWay) and any(Consumer where state is Asking)"
+    change "Queue.hasNone" "requires" from="not (any(Item where mayGo) and any(Consumer where state is Asking))" to="not (any(Item where mayGo or place == onItsWay) and any(Consumer where state is Asking))"
+    // Nobody dies here, so that the second delivery is the fault alone.
+    remove "Consumer.dies"
+    remove "Consumer.returns"
+    // It breaks this one first, and a run ends at the first rule that breaks.
+    remove "Consumer.one-consumer-has-an-item"
+}
+
+variant "lost-with-its-consumer" expect="nothing-is-lost" description="the queue forgets an item once it is delivered, and the consumer dies before it acknowledges" {
+    remove "Consumer.dies" "change" "Item"
+    remove "Consumer.dies" "change" "has"
+    add "Consumer.dies" { change "has" { set "place" "lost"; }; }
+}
+
+variant "two-of-one-producer-at-once" expect="a-producers-items-keep-their-order" description="the queue does not wait for the acknowledgement of the item before" {
+    change "Consumer.deliver" "requires" from="turn == 0 and item.mayGo" to="turn == 0 and item.place == waiting and item.ahead == 0"
+    change "Queue.hasWork" "requires" from="any(Item where mayGo) and any(Consumer where state is Asking)" to="any(Item where place == waiting) and any(Consumer where state is Asking)"
+    change "Queue.hasNone" "requires" from="not (any(Item where mayGo) and any(Consumer where state is Asking))" to="not (any(Item where place == waiting) and any(Consumer where state is Asking))"
+}
+
+// No fault of the queue: a rule that is wrong. It forgets the items on their way, and the first delivery breaks it.
+variant "forgets-items-on-their-way" expect="produced-is-queued-plus-consumed" description="the rule that is right for the mutex queue and wrong here" {
+    add { invariant "produced-is-queued-plus-consumed" "count(Item where place != unmade) == count(Item where place == waiting) + count(Item where place == consumed)"; }
+}
