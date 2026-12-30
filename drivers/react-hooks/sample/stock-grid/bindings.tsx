@@ -34,6 +34,21 @@ function only<E extends Element = HTMLElement>(selector: string): E {
   if (found.length !== 1) throw new Error(`${found.length} elements match ${selector}`);
   return found[0];
 }
+/**
+ * Whether a person can see all of it, as far as the boxes it is in cut it off. jsdom gives nothing a size, and there everything
+ * counts as seen: a fault of the layout cannot show in a unit test.
+ */
+function seen(element: Element): boolean {
+  if (document.body.getClientRects().length === 0) return true;
+  const { top, bottom, height } = element.getBoundingClientRect();
+  if (height === 0) return false;
+  for (let box = element.parentElement; box; box = box.parentElement) {
+    const around = box.getBoundingClientRect();
+    // A pixel for what browsers round differently.
+    if (getComputedStyle(box).overflowY !== 'visible' && (top < around.top - 1 || bottom > around.bottom + 1)) return false;
+  }
+  return true;
+}
 const button = (within: string, text: string) => {
   const found = all<HTMLButtonElement>(`${within} button`).filter((b) => b.textContent === text);
   if (found.length !== 1) throw new Error(`${found.length} buttons say ${text} in ${within}`);
@@ -111,7 +126,7 @@ export function gridDriver(name: string, StockGrid: ComponentType<StockGridProps
         };
       },
       Row: ({ setup, instance }) => {
-        const place = all<HTMLElement>('tr[data-row]').findIndex((row) => row.dataset.row === instance) + 1;
+        const place = all<HTMLElement>('tr[data-row]').filter(seen).findIndex((row) => row.dataset.row === instance) + 1;
         const listed = all('[data-selected]').some((line) => line.getAttribute('data-selected') === instance);
         const fields: Record<string, unknown> = { place, stored: setup.stored[instance], selected: listed };
         if (place > 0) {

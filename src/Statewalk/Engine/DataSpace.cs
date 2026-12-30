@@ -95,19 +95,19 @@ public sealed class DataSpace
                 space.OutOfBound++;
                 continue;
             }
-            foreach (var step in Semantics.EnabledSteps(model, n.World))
+            foreach (var edge in Semantics.EdgesFrom(model, n.World))
             {
+                var step = edge.Step;
                 if (can?.Invoke(n.World, step) == false) continue;
-                var nextWorld = Semantics.Apply(model, n.World, step.Action, step.Instance)!;
                 foreach (var (args, reported) in combos[step.Action])
                 {
                     if (orders != null)
                     {
-                        var moved = new DataNode(Semantics.Move(model, n.World, step.Action, step.Instance), DataSemantics.Move(model, n.World, n.Data, step.Action, step.Instance, args, reported));
+                        var moved = new DataNode(edge.Taken[0].After, DataSemantics.Move(model, n.World, n.Data, step.Action, step.Instance, args, reported));
                         if (orders.Undecided(moved.World, moved.Data) is { } kind && brokenSeen.Add(kind))
                             space.Violations.Add(new DataViolation(kind, null, moved, [.. space.PathTo(n), new DataStep(step, args, reported)]) { Kind = kind });
                     }
-                    var next = new DataNode(nextWorld, DataSemantics.Apply(model, n.World, n.Data, step.Action, step.Instance, args, reported));
+                    var next = new DataNode(edge.To, DataSemantics.Apply(model, n.World, n.Data, step.Action, step.Instance, args, reported));
                     space.Steps++;
                     if (space._parents.ContainsKey(next)) continue;
                     if (space._parents.Count >= limit)

@@ -12,10 +12,18 @@ public sealed record Step(ActionDef Action, string Instance, string? Actor = nul
         $"{Action.Machine}.{Action.Name}({Instance}): {before[model.IndexOf(Instance)]} -> {Semantics.MoveIn(model, before, Action, Instance)?.To}";
 }
 
-public sealed record Edge(World From, Step Step, World To);
+/// <summary>One action taken within a step, by the move it made: the one performed, or one that follows it (<see cref="ActionDef.Follows"/>).</summary>
+public sealed record Taken(World Before, Step Step, Move Move, World After);
 
-/// <summary>One action taken within a step: the one performed, or one that follows it (<see cref="ActionDef.Follows"/>).</summary>
-public sealed record Taken(World Before, Step Step, World After);
+/// <summary>A step the model allows in a world, with its whole outcome (<see cref="Semantics.Take"/>): its own action, then each that followed.</summary>
+public sealed record Edge(IReadOnlyList<Taken> Taken)
+{
+    public World From => Taken[0].Before;
+
+    public Step Step => Taken[0].Step;
+
+    public World To => Taken[^1].After;
+}
 
 /// <summary>The transition rules of a model: which steps are enabled and what they produce.</summary>
 public static class Semantics
@@ -116,11 +124,14 @@ public static class Semantics
     }
 
     /// <summary>True when the model lets this action act on the instance in this world (ignoring who acts).</summary>
-    public static bool Enabled(Model.Model model, World world, ActionDef action, string instance)
+    public static bool Enabled(Model.Model model, World world, ActionDef action, string instance) => AllowedMove(model, world, action, instance) != null;
+
+    /// <summary>The move the model lets the action make here (ignoring who acts); null when it does not enable it.</summary>
+    private static Move? AllowedMove(Model.Model model, World world, ActionDef action, string instance)
     {
         var i = model.IndexOf(instance);
-        if (i < 0 || model.Instances[i].Machine != action.Machine) return false;
-        return MoveIn(model, world, action, instance) != null && Allowed(model, world, action, instance);
+        if (i < 0 || model.Instances[i].Machine != action.Machine) return null;
+        return MoveIn(model, world, action, instance) is { } move && Allowed(model, world, action, instance) ? move : null;
     }
 
     /// <summary>Whether the action's requires holds.</summary>
@@ -135,42 +146,42 @@ public static class Semantics
         model.Actors.Where(a => action.AllowsRole(a.Role) && (action.BoundActor ?? a.Name) == a.Name);
 
     /// <summary>The world after the step and all that follows it, or null when the model does not enable it.</summary>
-    public static World? Apply(Model.Model model, World world, ActionDef action, string instance)
-    {
-        if (!Enabled(model, world, action, instance)) return null;
-        return model.HasFollows ? Take(model, world, action, instance)[^1].After : Move(model, world, action, instance);
-    }
+    public static World? Apply(Model.Model model, World world, ActionDef action, string instance) =>
+        Take(model, world, action, instance) is { Count: > 0 } taken ? taken[^1].After : null;
 
     /// <summary>
-    /// What an enabled step does: its action, then each that follows, one at a time in declaration order, until none is
+    /// The whole outcome of a step: its action, then each that follows, one at a time in declaration order, until none is
     /// enabled. Each reads the world the one before it left. A chain that comes back to a world it has been in ends there:
     /// it would never end, and <see cref="FollowOrders"/> says so. Empty when the model does not enable the step.
     /// </summary>
     public static IReadOnlyList<Taken> Take(Model.Model model, World world, ActionDef action, string instance)
     {
-        if (!Enabled(model, world, action, instance)) return [];
-        var taken = new List<Taken> { new(world, new Step(action, instance), Move(model, world, action, instance)) };
-        if (!model.HasFollows) return taken;
+        if (TakeAlone(model, world, action, instance) is not { } own) return [];
+        if (!model.HasFollows) return [own];
+        var taken = new List<Taken> { own };
         var been = new HashSet<World> { taken[0].After };
         while (GoesOn(model, taken[^1].After) && Following(model, taken[^1].After).FirstOrDefault() is { } next)
         {
-            var before = taken[^1].After;
-            taken.Add(new Taken(before, next, Move(model, before, next.Action, next.Instance)));
-            if (!been.Add(taken[^1].After)) break;
+            taken.Add(next);
+            if (!been.Add(next.After)) break;
         }
         return taken;
     }
+
+    /// <summary>The action without what follows it; null when the model does not enable it.</summary>
+    private static Taken? TakeAlone(Model.Model model, World world, ActionDef action, string instance) =>
+        AllowedMove(model, world, action, instance) is { } move ? new Taken(world, new Step(action, instance), move, After(model, world, action, instance, move)) : null;
 
     /// <summary>False where the search ends: a field is past its range or its bound.</summary>
     private static bool GoesOn(Model.Model model, World world) => world.Facts == null || Unfit(model, world) == null && DataSemantics.InBound(model, world.Facts);
 
     /// <summary>The actions that would follow in a world, in declaration order. None in a world a step ends in.</summary>
-    public static IEnumerable<Step> Following(Model.Model model, World world)
+    public static IEnumerable<Taken> Following(Model.Model model, World world)
     {
         foreach (var m in model.Machines)
         foreach (var a in m.Actions.Where(a => a.Follows))
         foreach (var inst in m.Instances)
-            if (Enabled(model, world, a, inst.Name)) yield return new Step(a, inst.Name);
+            if (TakeAlone(model, world, a, inst.Name) is { } next) yield return next;
     }
 
     /// <summary>The kinds of <see cref="Violation"/> in which the model does not say how a step ends.</summary>
@@ -188,9 +199,9 @@ public static class Semantics
         {
             var (w, d) = (taken[at].Before, moved);
             var been = new HashSet<World> { w };
-            while (Following(model, w).FirstOrDefault(s => s != left) is { } next)
+            while (Following(model, w).FirstOrDefault(t => t.Step != left) is { } next)
             {
-                (w, d) = (Move(model, w, next.Action, next.Instance), DataSemantics.Move(model, w, d, next.Action, next.Instance, null, null));
+                (w, d) = (next.After, DataSemantics.Move(model, w, d, next.Step.Action, next.Step.Instance, null, null));
                 if (!been.Add(w)) break;
             }
             return (w, d);
@@ -201,11 +212,10 @@ public static class Semantics
             || Enumerable.Range(0, model.DataSlots.Count).Any(i => seesSlot(i) && !Values.Agree(model.DataSlots[i].Field, all.Data[i], less.Data[i]));
     }
 
-    /// <summary>The world after the action alone, which must be enabled.</summary>
-    internal static World Move(Model.Model model, World world, ActionDef action, string instance)
+    /// <summary>The world after the action alone, by the move it makes.</summary>
+    private static World After(Model.Model model, World world, ActionDef action, string instance, Move move)
     {
         var i = model.IndexOf(instance);
-        var move = MoveIn(model, world, action, instance)!;
         var next = world.With(i, move.To);
         var env = Env(model, world, action, instance);
         foreach (var e in action.Effects.Concat(move.Effects))
@@ -225,14 +235,17 @@ public static class Semantics
     }
 
     /// <summary>Every step the model enables in a world, in declaration order (machines, actions, instances). What only follows is no step.</summary>
-    public static IEnumerable<Step> EnabledSteps(Model.Model model, World world)
+    public static IEnumerable<Step> EnabledSteps(Model.Model model, World world) => EdgesFrom(model, world).Select(e => e.Step);
+
+    /// <summary>The <see cref="EnabledSteps"/> of a world, each with its outcome.</summary>
+    public static IEnumerable<Edge> EdgesFrom(Model.Model model, World world)
     {
         foreach (var m in model.Machines)
         foreach (var declared in m.Actions.Where(a => !a.Follows))
         foreach (var a in model.Bindings(declared))
         foreach (var inst in m.Instances)
-            if (Enabled(model, world, a, inst.Name) && ActorsFor(model, a).Any())
-                yield return new Step(a, inst.Name);
+            if (ActorsFor(model, a).Any() && Take(model, world, a, inst.Name) is { Count: > 0 } taken)
+                yield return new Edge(taken);
     }
 
     /// <summary>A world where every instance is at an end (<see cref="MachineDef.Ends"/>): having no step out of it is the end, not a deadlock.</summary>
@@ -371,16 +384,16 @@ public sealed class StateSpace
                 continue;
             }
             var any = false;
-            foreach (var step in Semantics.EnabledSteps(model, w))
+            foreach (var edge in Semantics.EdgesFrom(model, w))
             {
-                var next = Semantics.Apply(model, w, step.Action, step.Instance)!;
+                var (step, next) = (edge.Step, edge.To);
                 any = true;
                 if (can?.Invoke(w, step) == false) continue;
                 // Whether the order decides over data as well is for DataSpace to find, which has the data.
-                if (orders != null && Semantics.Move(model, w, step.Action, step.Instance) is var moved
+                if (orders != null && edge.Taken[0].After is var moved
                     && orders.Undecided(moved, null) is { } kind && brokenSeen.Add(kind))
                     space.Violations.Add(new Violation(kind, kind, moved, [.. space.PathTo(w), step]));
-                space.Edges.Add(new Edge(w, step, next));
+                space.Edges.Add(edge);
                 if (space._parents.ContainsKey(next)) continue;
                 if (space._parents.Count >= limit)
                 {
@@ -415,7 +428,7 @@ public sealed class StateSpace
 
     /// <summary>The local transitions of the model that some reachable world enables: (machine.action, from, to).</summary>
     public IReadOnlyList<LocalTransition> LocalTransitions() =>
-        Edges.SelectMany(e => LocalTransition.All(Model, e.From, e.Step)).Distinct().ToList();
+        Edges.SelectMany(e => LocalTransition.All(Model, e.Taken)).Distinct().ToList();
 
     /// <summary>Declared moves no reachable world enables: dead model text worth a look.</summary>
     public IEnumerable<string> UnreachableMoves()
@@ -445,20 +458,19 @@ public sealed record LocalTransition(string Machine, string Action, string Insta
     /// <summary>The number of the case taken, from 1; 0 for a move.</summary>
     public int Case { get; init; }
 
-    public static LocalTransition Of(Model.Model model, World before, Step step)
+    public static LocalTransition Of(Model.Model model, Taken taken)
     {
-        var from = before[model.IndexOf(step.Instance)];
-        if (!model.Decides) return new LocalTransition(step.Action.Machine, step.Action.Name, step.Instance, from, Semantics.MoveFor(step.Action, from)!.To);
-        return new LocalTransition(step.Action.Machine, step.Action.Name, step.Instance, from, Semantics.Move(model, before, step.Action, step.Instance)[model.IndexOf(step.Instance)])
-        {
-            With = step.Action.Bound?.ToString() ?? "",
-            Case = Semantics.MoveIn(model, before, step.Action, step.Instance)!.Case,
-        };
+        var (action, i) = (taken.Step.Action, model.IndexOf(taken.Step.Instance));
+        return new LocalTransition(action.Machine, action.Name, taken.Step.Instance, taken.Before[i], taken.After[i]) { With = action.Bound?.ToString() ?? "", Case = taken.Move.Case };
     }
 
+    /// <summary>The step's own transition, without those that follow it.</summary>
+    public static LocalTransition Of(Model.Model model, Edge edge) => Of(model, edge.Taken[0]);
+
     /// <summary>The step's own transition, then those that follow it.</summary>
-    public static IReadOnlyList<LocalTransition> All(Model.Model model, World before, Step step) =>
-        !model.HasFollows ? [Of(model, before, step)] : [.. Semantics.Take(model, before, step.Action, step.Instance).Select(t => Of(model, t.Before, t.Step))];
+    public static IReadOnlyList<LocalTransition> All(Model.Model model, IReadOnlyList<Taken> taken) => [.. taken.Select(t => Of(model, t))];
+
+    public static IReadOnlyList<LocalTransition> All(Model.Model model, World before, Step step) => All(model, Semantics.Take(model, before, step.Action, step.Instance));
 
     public override string ToString() => $"{Action} {Instance}{(With.Length == 0 ? "" : $" with {With}")}: {From} -> {To}{(Case == 0 ? "" : $" (case {Case})")}";
 }
