@@ -154,27 +154,59 @@ of the model. The plan is kept in `node_modules/.cache` like the result of `chec
 
 | | shows | does not show |
 |---|---|---|
-| the player (`planTests`) | that the component does what the model says, in the most scenarios for the time | refusals, roles, anything about the real server |
+| the player (`planTests`) | that the component does what the model says, in the most scenarios for the time | refusals, roles, layout, anything about the real server |
+| [the page](#one-page-for-any-browser) | the same scenarios in a real browser, so also what a person can see of the component there | refusals, roles, anything about the real server |
 | the main driver (`hookModel`) | the same scenarios, refusals too with `refusals: true`, and the shortest path to a failure | anything about the real server |
 | the API level | that the real server keeps the rules, refusals and roles included | that a page shows it |
-| the real page (UI level) | that page, browser and server work together | rare orders and timings: too slow for all of them |
+| the whole app (UI level, `agnt crawl`) | that page, browser and server work together | rare orders and timings: too slow for all of them |
 
 A component test uses a stand-in for the server. It says what the component does when the server answers so, and proves nothing about
-the real one, however many scenarios pass. Neither the player nor `hookModel` counts as coverage of a level. Layout is not checked either.
+the real one, however many scenarios pass. That holds for the page too: a real browser does not make the server real. None of the player, the page and
+`hookModel` counts as coverage of a level. The first two rows and the main driver need no app that runs; `agnt crawl` and the API level do.
 
-### In a page
+Use the unit test while you work and in CI. Use the page for a component that measures, clips, scrolls or handles focus, and before you say it works in
+Safari. In jsdom nothing has a size, so a fault of the layout passes every unit test.
 
-The player needs neither Node nor Vitest. `PlanPlayer` takes a spec, a plan and a host, and gives back results:
+### One page for any browser
 
-```ts
-import { PlanPlayer } from './statewalk-react-hooks/src/player/player.ts';
-import { pageHost } from './statewalk-react-hooks/src/player/page-host.ts';
-const { ok, scenarios, notChecked } = await new PlanPlayer(spec, plan, pageHost({ React, createRoot, fakeTimers })).playAll();
+`statewalk-page` writes one HTML file with the component, its bindings and stand-in server, the plan, the player and React. Open it in any browser, from disk
+or from a server:
+
+```sh
+node test/statewalk-react-hooks/cli/statewalk-page.mjs --model models/stock-grid.kdl --spec src/stock-grid.page.tsx --out stock-grid.html
 ```
 
-`fakeTimers` is `@sinonjs/fake-timers`, and React has to be 18.3 or later, built for development, for its `act`. Import these files and not `src/index.ts`, which
-brings Vitest. In a bundle nobody can say whose a timer is and `react` is not tracked, so the lifetime fields that need either are left out of the
-observation and listed as not checked. `sample/stock-grid/page.tsx` is a page, and `faults.ts` plays it in Chromium.
+The spec module's default export is the spec, the same one the unit test uses. It must not import Vitest or `src/index.ts` of the kit, which brings Vitest: take
+`defineHookDriver` from `src/driver.ts` and `memoryRouter` from `src/routers.tsx`. `--config` names a Vite config file whose plugins and aliases the component
+needs. The project needs `vite`, `@sinonjs/fake-timers` and React 18.3 or later; the page has React's development build, for its `act`.
+
+- **It asks the network for nothing.** Its content security policy refuses every request, so a component that tries gets an error. `test/page.test.ts`
+  plays the sample and fails on any request.
+- **A result names what it is of**: the fingerprint of the plan, and that of the build (component, bindings, player and React). Compare two results only when they
+  name the same plan. A fault put in on purpose is another build.
+- **What was not checked is listed with the reason**, and never counts as passed. That is all that `planTests` lists, and the lifetime fields that need the
+  tracked `react` or the name of a source file: a bundle has neither.
+- **The page plays, whoever started it.** It lets the browser answer between scenarios, so somebody outside can ask how far it is.
+
+A program calls `statewalk`, a global of the page:
+
+| | |
+|---|---|
+| `await statewalk.run()` | plays everything, and gives counts, failures and what was not checked |
+| `await statewalk.run({ scenario: 'name' })` | plays one. `statewalk.scenarios` has the names. `walks: false` mounts afresh for each |
+| `statewalk.progress()` | `ready`, `running` with how many are done, `done`, or `broken` with the error |
+| `statewalk.result()` | the whole last result, each scenario with its time |
+
+Where nothing can call it, `#run` and `#run=<name>` in the address start a run, and the whole result is the JSON in `#statewalk-result`.
+
+**With agnt**, the `automation` tool does it as it is: `start` with the page's `file://` address, `evaluate` with `statewalk.run()`, `stop`. To test a whole running
+app, use `agnt crawl`: this page has no app and no server.
+
+**On BrowserStack**, `cli/browserstack.mjs` plays pages in Safari, Firefox and Chrome, one session each, through BrowserStack's tunnel. It needs
+`BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY` and the `BrowserStackLocal` binary. Each session costs, and the page's code goes to BrowserStack. `--hub` names
+another WebDriver server, such as a local geckodriver, which costs nothing.
+
+To play a plan in a page of your own, `PlanPlayer` takes a spec, a plan and a host (`src/player/player.ts`, `src/player/page-host.ts`).
 
 ### How good it is at finding faults
 
