@@ -25,7 +25,7 @@ The shortest time of each counts. Measure on a machine with little else to do: a
 | `run`, a driver that takes 1 ms | The driver's time × requests | The same program. The product's own time is in the limit. |
 
 The large model has N instances that go round four states on their own: 4^N states and N × 4^N steps. The benchmark fails if the bare program counts or writes anything else than statewalk.
-It leaves out two samples: `samples/spaces/orders.kdl` has more states than the limit, and `check` of `samples/spaces/amounts.kdl` runs out of memory, as it did before.
+It leaves out two samples: `samples/spaces/orders.kdl` has more states than the limit, and `check` of `samples/spaces/amounts.kdl` needs more memory than most machines have, so it ends at its memory bound ([cli.md](cli.md), "Memory of a search").
 
 A run's limit depends on its number of requests. With `observe-all` ([cli.md](cli.md), "Driver protocol") a run sends fewer, so its limit is lower too.
 
