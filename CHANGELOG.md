@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.11.0 (2026-12-30)
 
 - **`gen` combines unusual values.** For an action with two or more parameters it also writes `combinations.feature`, in which every two values of two parameters are together at least once,
   with at most one value outside its domain per scenario. `--combinations N` (default 200) is the most scenarios per action and `--seed N` says which; `gen` counts what is left out, in its text
