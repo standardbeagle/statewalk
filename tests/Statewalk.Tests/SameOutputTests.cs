@@ -21,6 +21,9 @@ public class SameOutputTests
         _ => ModelLoader.Load(Models.Sample(name)),
     };
 
+    /// <summary>These two have more states than any search ends with, so both searches are cut off early.</summary>
+    private static int LimitOf(string name) => Path.GetFileName(name) is "amounts.kdl" or "orders.kdl" ? 200 : StateSpace.DefaultLimit;
+
     /// <summary>A large one: 4^n worlds with n steps out of each, and a rule that reads them all.</summary>
     internal static string Grid(int n) => $$"""
         model "grid"
@@ -45,10 +48,10 @@ public class SameOutputTests
     public void The_search_finds_what_a_plain_one_finds(string name)
     {
         var model = Read(name);
-        var space = StateSpace.Explore(model);
+        var space = StateSpace.Explore(model, LimitOf(name));
         // By their text, which has nothing to do with how worlds are told apart by the search. Where the model says to stop, it is asked.
         var (states, edges, paths) = (new List<World>(), new List<(World From, Step Step, World To)>(), new Dictionary<string, int> { [model.Initial.ToString()] = 0 });
-        var queue = new Queue<World>([model.Initial]);
+        var (queue, cutOff) = (new Queue<World>([model.Initial]), false);
         while (queue.TryDequeue(out var w))
         {
             states.Add(w);
@@ -58,9 +61,16 @@ public class SameOutputTests
             {
                 var to = Semantics.Apply(model, w, step.Action, step.Instance)!;
                 edges.Add((w, step, to));
-                if (paths.TryAdd(to.ToString(), paths[w.ToString()] + 1)) queue.Enqueue(to);
+                if (paths.ContainsKey(to.ToString())) continue;
+                if (paths.Count >= LimitOf(name)) cutOff = true;
+                else
+                {
+                    paths[to.ToString()] = paths[w.ToString()] + 1;
+                    queue.Enqueue(to);
+                }
             }
         }
+        Assert.Equal(cutOff, space.Truncated);
         Assert.Equal(states.Select(w => w.ToString()), space.States.Select(w => w.ToString()));
         Assert.Equal(edges.Select(e => $"{e.From} {e.Step} {e.To}"), space.Edges.Select(e => $"{e.From} {e.Step} {e.To}"));
         Assert.All(space.States, w => Assert.Equal(paths[w.ToString()], space.PathTo(w).Count));
@@ -72,7 +82,7 @@ public class SameOutputTests
     public void The_coverage_targets_are_those_of_every_step_looked_at(string name)
     {
         var model = Read(name);
-        var space = StateSpace.Explore(model);
+        var space = StateSpace.Explore(model, LimitOf(name));
         LocalTransition Own(Edge e) => LocalTransition.Of(model, e.Taken[0]);
         var from = space.Edges.ToLookup(e => e.From.ToString());
         var pairs = space.Edges.SelectMany(first => from[first.To.ToString()].Select(second => (Own(first), Own(second)))).Distinct().ToList();
