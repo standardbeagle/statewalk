@@ -1,0 +1,8 @@
+[
+  ["int", 5, 5], ["int", 5.5, null], ["int", "5", 5], ["int", " -7 ", -7], ["int", "+3", 3], ["int", "5a", null], ["int", "", null], ["int", true, null],
+  ["minutes", 90, 90], ["minutes", "1:30", 90], ["minutes", "-1:30", -90], ["minutes", "-0:30", -30], ["minutes", "1:60", null], ["minutes", "1:5", null], ["minutes", ":30", null], ["minutes", "45", 45],
+  ["bool", true, true], ["bool", "false", false], ["bool", "yes", null], ["bool", 1, null],
+  ["string", "a b", "a b"], ["string", "", ""], ["string", 5, "5"], ["string", 5.5, "5.5"], ["string", false, "false"], ["string", ["a"], null], ["string", {"a": 1}, null],
+  ["choice", "one", "one"], ["choice", 1, null], ["choice", true, null],
+  ["set", ["b", "a", "b"], "a, b"], ["set", [], "none"], ["set", ["B", "a"], "B, a"], ["set", "b,a", "a, b"], ["set", "none", "none"], ["set", "", "none"], ["set", ["a", 1], null], ["set", 1, null]
+]

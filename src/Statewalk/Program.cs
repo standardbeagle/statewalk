@@ -49,6 +49,10 @@ public static class Program
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
               combinations.feature has every two values of an action's parameters together, in at most
               --combinations scenarios per action (default 200); --seed (default 1) says which.
+          statewalk plan <model.kdl> [<scenarios.feature|DIR>...] --out FILE [--variant NAME] [--json]
+              Write scenarios with what must be seen after every step, for a player that runs them inside a
+              component's test (drivers/react-hooks). They are what `gen` writes, ordered so that one goes on
+              from the one before it, or the ones named, each played whole. The file lists what it leaves out.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
                         [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm]
                         [--shrink-limit N] [--driver-source FILE|DIR]... [--json]
@@ -132,6 +136,7 @@ public static class Program
                 "check" => Check(args[1..]),
                 "tlc" => await StoppableAsync(stop => TlcAsync(args[1..], stop)),
                 "gen" => Gen(args[1..]),
+                "plan" => Plan(args[1..]),
                 "run" => await StoppableAsync(stop => RunAsync(args[1..], stop)),
                 "contract" => ContractCmd(args[1..]),
                 "expand" => Expand(args[1..]),
@@ -581,6 +586,33 @@ public static class Program
     }
 
     /// <summary>The binder that --binders and --binder name, placed in its file; without --binder the one at each level the model names. Null when neither is given.</summary>
+    private static int Plan(string[] argv)
+    {
+        var a = Args.Parse(argv, ["--out", "--variant"]);
+        if (a.Positional.Count == 0 || a["--out"] is not { } path) throw new UsageException("plan takes one model file, the scenarios to plan (default: what gen writes) and --out FILE");
+        var model = LoadModel(a.Positional[0], a["--variant"]);
+        var generated = a.Positional.Count == 1;
+        List<ScenarioFile> files = generated
+            ? [.. Generator.Generate(model).Select(g => ScenarioParser.Parse(g.Text, g.FileName))]
+            : [.. Files([.. a.Positional.Skip(1)], "*.feature", "scenario").Select(ScenarioParser.Load)];
+        var problems = files.SelectMany(f => f.Scenarios).SelectMany(s => ScenarioParser.Validate(model, s)).ToList();
+        if (problems.Count > 0) throw new ScenarioException(problems);
+        var plan = new PlayerPlan(model, joined: generated).Write(files);
+        File.WriteAllText(path, plan.ToJsonString());
+        var (scenarios, notChecked) = (plan["scenarios"]!.AsArray(), plan["notChecked"]!.AsArray());
+        var fresh = scenarios.Count(s => s!["join"] == null);
+        Out.WriteLine($"wrote {path}: {scenarios.Count} scenarios, in {fresh} walk{(fresh == 1 ? "" : "s")} when each goes on from the one before");
+        foreach (var n in notChecked) Out.WriteLine($"  not checked: {n!["what"]}: {n["why"]}");
+        SayKind(model, NothingRan);
+        if (_json)
+            Emit(new JsonObject
+            {
+                ["schema"] = "statewalk.planned/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["kind"] = model.KindName, ["path"] = path,
+                ["scenarios"] = scenarios.Count, ["walks"] = fresh, ["notChecked"] = notChecked.DeepClone(),
+            });
+        return ExitPass;
+    }
+
     private static IReadOnlyList<(Placement Placement, BinderSpace Binder)>? PlacementsFor(Args a, Model.Model model)
     {
         if (!a.Has("--binders") && !a.Has("--binder")) return null;
