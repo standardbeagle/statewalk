@@ -51,13 +51,13 @@ public sealed class BinderSpace
     private IReadOnlyDictionary<string, (Edge First, Edge Second)>? _pairs;
 
     /// <summary>The transitions of <see cref="Transitions"/> it can take one after the other, by key, each with the first steps that do. Found when asked for: only a level runs them.</summary>
-    public IReadOnlyDictionary<string, (Edge First, Edge Second)> Pairs => _pairs ??= PairsIn(Space, e => Transitions.ContainsKey(LocalTransition.Of(Model, e.From, e.Step).ToString()));
+    public IReadOnlyDictionary<string, (Edge First, Edge Second)> Pairs => _pairs ??= PairsIn(Space, e => Transitions.ContainsKey(LocalTransition.Of(Model, e).ToString()));
 
     public static string PairKey(LocalTransition first, LocalTransition second) => $"{first}, then {second}";
 
     internal static Dictionary<string, (Edge First, Edge Second)> PairsIn(StateSpace space, Func<Edge, bool>? wanted = null)
     {
-        var edges = space.Edges.Where(e => wanted?.Invoke(e) != false).Select(e => (Edge: e, Of: LocalTransition.Of(space.Model, e.From, e.Step))).ToList();
+        var edges = space.Edges.Where(e => wanted?.Invoke(e) != false).Select(e => (Edge: e, Of: LocalTransition.Of(space.Model, e))).ToList();
         var from = edges.ToLookup(e => e.Edge.From);
         var seen = new HashSet<(LocalTransition, LocalTransition)>();
         var pairs = new Dictionary<string, (Edge, Edge)>(StringComparer.Ordinal);
@@ -94,20 +94,20 @@ public sealed class BinderSpace
         {
             if (!follows)
             {
-                var own = LocalTransition.Of(Model, e.From, e.Step);
+                var own = LocalTransition.Of(Model, e);
                 edges.Add((e, own.ToString()));
                 if (taken.TryAdd(edges[^1].Key, e)) touches[edges[^1].Key] = Semantics.Touches(Model, e.Step.Action, own.From);
                 continue;
             }
             // What follows a step is shown by that step, and seen only by who observes all that the step changes. The first
             // such step is kept, or a later one that shows more of the transition.
-            var all = Semantics.Take(Model, e.From, e.Step.Action, e.Step.Instance);
+            var all = e.Taken;
             var changed = Semantics.Touches(Model, all);
             var sees = changed.All(binder.CanObserve);
             DataValues? moved = null;
             for (var at = 0; at < all.Count; at++)
             {
-                var key = LocalTransition.Of(Model, all[at].Before, all[at].Step).ToString();
+                var key = LocalTransition.Of(Model, all[at]).ToString();
                 edges.Add((e, key));
                 if (shown.Contains(key)) continue;
                 var shows = sees && (at == 0 || Semantics.Shows(Model, all, at, moved ??= Moved(e), i => binder.CanObserve(Model.Instances[i].Machine), i => binder.CanObserve(Model.DataSlots[i].Instance.Machine)));
@@ -223,8 +223,8 @@ public sealed class ModelObligations
         }
         // With what follows it, wherever the action (or this transition of it) is taken.
         HashSet<string> Changed(ActionDef a, HashSet<string> own, LocalTransition? only = null) => !Model.HasFollows ? own :
-            [.. own, .. _space.Edges.Where(e => e.Step.Action == a && (only == null || LocalTransition.Of(Model, e.From, e.Step) == only))
-                .SelectMany(e => Semantics.Touches(Model, Semantics.Take(Model, e.From, e.Step.Action, e.Step.Instance)))];
+            [.. own, .. _space.Edges.Where(e => e.Step.Action == a && (only == null || LocalTransition.Of(Model, e) == only))
+                .SelectMany(e => Semantics.Touches(Model, e.Taken))];
         ActionDef Def(string machine, string action) => Model.Machine(machine).Actions.First(a => a.Name == action);
         switch (o.Kind)
         {
@@ -246,7 +246,7 @@ public sealed class ModelObligations
                 return Action(held, Semantics.Touches(Model, held));
             case ObligationKind.Pair:
                 var both = _pairs.Value[o.Key];
-                var lacks = new[] { both.First, both.Second }.Select(e => new Obligation(ObligationKind.Transition, LocalTransition.Of(Model, e.From, e.Step).ToString())).FirstOrDefault(x => !spaces.Any(s => s.CanCheck(x)));
+                var lacks = new[] { both.First, both.Second }.Select(e => new Obligation(ObligationKind.Transition, LocalTransition.Of(Model, e).ToString())).FirstOrDefault(x => !spaces.Any(s => s.CanCheck(x)));
                 return lacks == null ? "no binder that performs both gets from the one to the other" : $"{lacks.Key}: {WhyNot(lacks, spaces)}";
             case ObligationKind.Param:
                 var of = Model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
