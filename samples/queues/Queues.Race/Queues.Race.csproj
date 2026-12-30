@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The two queues again, compiled from the same files with their pause points kept, and the drivers that stop them there. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <DefineConstants>$(DefineConstants);STATEWALK_SEAMS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Queues/*.cs" LinkBase="Queues" />
+    <Compile Include="../Queues.Driver/Items.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Statewalk.DriverKit/Statewalk.DriverKit.csproj" />
+    <ProjectReference Include="../../../src/Statewalk.Seams/Statewalk.Seams.csproj" />
+  </ItemGroup>
+</Project>
