@@ -13,14 +13,14 @@ public abstract class ShopSpaces : IDisposable
 
     protected string SpacesFile => Path.Combine(Folder, "spaces.kdl");
 
-    protected static string Driver(string? fault = null) => $"python3 {Models.Sample("samples/spaces/shop_driver.py")}{(fault == null ? "" : $" {fault}")}";
+    protected static string Driver(string? fault = null) => $"python3 {Models.Sample("samples/spaces/shop_driver.py").Replace('\\', '/')}{(fault == null ? "" : $" {fault}")}";
 
     /// <summary>The driver is a Python script; the platforms that need none of it have their own runs.</summary>
     protected static bool NoPython => !OperatingSystem.IsLinux() || !TlcOwnershipTests.OnPath("python3");
 
     protected ShopSpaces()
     {
-        foreach (var f in Directory.GetFiles(Models.Sample("samples/spaces"), "*.kdl")) File.Copy(f, Path.Combine(Folder, Path.GetFileName(f)));
+        foreach (var f in Directory.GetFiles(Models.Sample("samples/spaces"), "*.kdl")) File.WriteAllText(Path.Combine(Folder, Path.GetFileName(f)), File.ReadAllText(f).ReplaceLineEndings("\n"));
         Change("spaces.kdl", "python3 samples/spaces/shop_driver.py", Driver());
     }
 
