@@ -8,6 +8,7 @@
   them. A DriverKit handler only has to list it, and can override `ObserveAllAsync` to read them all with one question to its product. In a configuration each part is asked as it can be. A
   driver that does not list it is asked as before.
 - **A request to a driver costs less**: one thread per driver writes it and reads the answer.
+- **The React hooks kit's caches no longer grow without end.** Each keeps the 100 results used last.
 
 ## 1.11.0 (2026-12-30)
 
