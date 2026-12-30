@@ -1,0 +1,42 @@
+// The same shelf for orders of any size and any number of them. The numbers only grow, so there is no last state: this one is proved.
+model "amounts"
+fixture "shelf-500"
+
+actor "ann" role="customer"
+actor "sam" role="staff"
+
+machine "Shelf" {
+    state "Open" initial=#true
+    instance "shelf"
+
+    field "stock" type="int" initial=500 bound=500 observe="how many pieces the shop ever had"
+    field "out" type="int" initial=0 bound=1000 observe="how many were promised to orders so far"
+    field "back" type="int" initial=0 bound=1000 observe="how many of those came back"
+}
+
+machine "Order" {
+    state "None" unborn=#true
+    state "Placed" initial=#true
+    state "Cancelled" terminal=#true
+    instance "o1" initial="None"
+    instance "o2" initial="None"
+    instance "o3" initial="None"
+
+    field "units" type="int" min=0 max=500 initial=0
+
+    action "place" creates=#true {
+        roles "customer"
+        param "units" type="int" min=1 max=500 default=1
+        requires "shelf.out + param.units <= shelf.stock + shelf.back"
+        move from="None" to="Placed"
+        set "units" "param.units"
+        add "shelf.out" "param.units"
+    }
+    action "cancel" {
+        roles "customer"
+        move from="Placed" to="Cancelled"
+        add "shelf.back" "units"
+    }
+}
+
+invariant "never-promised-twice" "shelf.out <= shelf.stock + shelf.back"

@@ -22,6 +22,9 @@ public sealed record RunOptions
     /// </summary>
     public int ShrinkLimit { get; init; }
 
+    /// <summary>How many states are searched for the shortest way to a failure; past that the path the run took is shown.</summary>
+    public int SearchLimit { get; init; } = StateSpace.DefaultLimit;
+
     /// <summary>The <see cref="ShrinkLimit"/> of the commands that take one.</summary>
     public const int DefaultShrinkLimit = 100;
 
@@ -648,7 +651,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [], null, ctx.Artifacts.ToList()) { Action = Failing(stop) };
         if (options is { ConfirmRepro: true, ShrinkLimit: > 0, ReadBack: null })
         {
-            var small = await new Shrinker(model, options.ShrinkLimit, ReplayAsync).ShrinkAsync([.. ctx.Sent], Same(ctx, stop), ct);
+            var small = await new Shrinker(model, options.ShrinkLimit, ReplayAsync, options.SearchLimit).ShrinkAsync([.. ctx.Sent], Same(ctx, stop), ct);
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [.. small.Path.Select(s => s.ToString())], small.Reproduced, ctx.Artifacts.ToList()) { Action = Failing(stop), Shrunk = small.Shrunk };
         }
         var expected = ctx.Waiting ? " (expect waiting)" : " (expect refused)";
@@ -660,7 +663,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             if (stop.Failing != null && stop.FailingIsProbe) taken.Add(stop.Failing + expected);
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, taken, "the run took this path", ctx.Artifacts.ToList()) { Action = Failing(stop) };
         }
-        var prefix = Planner.ToWorld(model, model.Initial, stop.Before) ?? ctx.Path;
+        var prefix = Planner.ToWorld(model, model.Initial, stop.Before, options.SearchLimit) ?? ctx.Path;
         var shortest = prefix.ToList();
         if (stop.Failing != null) shortest.Add(stop.Failing);
         var shortestText = shortest.Select(p => p.ToString() + (stop.FailingIsProbe && ReferenceEquals(p, stop.Failing) ? expected : "")).ToList();

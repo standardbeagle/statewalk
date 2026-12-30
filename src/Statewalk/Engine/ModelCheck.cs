@@ -19,10 +19,11 @@ public sealed record ModelCheck(StateSpace Space, DataSpace? Data)
     public bool Ok => Violations.Count == 0 && !Truncated;
 
     /// <param name="seen">Told now and then how many states were explored, and whether those are the ones with data.</param>
-    public static ModelCheck Of(Model.Model model, Action<int, bool>? seen = null)
+    /// <param name="limit">How many states are explored at most.</param>
+    public static ModelCheck Of(Model.Model model, Action<int, bool>? seen = null, int limit = StateSpace.DefaultLimit)
     {
-        var space = StateSpace.Explore(model, seen: n => seen?.Invoke(n, false));
-        return new ModelCheck(space, model.HasData && !model.Decides ? DataSpace.Explore(model, seen: n => seen?.Invoke(n, true)) : null);
+        var space = StateSpace.Explore(model, limit, seen: n => seen?.Invoke(n, false));
+        return new ModelCheck(space, model.HasData && !model.Decides ? DataSpace.Explore(model, limit, seen: n => seen?.Invoke(n, true)) : null);
     }
 
     /// <summary>What is no violation and still worth a look: moves nothing enables, and an eventually that is an invariant.</summary>

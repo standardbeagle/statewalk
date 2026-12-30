@@ -1,0 +1,75 @@
+// The home of the rule that spans orders and returns: only what both do to the shelf, for two orders and two pieces.
+// statewalk spaces samples/spaces/spaces.kdl
+model "shelf"
+fixture "shelf-2"
+
+actor "ann" role="customer"
+actor "sam" role="staff"
+
+machine "Shelf" {
+    state "Open" initial=#true
+    instance "shelf"
+
+    field "stock" type="int" initial=2 bound=2 observe="how many pieces the shop ever had"
+    field "out" type="int" initial=0 bound=8 observe="how many were promised to orders so far"
+    field "back" type="int" initial=0 bound=8 observe="how many of those came back"
+}
+
+machine "Order" {
+    state "None" unborn=#true
+    state "Placed" initial=#true
+    state "Shipped" terminal=#true
+    state "Cancelled" terminal=#true
+    instance "o1" initial="None"
+    instance "o2" initial="None"
+
+    field "units" type="int" min=0 max=3 initial=0
+
+    action "place" creates=#true {
+        roles "customer"
+        param "units" type="int" min=1 max=2 default=1
+        requires "shelf.out + param.units <= shelf.stock + shelf.back"
+        move from="None" to="Placed"
+        set "units" "param.units"
+        add "shelf.out" "param.units"
+    }
+    action "cancel" {
+        roles "customer"
+        move from="Placed" to="Cancelled"
+        add "shelf.back" "units"
+    }
+    action "ship" {
+        roles "staff"
+        move from="Placed" to="Shipped"
+    }
+}
+
+machine "Return" {
+    state "None" unborn=#true
+    state "Asked" initial=#true
+    state "Received" terminal=#true
+    instance "r1" initial="None" { set "of" "o1"; }
+    instance "r2" initial="None" { set "of" "o2"; }
+
+    field "of" ref="Order"
+
+    action "ask" creates=#true {
+        roles "customer"
+        requires "of is Shipped"
+        move from="None" to="Asked"
+    }
+    action "receive" {
+        roles "staff"
+        move from="Asked" to="Received"
+        add "shelf.back" "of.units"
+    }
+}
+
+invariant "shelf-is-real" "shelf.out <= shelf.stock + shelf.back and shelf.back <= shelf.out"
+
+variant "sells-what-is-gone" expect="shelf-is-real" description="an order does not look at the shelf" {
+    remove "Order.place" "requires"
+}
+variant "takes-back-what-never-left" expect="shelf-is-real" description="a return does not look at its order" {
+    change "Return.ask" "requires" from="of is Shipped" to="of is Shipped or of is Cancelled"
+}

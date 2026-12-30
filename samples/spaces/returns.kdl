@@ -1,0 +1,51 @@
+// The returns of the shop by themselves: two orders are out already, and nothing is ordered here.
+model "returns"
+fixture "two-shipped"
+
+actor "ann" role="customer"
+actor "sam" role="staff"
+
+machine "Shelf" {
+    state "Open" initial=#true
+    instance "shelf"
+
+    field "stock" type="int" initial=3 bound=3 observe="how many pieces the shop ever had"
+    field "out" type="int" initial=3 bound=8 observe="how many were promised to orders so far"
+    field "back" type="int" initial=0 bound=8 observe="how many of those came back"
+}
+
+machine "Order" {
+    state "Shipped" initial=#true
+    instance "o1" { set "units" 1; }
+    instance "o2" { set "units" 2; }
+
+    field "units" type="int" min=0 max=3 initial=0
+}
+
+machine "Return" {
+    state "None" unborn=#true
+    state "Asked" initial=#true
+    state "Received" terminal=#true
+    state "TurnedDown" terminal=#true
+    instance "r1" initial="None" { set "of" "o1"; }
+    instance "r2" initial="None" { set "of" "o2"; }
+
+    field "of" ref="Order"
+
+    action "ask" creates=#true {
+        roles "customer"
+        requires "of is Shipped"
+        move from="None" to="Asked"
+    }
+    action "receive" {
+        roles "staff"
+        move from="Asked" to="Received"
+        add "shelf.back" "of.units"
+    }
+    action "turn-down" {
+        roles "staff"
+        move from="Asked" to="TurnedDown"
+    }
+}
+
+invariant "no-more-back-than-out" "shelf.back <= shelf.out"
