@@ -25,9 +25,9 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 
 | command | does |
 |---|---|
-| `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
+| `statewalk check <model.kdl> [--out DIR] [--memory SIZE]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. A search that needs more than SIZE of memory ends with exit 4 (see "Memory of a search"). |
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--memory SIZE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most SIZE of memory (`512m`, `2g`; default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks no `eventually`, and says so. |
-| `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`. A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
+| `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N] [--memory SIZE]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`. A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
 | `statewalk plan <model.kdl> [<file.feature\|DIR>...] --out FILE [--variant NAME]` | Write scenarios with what has to be seen after every step, for a player without an engine. See "Plans". |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
@@ -517,6 +517,19 @@ For each place the application should take over:
 - The places are signs found in the text; nothing is compiled. One can be harmless, and a large driver without any is listed as such.
 - What a driver moved into classes of its own is not in its size. Shared helpers that host or fake the application say the same about it.
 
+## Memory of a search
+
+The state limit of 200,000 does not bound what `check` and `gen` hold: every step is kept, and with parameters that decide, one state can have thousands. So
+both also have a bound in bytes, which the search looks at after every step.
+
+- `--memory SIZE` sets it, as `512m` or `2g`: the most the process may hold while it searches, its own few megabytes and what it found in earlier searches included.
+- Without it, the bound is half of the memory that is free when the command starts, or a sixteenth of all there is when that is more. The limits of a container count.
+  The other half is for what comes after the search. A SIZE near all there is leaves no room for that, and the command can still run out of memory.
+- Past the bound the command ends with exit 4 and one message on stderr that names the model, the bound and the states reached. It writes no files, and says nothing about the model.
+- It holds for the variants of `check --variants`, which share it with the model, and for `gen --binders`. The report on the model itself is printed before its variants are searched,
+  and its files are written.
+- The other commands that search a model have no such bound.
+
 ## Exit codes
 
 | code | meaning |
@@ -525,6 +538,7 @@ For each place the application should take over:
 | 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a level nothing ran at or that was not run through, a TLC finding. A run with failures and driver faults together exits 1. |
 | 2 | Input error: the model does not load or validate, a scenario is invalid (`run` validates every scenario before it starts the driver), a missing file, a bad option. |
 | 3 | Fault: the driver could not start, refused `hello` or faulted on a scenario; TLC or docker could not run or did not complete; a file or folder could not be read or written (a full disk, an unwritable `--out`, `--junit` or `--coverage`), also when scenarios failed before it. Never a verdict on the product. |
+| 4 | The search of `check` or `gen` needs more memory than its bound (`--memory`). Never a verdict on the model. |
 | 130, 143 | Stopped by SIGINT or SIGTERM before it finished. With `--json` no object is printed. |
 
 `run`, `serve` and `tlc` first end what they started. A driver gets the end of its input (it shuts down as on `bye`) and 5 seconds, then it and
@@ -551,13 +565,13 @@ Every command that reads a model reports its `kind`, `application` or `concept` 
 
 ### Errors: `statewalk.error/1`
 
-Any command that ends with exit 2 or 3 before it can report its own object prints:
+Any command that ends with exit 2, 3 or 4 before it can report its own object prints:
 
 ```json
 { "schema": "statewalk.error/1", "exitCode": 2, "kind": "model", "message": "…", "problems": ["…"] }
 ```
 
-`kind` is `model`, `scenarios`, `trace`, `usage` or `fault`. A file or folder that could not be read or written, on a full
+`kind` is `model`, `scenarios`, `trace`, `usage`, `fault` or `memory` (exit 4). A file or folder that could not be read or written, on a full
 disk for example, is a `fault` (exit 3); an input file that does not exist is `usage` (exit 2). `problems` lists every validation problem at once.
 
 ### `statewalk.check/1`

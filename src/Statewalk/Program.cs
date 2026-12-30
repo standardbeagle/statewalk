@@ -25,22 +25,23 @@ namespace Statewalk;
 /// <summary>
 /// The command line. Exit codes are stable: 0 pass, 1 failures (a violation, a failed scenario, a TLC
 /// finding), 2 a model, scenario or usage error, 3 a driver fault, or a tool (docker, TLC) that could not run
-/// or a file that could not be read or written. With <c>--json</c> every command prints exactly one JSON object on stdout (its <c>schema</c>
+/// or a file that could not be read or written, 4 a search that needs more memory than its bound. With <c>--json</c> every command prints exactly one JSON object on stdout (its <c>schema</c>
 /// names the shape, docs/cli.md documents it) and its progress goes to stderr.
 /// </summary>
 public static class Program
 {
-    public const int ExitPass = 0, ExitFailures = 1, ExitInput = 2, ExitFault = 3;
+    public const int ExitPass = 0, ExitFailures = 1, ExitInput = 2, ExitFault = 3, ExitMemory = 4;
 
     private const string Usage = """
         statewalk — deterministic, model-based state navigation tests
 
-          statewalk check <model.kdl> [--variant NAME | --variants] [--out DIR] [--json]
+          statewalk check <model.kdl> [--variant NAME | --variants] [--out DIR] [--memory SIZE] [--json]
               Validate the model, explore its states (invariants, deadlocks, unreachable moves) and, when it
               declares data, its data within bounds; write <name>.tla, <name>.cfg and <name>.mmd to DIR
               (default: a folder of its own in the user's cache, printed at the end; never the current one).
               --variants also checks every variant the model declares: each must break the rules its
-              expect names.
+              expect names. A search that needs more than SIZE memory (512m, 2g; default half of
+              what is free) ends with a message and exit code 4.
           statewalk tlc <model.kdl> [--variant NAME] [--out DIR] [--image IMAGE] [--memory SIZE] [--json]
               Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
               tman.run=$TMAN_RUN_ID) of at most SIZE memory (512m, 2g; default 1024m). Reports invariant violations and deadlocks with the shortest trace.
@@ -50,11 +51,11 @@ public static class Program
               concept) and the rules that span them, and report by kind. --estimate only says how large each is
               and which kind would fit. --walk N runs that one walk of a seed again.
           statewalk gen <model.kdl> [--variant NAME] [--binders FILE [--binder NAME]] --out DIR
-                        [--combinations N] [--seed N] [--json]
+                        [--combinations N] [--seed N] [--memory SIZE] [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
               combinations.feature has every two values of an action's parameters together, in at most
-              --combinations scenarios per action (default 200); --seed (default 1) says which.
+              --combinations scenarios per action (default 200); --seed (default 1) says which. --memory is as for check.
           statewalk plan <model.kdl> [<scenarios.feature|DIR>...] --out FILE [--variant NAME] [--json]
               Write scenarios with what must be seen after every step, for a player that runs them inside a
               component's test (drivers/react-hooks). They are what `gen` writes, ordered so that one goes on
@@ -109,7 +110,8 @@ public static class Program
               parameters, the accessible controls and the roles with no route.
           statewalk --version
 
-        Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault, or a tool could not run or a file not be read or written.
+        Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault, or a tool could not run or a file not be read or written,
+        4 the search of check or gen needs more memory than its bound.
         Reference: docs/cli.md.
         """;
 
@@ -170,6 +172,10 @@ public static class Program
         catch (UsageException e)
         {
             return Error(ExitInput, "usage", e.Message, []);
+        }
+        catch (SearchBoundException e)
+        {
+            return Error(ExitMemory, "memory", $"{e.Message} (--memory SIZE sets the bound)", []);
         }
         catch (FaultException e)
         {
@@ -352,13 +358,13 @@ public static class Program
     }
 
     /// <summary>Explores each variant and holds it to its <c>expect</c>. Returns what was found, as JSON.</summary>
-    private static (bool Ok, JsonArray? Json) CheckVariants(string file, Model.Model model, TextWriter o)
+    private static (bool Ok, JsonArray? Json) CheckVariants(string file, Model.Model model, SearchBound bound, TextWriter o)
     {
         var allOk = true;
         var json = new JsonArray();
         foreach (var def in model.Variants)
         {
-            var variant = new VariantCheck(def, Explore(LoadModel(file, def.Name)));
+            var variant = new VariantCheck(def, Explore(LoadModel(file, def.Name), bound));
             var check = variant.Check;
             allOk &= variant.Ok;
             foreach (var r in def.Expect)
@@ -389,17 +395,22 @@ public static class Program
     }
 
     /// <summary>Explores the model; the terminal is told how many states there are so far.</summary>
-    private static ModelCheck Explore(Model.Model model) => ModelCheck.Of(model, (states, withData) =>
-        _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{(withData ? " with data" : "")} explored")));
+    private static ModelCheck Explore(Model.Model model, SearchBound bound) => ModelCheck.Of(model, (states, withData) =>
+        _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{(withData ? " with data" : "")} explored")), bound: bound);
+
+    /// <summary>What --memory lets the searches of a command hold; without it, a share of what is free.</summary>
+    private static SearchBound Bound(Args a) => a["--memory"] is not { } size ? SearchBound.OfFreeMemory()
+        : TlcRunner.MemoryMb(size, least: 1) is { } mb ? new SearchBound(mb * 1024L * 1024) : throw new UsageException($"--memory takes a size like 512m or 2g, not '{size}'");
 
     private static int Check(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out", "--variant"], "--variants");
+        var a = Args.Parse(argv, ["--out", "--variant", "--memory"], "--variants");
         if (a.Positional.Count != 1) throw new UsageException("check takes one model file");
         if (a.Has("--variants") && a.Has("--variant")) throw new UsageException("check takes --variant NAME (that one, as a model) or --variants (all, each against its expect), not both");
+        var bound = Bound(a);
         var model = LoadModel(a.Positional[0], a["--variant"]);
         _status = ProgramStatus.Begin($"checking {model.Name}");
-        var check = Explore(model);
+        var check = Explore(model, bound);
         var (space, data) = (check.Space, check.Data);
         var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
         Directory.CreateDirectory(outDir);
@@ -431,7 +442,7 @@ public static class Program
             WritePath(o, v);
         }
         o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd");
-        var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, o) : (Ok: true, Json: (JsonArray?)null);
+        var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, bound, o) : (Ok: true, Json: (JsonArray?)null);
         var exit = check.Ok && variants.Ok ? ExitPass : ExitFailures;
         if (_json)
         {
@@ -561,16 +572,17 @@ public static class Program
 
     private static int Gen(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder", "--combinations", "--seed"]);
+        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder", "--combinations", "--seed", "--memory"]);
         if (a.Positional.Count != 1 || a["--out"] == null) throw new UsageException("gen takes one model file and --out DIR");
         if ((a.Has("--binders") || a.Has("--binder")) && (a.Has("--combinations") || a.Has("--seed")))
             throw new UsageException("--combinations and --seed are for a gen without --binders: a binder gets what is placed there, and no combinations");
         var combinations = Number(a, "--combinations", 1, Generator.DefaultCombinations);
         var seed = Number(a, "--seed", 0, Generator.DefaultSeed);
+        var bound = Bound(a);
         var model = LoadModel(a.Positional[0], a["--variant"]);
         Directory.CreateDirectory(a["--out"]!);
         var written = new JsonArray();
-        foreach (var g in PlacementsFor(a, model) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model, combinations, seed))
+        foreach (var g in PlacementsFor(a, model, bound) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model, combinations, seed, bound))
         {
             var path = Path.Combine(a["--out"]!, g.FileName);
             File.WriteAllText(path, g.Text);
@@ -619,19 +631,19 @@ public static class Program
     }
 
     /// <summary>The binder that --binders and --binder name, placed in its file; without --binder the one at each level the model names. Null when neither is given.</summary>
-    private static IReadOnlyList<(Placement Placement, BinderSpace Binder)>? PlacementsFor(Args a, Model.Model model)
+    private static IReadOnlyList<(Placement Placement, BinderSpace Binder)>? PlacementsFor(Args a, Model.Model model, SearchBound? bound = null)
     {
         if (!a.Has("--binders") && !a.Has("--binder")) return null;
         if (a["--binders"] is not { } path || !a.Has("--binder") && model.Levels.Count == 0) throw new UsageException("--binder NAME and --binders FILE go together (only a model that names its levels runs as all of them)");
         var file = LoadBinders(path, model);
-        var of = new ModelObligations(model);
-        return [.. (a["--binder"] is { } name ? [Named(file, name, path)] : file.Levels.Select(l => l.Binder)).Select(b => Placed(of, file.GroupOf(b), b.Name))];
+        var of = new ModelObligations(model, bound);
+        return [.. (a["--binder"] is { } name ? [Named(file, name, path)] : file.Levels.Select(l => l.Binder)).Select(b => Placed(of, file.GroupOf(b), b.Name, bound))];
     }
 
     /// <summary>Where the binder's obligations are, once it is known that no step of its flow lacks something another has to give.</summary>
-    private static (Placement Placement, BinderSpace Binder) Placed(ModelObligations of, BinderFile group, string name)
+    private static (Placement Placement, BinderSpace Binder) Placed(ModelObligations of, BinderFile group, string name, SearchBound? bound = null)
     {
-        var placement = new Placement(of, group);
+        var placement = new Placement(of, group, bound);
         var at = placement.Binder(name);
         return Handed.Lacks(at) is { Count: > 0 } lacks ? throw new ModelException(lacks) : (placement, at);
     }

@@ -53,7 +53,7 @@ internal sealed class Measurement
 
     private IEnumerable<string> Samples() => Directory.GetFiles(Path.Combine(_root, "samples"), "*.kdl", SearchOption.AllDirectories)
         // Not what models include, nor binders, nor the two that have more states than a search ends with.
-        // On amounts.kdl check runs out of memory; worktrack task 01mb49j7kh7wx2vpyewjf84w1f has it end cleanly.
+        // On amounts.kdl check ends at its memory bound (docs/cli.md, "Memory of a search").
         .Where(f => File.ReadLines(f).Any(l => l.StartsWith("model ", StringComparison.Ordinal)))
         .Where(f => Path.GetRelativePath(_root, f).Replace('\\', '/') is not ("samples/spaces/amounts.kdl" or "samples/spaces/orders.kdl")).Order(StringComparer.Ordinal);
 

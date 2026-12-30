@@ -1,11 +1,13 @@
 using System.Text.Json.Nodes;
+using Statewalk.Binders;
+using Statewalk.Engine;
 
 namespace Statewalk.Tests;
 
 [CollectionDefinition("console", DisableParallelization = true)]
 public class ConsoleCollection;
 
-/// <summary>The command line's stable surface: exit codes 0/1/2/3 and one JSON object per --json command.</summary>
+/// <summary>The command line's stable surface: exit codes 0/1/2/3/4 and one JSON object per --json command.</summary>
 [Collection("console")]
 public class CliTests : IDisposable
 {
@@ -105,6 +107,81 @@ public class CliTests : IDisposable
         Assert.Equal(1, exit);
         var v = Json(text)["violations"]!.AsArray().Single()!;
         Assert.Equal(("day-cap", "e1"), (v["rule"]!.GetValue<string>(), v["instance"]!.GetValue<string>()));
+    }
+
+    /// <summary>What a command wrote to stderr as well.</summary>
+    private static async Task<(int Exit, string Out, string Err)> CliWithErrors(params string[] args)
+    {
+        var (stdout, stderr) = (Console.Out, Console.Error);
+        var (o, e) = (new StringWriter(), new StringWriter());
+        Console.SetOut(o);
+        Console.SetError(e);
+        try
+        {
+            return (await Program.Main(args), o.ToString(), e.ToString());
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+    }
+
+    [Theory]
+    [InlineData("check")]
+    [InlineData("gen")]
+    public async Task A_search_past_its_memory_bound_exits_4_and_says_how_far_it_got(string command)
+    {
+        // 200,000 states with nine steps each: several times the bound, which has room for the tests' own memory.
+        var (model, made) = (Write("grid.kdl", SameOutputTests.Grid(9)), Path.Combine(_dir, "made"));
+        var (exit, text, error) = await CliWithErrors(command, model, "--out", made, "--memory", "150m");
+        Assert.Equal(4, exit);
+        Assert.Empty(text);
+        Assert.Matches(@"^statewalk: grid: the search needs more memory than its bound of 150 MB; it reached [1-9]\d{2,} states and explored [1-9]\d{2,} of them", error);
+        Assert.Single(error.TrimEnd().Split('\n'));
+        Assert.False(Directory.Exists(made) && Directory.EnumerateFileSystemEntries(made).Any());
+
+        var (jexit, json) = await Cli(command, model, "--out", made, "--memory", "150m", "--json");
+        Assert.Equal(4, jexit);
+        var j = Json(json);
+        Assert.Equal(("statewalk.error/1", 4, "memory"), (j["schema"]!.GetValue<string>(), j["exitCode"]!.GetValue<int>(), j["kind"]!.GetValue<string>()));
+        Assert.Matches(@"grid: .* 150 MB; it reached \d+ states", j["message"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Each_search_looks_at_the_bound()
+    {
+        // The process holds more than this before it starts, so the first look ends the search.
+        var bound = new SearchBound(1);
+        var model = Models.Load(Timer.Text);
+        Assert.Throws<SearchBoundException>(() => StateSpace.Explore(model, bound: bound));
+        Assert.Throws<SearchBoundException>(() => DataSpace.Explore(model, bound: bound));
+        Assert.Throws<SearchBoundException>(() => new ModelObligations(model, bound));
+        Assert.Throws<SearchBoundException>(() => new BinderSpace(new BinderDef("all", "p", null, ["Job.*"], ["Job"]), model, bound));
+    }
+
+    [Theory]
+    [InlineData("check")]
+    [InlineData("gen")]
+    public async Task A_search_within_its_memory_bound_reports_as_without_one(string command)
+    {
+        var (model, made) = (Write("timer.kdl", Timer.Text), Path.Combine(_dir, "made"));
+        foreach (var json in new[] { Array.Empty<string>(), ["--json"] })
+        {
+            var plain = await CliWithErrors([command, model, "--out", made, .. json]);
+            Assert.Equal(0, plain.Exit);
+            Assert.Equal(plain, await CliWithErrors([command, model, "--out", made, "--memory", "4g", .. json]));
+        }
+    }
+
+    [Theory]
+    [InlineData("0m")]
+    [InlineData("12")]
+    [InlineData("lots")]
+    public async Task A_memory_bound_that_is_no_size_exits_2(string size)
+    {
+        foreach (var command in new[] { "check", "gen" })
+            Assert.Equal(2, (await Cli(command, Write("timer.kdl", Timer.Text), "--out", _dir, "--memory", size)).Exit);
     }
 
     [Fact]

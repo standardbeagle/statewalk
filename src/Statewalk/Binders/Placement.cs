@@ -76,12 +76,12 @@ public sealed class BinderSpace
             _ => null,
         }).All(i => i == null || Binder.CanObserve(Model.MachineOf(i).Name));
 
-    public BinderSpace(BinderDef binder, Model.Model model)
+    public BinderSpace(BinderDef binder, Model.Model model, SearchBound? bound = null)
     {
         Binder = binder;
         Model = binder.Narrow(model);
         // A move its adapter has no surface for stays in the model (it is allowed, so no refusal is asked), and leads nowhere here.
-        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.HasSurface(s.Action, w[Model.IndexOf(s.Instance)], binder.Adapter));
+        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.HasSurface(s.Action, w[Model.IndexOf(s.Instance)], binder.Adapter), bound: bound);
         var taken = new Dictionary<string, Edge>(StringComparer.Ordinal);
         var touches = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var edges = new List<(Edge Edge, string Key)>();
@@ -179,10 +179,10 @@ public sealed class ModelObligations
     /// <summary>The exploration stopped at the state limit: what lies past it is not listed.</summary>
     public bool Truncated => _space.Truncated;
 
-    public ModelObligations(Model.Model model)
+    public ModelObligations(Model.Model model, SearchBound? bound = null)
     {
         Model = model;
-        _space = StateSpace.Explore(model);
+        _space = StateSpace.Explore(model, bound: bound);
         _transitions = _space.LocalTransitions().ToDictionary(t => t.ToString(), StringComparer.Ordinal);
         _refusals = Coverage.RefusalProbes(_space).ToDictionary(p => p.Key, StringComparer.Ordinal);
         _waits = Coverage.WaitProbes(_space).ToDictionary(p => p.Key, StringComparer.Ordinal);
@@ -286,11 +286,12 @@ public sealed class Placement
     }
 
     /// <param name="of">What there is to place. Several placements of one model share it, so the model is explored once.</param>
-    public Placement(ModelObligations of, BinderFile file)
+    /// <param name="bound">How much memory the searches of the binders may hold.</param>
+    public Placement(ModelObligations of, BinderFile file, SearchBound? bound = null)
     {
         Of = of;
         File = file;
-        Binders = [.. file.Binders.Select(b => new BinderSpace(b, Model))];
+        Binders = [.. file.Binders.Select(b => new BinderSpace(b, Model, bound))];
         Truncated = of.Truncated || Binders.Any(b => b.Space.Truncated);
         var used = new HashSet<PlaceRule>();
         Placed Place(Obligation o)
