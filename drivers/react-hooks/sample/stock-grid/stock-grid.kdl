@@ -1,0 +1,153 @@
+// A grid of stock with sorting, filtering, paging, selection and cell editing, whose saves come late, get lost or are refused.
+// Which row is where is one rule, `wanted`, read after every step: so what an edit does to a filtered, sorted, paged grid is said once.
+//   statewalk check stock-grid.kdl
+model "stock-grid"
+actor "ann" role="user"
+actor "server" role="server"
+
+machine "Grid" {
+    state "None" unborn=#true description="not mounted yet"
+    state "Open" initial=#true observe="the table is on the page"
+
+    field "sort" one-of="name quantity" observe="the column whose header says it is sorted"
+    field "only" one-of="all stocked" observe="what the filter is set to"
+    field "page" type="int" min=1 max=2 initial=1 observe="the page the pager says is shown"
+    field "pages" type="int" initial=2 observe="how many pages the pager says there are"
+    field "total" type="int" initial=2 observe="the footer's sum, of every row and not only those shown"
+    field "editing" ref="Row" observe="the row whose quantity is being edited, hidden or not"
+    field "draft" type="int" min=0 max=1 observe="what is typed so far, 0 when nothing is edited"
+    instance "grid" initial="None"
+
+    let "needed" "if(count(Row where passes) > 2, 2, 1)"
+    let "at" "if(page > needed, needed, page)"
+
+    action "mount" creates=#true { move from="None" to="Open"; roles "user"; }
+    action "sort" {
+        move from="Open" to="Open"
+        roles "user"
+        param "by" one-of="name quantity"
+        requires "by != sort" bound=#true
+        set "sort" "by"
+        set "page" "1"
+    }
+    action "filter" {
+        move from="Open" to="Open"
+        roles "user"
+        param "to" one-of="all stocked"
+        requires "to != only" bound=#true
+        set "only" "to"
+        set "page" "1"
+    }
+    action "turn" description="to the other page" {
+        move from="Open" to="Open"
+        roles "user"
+        requires "pages == 2" bound=#true
+        set "page" "if(page == 1, 2, 1)"
+    }
+    action "type" {
+        move from="Open" to="Open"
+        roles "user"
+        param "quantity" type="int" min=0 max=1 default=0
+        requires "editing != none and editing.place > 0 and quantity != draft" bound=#true
+        set "draft" "quantity"
+    }
+    action "cancel" {
+        move from="Open" to="Open"
+        roles "user"
+        requires "editing != none and editing.place > 0" bound=#true
+        set "editing" "none"
+        set "draft" "0"
+    }
+    action "commit" description="Enter: shown at once, and sent. A value that did not change is not sent" {
+        roles "user"
+        requires "grid is Open and editing != none and editing.place > 0 and save in (Idle, Refused)" bound=#true
+        case "draft == editing.quantity" { set "editing" "none"; set "draft" "0"; }
+        else {
+            effect instance="save" from="Idle" to="Sending"
+            effect instance="save" from="Refused" to="Sending"
+            set "save.row" "editing"
+            set "save.before" "editing.quantity"
+            set "editing" "none"
+            set "draft" "0"
+            change "editing" { set "quantity" "draft"; }
+        }
+    }
+    action "arrange" follows=#true description="what the last step did to the pages, the places and the total" {
+        move from="Open" to="Open"
+        requires "page != at or pages != needed or total != sum(Row.quantity where state is Listed) or any(Row where place != wanted)"
+        set "page" "at"
+        set "pages" "needed"
+        set "total" "sum(Row.quantity where state is Listed)"
+        change "Row" where="place != wanted" { set "place" "it.wanted"; }
+    }
+}
+
+machine "Row" {
+    state "Listed" initial=#true observe="the server has it"
+    field "rank" type="int" min=1 max=3 observe="its place by name"
+    field "place" type="int" min=0 max=2 observe="the line of the table it is on, 0 when it is not shown"
+    field "quantity" type="int" min=0 max=1 observe="what its cell shows, while it is shown"
+    field "stored" type="int" min=0 max=1 observe="what the server has"
+    field "selected" type="bool" initial=#false observe="its checkbox, and its name in the list of selected rows"
+
+    instance "ash" { set "rank" 1; set "quantity" 1; set "stored" 1; }
+    instance "birch" { set "rank" 2; set "quantity" 0; set "stored" 0; }
+    instance "cedar" { set "rank" 3; set "quantity" 1; set "stored" 1; }
+
+    let "passes" "grid.only == all or quantity > 0"
+    let "ahead" "if(grid.sort == name, count(Row where passes and rank < self.rank), count(Row where passes and (quantity < self.quantity or (quantity == self.quantity and rank < self.rank))))"
+    let "wanted" "if(not passes, 0, if(grid.at == 1, if(ahead == 0, 1, if(ahead == 1, 2, 0)), if(ahead == 2, 1, 0)))"
+
+    action "select" {
+        move from="Listed" to="Listed"
+        roles "user"
+        requires "place > 0" bound=#true
+        set "selected" "not selected"
+    }
+    action "edit" description="opens its cell. Another row's unsaved edit is dropped" {
+        move from="Listed" to="Listed"
+        roles "user"
+        requires "place > 0 and grid.editing != self" bound=#true
+        set "grid.editing" "$instance"
+        set "grid.draft" "quantity"
+    }
+
+    invariant "only-what-passes-is-shown" "place > 0 => passes"
+    invariant "shown-is-stored-or-on-its-way" "quantity == stored or (save.row == self and save in (Sending, Lost))"
+}
+
+machine "Save" {
+    state "Idle" initial=#true observe="nothing is said about saving"
+    state "Sending" observe="the status says saving"
+    state "Lost" observe="the status says there was no answer and offers to try again"
+    state "Refused" observe="an alert says the row was not saved"
+    field "row" ref="Row" observe="the row the status or the alert names"
+    field "before" type="int" min=0 max=1 observe="what goes back when it is refused"
+    instance "save"
+
+    action "lands" environment=#true description="also after it was given up for lost" {
+        move from="Sending" to="Idle"
+        move from="Lost" to="Idle"
+        roles "server"
+        change "row" { set "stored" "it.quantity"; }
+        set "row" "none"
+        set "before" "0"
+    }
+    action "refused" environment=#true {
+        move from="Sending" to="Refused"
+        move from="Lost" to="Refused"
+        roles "server"
+        change "row" { set "quantity" "before"; }
+        set "before" "0"
+    }
+    action "times-out" environment=#true {
+        move from="Sending" to="Lost"
+        roles "server"
+        clock by="PT10S"
+    }
+    action "retry" { move from="Lost" to="Sending"; roles "user"; }
+    action "dismiss" { move from="Refused" to="Idle"; roles "user"; set "row" "none"; }
+}
+
+invariant "one-row-a-line" "count(Row where place == 1) <= 1 and count(Row where place == 2) <= 1"
+invariant "no-empty-first-line" "any(Row where place == 2) => any(Row where place == 1)"
