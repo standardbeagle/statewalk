@@ -3,23 +3,23 @@
  *
  *   hookModel(spec, { model: 'models/use-search.kdl' })
  *
- * registers one Vitest test that runs `statewalk check`, `gen` and `run` on the model, with this test's
- * worker as the driver: statewalk starts cli/relay.mjs as its driver command, the relay joins this
- * worker over a Unix socket, and the session renders the hook here, in Vitest's environment, with the
- * project's own transforms and aliases. The test fails with statewalk's findings: each failing
+ * registers one Vitest test that runs `statewalk run` on the model, after `check` and `gen`, whose result
+ * the tests of one model share (generated.ts). This test's worker is the driver: statewalk starts
+ * cli/relay.mjs as its driver command, the relay joins this worker over a Unix socket, and the session
+ * renders the hook here, in Vitest's environment, with the project's own transforms and aliases. The test fails with statewalk's findings: each failing
  * scenario's expected and observed values and the shortest path that reproduces it.
  *
  * When STATEWALK_DRIVER_SOCKET is set (cli/statewalk-react-driver.mjs started this file for a
  * statewalk run that testwalk owns), the test serves that socket instead and statewalk judges.
  */
 import { test } from 'vitest';
-import { spawn } from 'node:child_process';
 import { createServer, createConnection, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generatedFeatures, parse, sh } from './generated.ts';
 import { HookSession, type HookDriverSpec, type ProtocolRequest } from './driver.ts';
 
 export interface HookModelOptions {
@@ -61,7 +61,7 @@ export interface StatewalkRun {
     };
   }>;
   coverage?: unknown;
-  /** Wall time of the whole check+gen+run, in ms. Added by the kit. */
+  /** Wall time of the run, and of check and gen where this test had to make them, in ms. Added by the kit. */
   wallMs?: number;
 }
 
@@ -88,49 +88,19 @@ export function serveSocket(socket: Socket, session: HookSession): Promise<void>
   });
 }
 
-function sh(cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((ok, fail) => {
-    const quoted = args.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
-    const child = spawn(`${cmd} ${quoted}`, { shell: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', fail);
-    child.on('close', (code) => ok({ code: code ?? -1, stdout, stderr }));
-  });
-}
-
-function parse(label: string, r: { code: number; stdout: string; stderr: string }): any {
-  try {
-    return JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
-  } catch {
-    throw new Error(`statewalk ${label} exited ${r.code} with no JSON:\n${r.stdout}\n${r.stderr}`);
-  }
-}
-
-/** Runs check, gen (unless features are given) and run with this process as the driver. */
+/** Runs the model with this process as the driver, once check passes. Check and gen are shared between tests (generated.ts). */
 export async function runHookModel(spec: HookDriverSpec, opts: HookModelOptions): Promise<StatewalkRun> {
   const started = Date.now();
   const statewalk = opts.statewalk ?? process.env.STATEWALK ?? 'statewalk';
   const model = resolve(opts.model);
   const work = mkdtempSync(join(tmpdir(), 'swrh-'));
   try {
-    const check = parse('check', await sh(statewalk, ['check', model, '--out', join(work, 'check'), '--json']));
-    if (!check.ok) {
-      throw new Error(`statewalk check ${basename(model)} failed:\n${JSON.stringify(check.violations ?? check.problems ?? check, null, 2)}`);
-    }
-    let features = opts.features ? [opts.features].flat().map((f) => resolve(f)) : undefined;
-    if (!features) {
-      const out = join(work, 'features');
-      const gen = parse('gen', await sh(statewalk, ['gen', model, '--out', out, '--json']));
-      if (!gen.ok) throw new Error(`statewalk gen failed: ${JSON.stringify(gen)}`);
-      // A hook model's forbidden attempts are mostly its own bounds (a third rerender), not rules the
-      // hook enforces, so refusal scenarios run only when asked for.
-      features = (gen.files as Array<{ path: string }>)
-        .map((f) => resolve(f.path))
-        .filter((f) => opts.refusals || basename(f) !== 'refusals.feature');
-    }
+    const generated = await generatedFeatures(statewalk, model);
+    // A hook model's forbidden attempts are mostly its own bounds (a third rerender), not rules the
+    // hook enforces, so refusal scenarios run only when asked for.
+    const features = opts.features
+      ? [opts.features].flat().map((f) => resolve(f))
+      : generated.filter((f) => opts.refusals || basename(f) !== 'refusals.feature');
     const sock = join(work, 'driver.sock');
     const session = new HookSession(spec);
     const served: Promise<void>[] = [];

@@ -8,6 +8,8 @@
 - **A generated scenario no longer ends where a lost effect cannot be seen yet.** Where a transition, a pair or a parameter value ends in a state that shares its `observe-as` with another,
   `gen` (and `run` and `serve`, which generate too) adds the shortest further steps that tell the two apart, such as the answer to a save on its way. Scenarios of a model without a shared
   `observe-as` are the same text as before; regenerate committed ones of a model that has it.
+- **The React hooks kit checks a model once, not once per hook.** `hookModel` keeps what `check` and `gen` make of a model in `node_modules/.cache/statewalk-react-hooks`, for all tests and
+  Vitest workers that use it. A changed model, included file or statewalk version makes it again, and a failed check is reported by every test of the model.
 
 ## 1.10.0 (2026-12-29)
 

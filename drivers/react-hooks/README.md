@@ -17,6 +17,7 @@ The guide is [docs/react-hooks.md](../../docs/react-hooks.md).
 | `src/react-instrument.ts` | the tracked `react` module for `vi.mock('react', ...)` |
 | `src/routers.tsx` | the virtual-router and react-router harnesses |
 | `src/vitest.ts` | `hookModel`: a Vitest test that runs statewalk with this worker as the driver |
+| `src/generated.ts` | the result of `check` and `gen`, shared by the tests and workers that use one model |
 | `cli/relay.mjs` | statewalk's driver command for `hookModel` |
 | `cli/statewalk-react-driver.mjs` | a driver command for statewalk or testwalk that starts Vitest on one model file |
 | `vendor.mjs` | copies the kit into a project, pinned to a commit |
