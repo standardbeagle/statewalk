@@ -320,9 +320,19 @@ public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IRe
     public bool IsView => States.Any(s => s.When != null);
 
     /// <summary>False for a name no state has, as when no view or more than one holds.</summary>
-    public bool Unborn(string state) => States.Any(s => s.Name == state && s.Unborn);
+    public bool Unborn(string state)
+    {
+        foreach (var s in States)
+            if (s.Name == state) return s.Unborn;
+        return false;
+    }
 
-    public StateDef State(string name) => States.First(s => s.Name == name);
+    public StateDef State(string name)
+    {
+        foreach (var s in States)
+            if (s.Name == name) return s;
+        throw new InvalidOperationException($"machine '{Name}' has no state '{name}'");
+    }
 
     public bool HasState(string name) => States.Any(s => s.Name == name);
 
@@ -443,6 +453,13 @@ public sealed record Model(
     public IReadOnlyList<(InstanceDef Instance, FieldDef Field)> DataSlots { get; } =
         Machines.SelectMany(m => m.Instances.SelectMany(i => m.Fields.Select(f => (i, f)))).ToList();
 
+    private Dictionary<string, IReadOnlyList<string>>? _instancesOf;
+
+    /// <summary>The names of a machine's instances, as <see cref="Instances"/> has them.</summary>
+    public IReadOnlyList<string> InstancesOf(string machine) =>
+        (_instancesOf ?? LazyInitializer.EnsureInitialized(ref _instancesOf, () => Instances.GroupBy(i => i.Machine).ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(i => i.Name)], StringComparer.Ordinal)))
+        .GetValueOrDefault(machine) ?? [];
+
     public bool HasData => DataSlots.Count > 0;
 
     public IEnumerable<ActionDef> Actions => Machines.SelectMany(m => m.Actions);
@@ -493,7 +510,26 @@ public sealed record Model(
     /// <summary>The parameters of an action that decide something.</summary>
     public IReadOnlyList<ParamDef> DecidingParams(ActionDef action) => Deciding.Any ? Deciding.ParamsOf(action) : [];
 
-    public MachineDef Machine(string name) => Machines.First(m => m.Name == name);
+    private Tuple<IReadOnlyList<MachineDef>, IReadOnlyList<ActorDef>, Engine.BoundAction[]>? _bound;
+
+    /// <summary>Each action once for each of its <see cref="Bindings"/>, in declaration order: all that a step or an attempt can be made of.</summary>
+    internal Engine.BoundAction[] BoundActions
+    {
+        get
+        {
+            var known = _bound;
+            if (known == null || !ReferenceEquals(known.Item1, Machines) || !ReferenceEquals(known.Item2, Actors))
+                _bound = known = Tuple.Create(Machines, Actors, Machines.SelectMany(m => m.Actions.SelectMany(a => Bindings(a).Select(b => new Engine.BoundAction(this, m, a, b)))).ToArray());
+            return known.Item3;
+        }
+    }
+
+    public MachineDef Machine(string name)
+    {
+        foreach (var m in Machines)
+            if (m.Name == name) return m;
+        throw new InvalidOperationException($"the model has no machine '{name}'");
+    }
 
     public MachineDef MachineOf(string instance) => Machine(Instances[IndexOf(instance)].Machine);
 
