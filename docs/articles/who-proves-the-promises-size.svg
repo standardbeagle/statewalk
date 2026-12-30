@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 610" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title id="t">How large a rewrite of the world's software is</title>
+<desc id="d">Areas drawn to scale. A large square stands for an assumed 2 trillion lines of code. Its lower 40 percent is the 800 billion lines of COBOL that a vendor's survey estimates. A small square in it is Google's 2 billion lines of 2015. That square is drawn again, enlarged, and in it a very small square is Bun, 535,496 lines, which agents rewrote in eleven days. The large square holds 3.7 million Buns.</desc>
+<rect width="900" height="610" fill="#ffffff"/>
+<text x="30" y="40" font-size="22" font-weight="600" fill="#191919">One rewrite took eleven days. The world may hold 3.7 million that size.</text>
+<text x="30" y="66" font-size="15" fill="#666666">Area = lines of code, to scale within each square</text>
+<rect x="30" y="96" width="440" height="440" fill="#cfe2f9"/>
+<rect x="30" y="360" width="440" height="176" fill="#9dc4f2"/>
+<text x="46" y="128" font-size="17" font-weight="600" fill="#191919">All software: 2 trillion lines</text>
+<text x="46" y="150" font-size="14" fill="#444444">our assumption; nobody has counted</text>
+<text x="46" y="390" font-size="17" font-weight="600" fill="#191919">COBOL: about 800 billion</text>
+<text x="46" y="412" font-size="14" fill="#444444">a vendor's survey, 2022</text>
+<path d="M440 186L560 96M440 199.91L560 396" stroke="#8a8a8a" stroke-width="1" fill="none"/>
+<rect x="426.09" y="186" width="13.91" height="13.91" fill="#257de0"/>
+<rect x="560" y="96" width="300" height="300" fill="#257de0"/>
+<text x="574" y="128" font-size="17" font-weight="600" fill="#ffffff">The small square, enlarged</text>
+<text x="574" y="150" font-size="15" fill="#ffffff">Google, 2015: 2 billion lines</text>
+<rect x="648.5" y="244.5" width="7.91" height="7.91" fill="#ffffff"/>
+<rect x="650" y="246" width="4.91" height="4.91" fill="#f47230"/>
+<path d="M659.91 248.45H684" stroke="#ffffff" stroke-width="1.5"/>
+<text x="690" y="253.45" font-size="16" font-weight="600" fill="#ffffff">Bun: 535,496 lines</text>
+<text x="560" y="430" font-size="15" fill="#191919">Agents rewrote Bun in 11 days,</text>
+<text x="560" y="451" font-size="15" fill="#191919">for about $165,000 in tokens.</text>
+<text x="560" y="484" font-size="15" fill="#191919">At that rate the large square costs</text>
+<text x="560" y="505" font-size="15" fill="#191919">about $600 billion.</text>
+<text x="30" y="566" font-size="13" fill="#666666">2,000,000,000,000 ÷ 535,496 = 3.7 million. 3.7 million × $165,000 = $616 billion.</text>
+<text x="30" y="588" font-size="13" fill="#666666">Sources: Bun blog, July 2026; Computerworld on Google, 2015; IT Jungle on the Micro Focus COBOL survey, 2022.</text>
+</svg>
