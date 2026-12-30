@@ -186,20 +186,23 @@ needs. The project needs `vite`, `@sinonjs/fake-timers` and React 18.3 or later;
   name the same plan. A fault put in on purpose is another build.
 - **What was not checked is listed with the reason**, and never counts as passed. That is all that `planTests` lists, and the lifetime fields that need the
   tracked `react` or the name of a source file: a bundle has neither.
+- **It says when its window has no focus.** A browser then fires no `focus` and no `blur`, so a component that saves on blur fails without a fault. The result lists
+  it as not checked.
 - **The page plays, whoever started it.** It lets the browser answer between scenarios, so somebody outside can ask how far it is.
 
 A program calls `statewalk`, a global of the page:
 
 | | |
 |---|---|
-| `await statewalk.run()` | plays everything, and gives counts, failures and what was not checked |
+| `await statewalk.run()` | plays everything, and gives the counts, the first 20 failures, how many more there are, and what was not checked |
 | `await statewalk.run({ scenario: 'name' })` | plays one. `statewalk.scenarios` has the names. `walks: false` mounts afresh for each |
 | `statewalk.progress()` | `ready`, `running` with how many are done, `done`, or `broken` with the error |
 | `statewalk.result()` | the whole last result, each scenario with its time |
 
 Where nothing can call it, `#run` and `#run=<name>` in the address start a run, and the whole result is the JSON in `#statewalk-result`.
 
-**With agnt**, the `automation` tool does it as it is: `start` with the page's `file://` address, `evaluate` with `statewalk.run()`, `stop`. To test a whole running
+**With agnt**, the `automation` tool does it as it is: `start` with the page's `file://` address, `evaluate` with `statewalk.run()`, `stop`. An agnt whose headless pages have no focus gives wrong failures for components
+that listen for blur; the result says so. To test a whole running
 app, use `agnt crawl`: this page has no app and no server.
 
 **On BrowserStack**, `cli/browserstack.mjs` plays pages in Safari, Firefox and Chrome, one session each, through BrowserStack's tunnel. It needs
@@ -214,8 +217,12 @@ To play a plan in a page of your own, `PlanPlayer` takes a spec, a plan and a ho
 and quantities of 0 and 1. It leaves out text that is no number, a second save while one is out, adding and removing rows, and more than two pages.
 
 After the model was finished, somebody else chose 12 faults without seeing it (`faults.json`). Put in one at a time, 8 were caught and 4 missed. The main driver, the player and the
-page in Chromium gave the same verdict on all 485 scenarios, with each fault and without. Three of the missed ones are in what the model leaves out. The fourth, a page number
+page in Chromium, Chrome, Firefox and WebKit gave the same verdict on all 485 scenarios, with each of them and without. Three of the missed ones are in what the model leaves out. The fourth, a page number
 that stays past the last page, breaks a rule the model has, but `gen` covers moves and pairs of moves, and none of its scenarios gets there: write such a scenario yourself.
+
+A 13th fault needs a layout: the table's box cuts off what does not fit, so an open editor pushes the last row out of sight. The bindings read whether a row can be
+seen. The unit test passes all 485 scenarios, since jsdom lays nothing out. Chromium, Chrome and Firefox fail 408. WebKit fails all 485: its buttons make a row 32 px high and
+not 28, so the last row is cut off before any editor opens.
 
 ### How long it takes
 
@@ -228,6 +235,21 @@ with the model's check, scenarios and plan already made:
 | `hookModel` | 9.4 s | 9.0 to 9.9 s | 19 ms |
 | `planTests`, a mount for each scenario | 4.3 s | 4.3 to 4.6 s | 9 ms |
 | `planTests`, long walks (9 mounts) | 1.4 s | 1.2 to 1.6 s | 3 ms |
+
+The same scenarios in walks, as the page plays them (2026-12-30). The machine was shared, so numbers of different runs compare only roughly:
+
+| run | | per scenario |
+|---|---|---|
+| side by side, five workers | unit test (`planTests`) | 3 ms |
+| | page in Chromium 159 | 3 ms |
+| | page in Firefox 159 | 4 ms |
+| another run, busier machine | page in Chromium 159 | 10 ms |
+| | page in WebKit 27.2, in a container | 25 ms |
+| | page in Firefox 162, through WebDriver | 16 ms |
+| on its own | page in Chrome 159, through WebDriver | 3 ms |
+| on another machine, busy | page in headless Chrome, through agnt | 14 ms |
+
+The page is 1.2 MB, 210 KB compressed.
 
 After a change of the model, `check` and `gen` take 7 s for both, and the plan another 10 s, once. So a model you are still changing gains less than these numbers
 say, and a component you are changing gains all of it.
