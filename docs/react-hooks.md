@@ -187,15 +187,15 @@ that stays past the last page, breaks a rule the model has, but `gen` covers mov
 
 ### How long it takes
 
-The grid's 485 scenarios, four rounds one after another on one 32-core machine that others used too (load 17 to 22, 2026-12-30). Times are for all scenarios,
+The grid's 485 scenarios, four rounds one after another on one 32-core machine that others used too (load 14 to 19, 2026-12-30). Times are for all scenarios,
 with the model's check, scenarios and plan already made:
 
 | | median | from to | per scenario |
 |---|---|---|---|
-| `hookModel` before this version | 15.1 s | 12.9 to 16.7 s | 31 ms |
-| `hookModel` | 11.1 s | 9.3 to 20.0 s | 23 ms |
-| `planTests`, a mount for each scenario | 5.9 s | 4.5 to 7.4 s | 12 ms |
-| `planTests`, long walks (9 mounts) | 1.6 s | 1.4 to 1.7 s | 3 ms |
+| `hookModel` before this version | 12.6 s | 9.3 to 12.7 s | 26 ms |
+| `hookModel` | 9.4 s | 9.0 to 9.9 s | 19 ms |
+| `planTests`, a mount for each scenario | 4.3 s | 4.3 to 4.6 s | 9 ms |
+| `planTests`, long walks (9 mounts) | 1.4 s | 1.2 to 1.6 s | 3 ms |
 
 After a change of the model, `check` and `gen` take 7 s for both, and the plan another 10 s, once. So a model you are still changing gains less than these numbers
 say, and a component you are changing gains all of it.
