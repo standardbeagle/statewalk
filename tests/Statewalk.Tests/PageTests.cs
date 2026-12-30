@@ -226,7 +226,7 @@ public class PageCliTests : IDisposable
 
     /// <summary>Each use of the page takes 20 ms here, less than a browser's: the steps the API or a checkpoint takes over are what is saved.</summary>
     [Fact]
-    public async Task Getting_there_through_the_api_or_a_checkpoint_is_faster_than_a_walk_entirely_through_the_ui()
+    public async Task Getting_there_through_the_api_or_a_checkpoint_is_faster_than_through_the_ui()
     {
         Environment.SetEnvironmentVariable("ORDER_PAGE_MS", "20");
         var model = ModelLoader.Load(Order);
@@ -237,10 +237,10 @@ public class PageCliTests : IDisposable
         var ui = await Walk(walks: page.Ui);
         var api = await Walk(save: new("m", "b", "x", "f"));
         var restored = await Walk(from: api.Saved);
-        var (all, viaApi, viaCheckpoint) = (ui.Arriving + ui.OnPage, api.Arriving + api.OnPage, restored.Arriving + restored.OnPage);
-        _output.WriteLine($"page my-order at 20 ms a use: entirely through the ui {all.TotalSeconds:0.00} s, api first {viaApi.TotalSeconds:0.00} s, checkpoint {viaCheckpoint.TotalSeconds:0.00} s; getting there {ui.Arriving.TotalSeconds:0.000}, {api.Arriving.TotalSeconds:0.000}, {restored.Arriving.TotalSeconds:0.000} s");
+        _output.WriteLine($"page my-order at 20 ms a use: on the page {ui.OnPage.TotalSeconds:0.00}, {api.OnPage.TotalSeconds:0.00}, {restored.OnPage.TotalSeconds:0.00} s; getting there {ui.Arriving.TotalSeconds:0.000}, {api.Arriving.TotalSeconds:0.000}, {restored.Arriving.TotalSeconds:0.000} s");
         Assert.All(new[] { ui, api, restored }, r => Assert.Equal(LevelReport.Passed, r.Report.Outcome));
-        Assert.True(viaApi < all, $"{viaApi} is not under {all}");
-        Assert.True(viaCheckpoint < all, $"{viaCheckpoint} is not under {all}");
+        // What all three do on the page is the same work, and a machine that is slow during one of them would decide the outcome.
+        Assert.True(api.Arriving < ui.Arriving, $"{api.Arriving} is not under {ui.Arriving}");
+        Assert.True(restored.Arriving < ui.Arriving, $"{restored.Arriving} is not under {ui.Arriving}");
     }
 }

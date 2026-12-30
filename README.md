@@ -36,7 +36,7 @@ statewalk does not promise less code. An estimated 10 or 20 conventional tests w
 ```
 statewalk check    <model.kdl> [--out DIR]        validate, explore states and data, write .tla .cfg .mmd
 statewalk tlc      <model.kdl> [--out DIR]        TLC in a container (--rm, labelled tman.run)
-statewalk gen      <model.kdl> --out DIR          transitions, pairs, refusals and params .feature files
+statewalk gen      <model.kdl> --out DIR          transitions, pairs, refusals, params and combinations .feature files
 statewalk run      <model.kdl> --binders FILE     the model through the classes, the API and the UI, each with its driver
 statewalk run      <model.kdl> <features|DIR>... --driver "<command>" [--adapter NAME]
                    [--refusals] [--junit FILE] [--coverage FILE] [--deadline S] [--jobs N] [--no-confirm]
@@ -172,7 +172,8 @@ Here is what the model language covers:
   - `param "name" type= default=` with a typed domain: `int`/`minutes` take `min=`/`max=`, `string` takes
     `min-length=`/`max-length=`, `choice` lists `choice "a"` children or has `one-of="a b"`, `bool` is true or false.
     `refusal="code"` is the code the product answers a value outside the domain with. Generation tries
-    each parameter's boundaries and one value of each class (`params.feature`);
+    each parameter's boundaries and one value of each class (`params.feature`), and every two values of
+    two parameters together (`combinations.feature`);
   - `report "name" type= min= max= default=`: a value the driver reports in its `done` reply's `fields`
     (for example the minutes a timer really ran), read as `reported.name`;
   - `refusal "code" from="S1,S2" reason="state|guard|role|param" role="r" when="<expression>" text="..."`: the code the spec

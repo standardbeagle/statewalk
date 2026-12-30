@@ -243,7 +243,7 @@ otherwise). Vitest's output goes to stderr; stdout carries only the protocol.
   `Changed` does, and leave further rerenders out: the model stays finite and `check` stays fast.
 - **Refusals are off by default.** A hook model's forbidden attempts are mostly its own bounds, which the
   hook has no reason to refuse, so `hookModel` runs `transitions.feature` and `pairs.feature` (and
-  `params.feature`), and runs `refusals.feature` only with `refusals: true`.
+  `params.feature` and `combinations.feature`), and runs `refusals.feature` only with `refusals: true`.
 - **Steps are sequential.** statewalk does not model two things happening at once. The kit makes
   interleavings sequential and exact: a response is answered between two renders, never during one. Where
   a hook's correctness depends on genuine concurrency (two tabs, a worker), model that part in TLA+ with

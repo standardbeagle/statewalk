@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`gen` combines unusual values.** For an action with two or more parameters it also writes `combinations.feature`, in which every two values of two parameters are together at least once,
+  with at most one value outside its domain per scenario. `--combinations N` (default 200) is the most scenarios per action and `--seed N` says which; `gen` counts what is left out, in its text
+  and in `--json`. The other files are as before, and so is all of `gen` for a model whose actions have one parameter at most.
 - **A generated scenario no longer ends where a lost effect cannot be seen yet.** Where a transition, a pair or a parameter value ends in a state that shares its `observe-as` with another,
   `gen` (and `run` and `serve`, which generate too) adds the shortest further steps that tell the two apart, such as the answer to a save on its way. Scenarios of a model without a shared
   `observe-as` are the same text as before; regenerate committed ones of a model that has it.

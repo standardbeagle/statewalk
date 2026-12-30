@@ -188,7 +188,8 @@ only confirms the BFS shortest path plus the failing step; for a failure that de
 - **Data** is counted per `Machine.field`: how many observations compared it, and how many observations of
   an existing instance left it out.
 
-`gen` writes one scenario per transition, per pair, per world that has probes and per parameter value.
+`gen` writes one scenario per transition, per pair, per world that has probes and per parameter value, and
+those that have every two values of an action's parameters together. The last are no target of their own: `gen` says what they leave out.
 
 **A scenario does not stop where the product could be in another state and look the same.** A second save that waits behind the first and one that
 was dropped look alike until the first is answered, so a scenario that ends there passes on the bug. Where a transition, a pair or an in-domain

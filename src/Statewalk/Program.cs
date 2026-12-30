@@ -43,9 +43,12 @@ public static class Program
           statewalk tlc <model.kdl> [--variant NAME] [--out DIR] [--image IMAGE] [--memory SIZE] [--json]
               Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
               tman.run=$TMAN_RUN_ID) of at most SIZE memory (512m, 2g; default 1024m). Reports invariant violations and deadlocks with the shortest trace.
-          statewalk gen <model.kdl> [--variant NAME] [--binders FILE [--binder NAME]] --out DIR [--json]
+          statewalk gen <model.kdl> [--variant NAME] [--binders FILE [--binder NAME]] --out DIR
+                        [--combinations N] [--seed N] [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
+              combinations.feature has every two values of an action's parameters together, in at most
+              --combinations scenarios per action (default 200); --seed (default 1) says which.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
                         [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm]
                         [--shrink-limit N] [--driver-source FILE|DIR]... [--json]
@@ -548,17 +551,29 @@ public static class Program
 
     private static int Gen(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder"]);
+        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder", "--combinations", "--seed"]);
         if (a.Positional.Count != 1 || a["--out"] == null) throw new UsageException("gen takes one model file and --out DIR");
+        if ((a.Has("--binders") || a.Has("--binder")) && (a.Has("--combinations") || a.Has("--seed")))
+            throw new UsageException("--combinations and --seed are for a gen without --binders: a binder gets what is placed there, and no combinations");
+        var combinations = Number(a, "--combinations", 1, Generator.DefaultCombinations);
+        var seed = Number(a, "--seed", 0, Generator.DefaultSeed);
         var model = LoadModel(a.Positional[0], a["--variant"]);
         Directory.CreateDirectory(a["--out"]!);
         var written = new JsonArray();
-        foreach (var g in PlacementsFor(a, model) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model))
+        foreach (var g in PlacementsFor(a, model) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model, combinations, seed))
         {
             var path = Path.Combine(a["--out"]!, g.FileName);
             File.WriteAllText(path, g.Text);
             Out.WriteLine($"wrote {path}: {g.Scenarios} scenarios");
-            written.Add(new JsonObject { ["path"] = path, ["scenarios"] = g.Scenarios });
+            var file = new JsonObject { ["path"] = path, ["scenarios"] = g.Scenarios };
+            written.Add(file);
+            if (g.NotCombined is not { } not) continue;
+            Out.WriteLine($"  every two values of an action's parameters together at least once{(not.PairsNotReached == 0 ? "" : $", but for {not.PairsNotReached} pairs of values that --combinations {combinations} did not reach")}; {not.LeftOut} more combinations are left out");
+            if (not.AllowedNowhere > 0) Out.WriteLine($"  {not.AllowedNowhere} combinations are allowed in no state the model reaches, and are not tried");
+            (file["combinations"], file["seed"]) = (combinations, seed);
+            // As many digits as it takes: with many parameters there are more than any integer type holds.
+            (file["combinationsLeftOut"], file["combinationsAllowedNowhere"]) = (JsonNode.Parse(not.LeftOut.ToString(CultureInfo.InvariantCulture)), JsonNode.Parse(not.AllowedNowhere.ToString(CultureInfo.InvariantCulture)));
+            file["pairsNotReached"] = not.PairsNotReached;
         }
         SayKind(model, NothingRan);
         if (_json) Emit(new JsonObject { ["schema"] = "statewalk.gen/1", ["ok"] = true, ["exitCode"] = ExitPass, ["model"] = model.Name, ["kind"] = model.KindName, ["files"] = written });
@@ -703,11 +718,8 @@ public static class Program
         if (a.Positional.Count < 2) throw new UsageException("explain takes a model and the traces (files, or folders of *.jsonl)");
         var model = LoadModel(a.Positional[0], a["--variant"]);
         if (model.Decides) throw new UsageException($"explain does not read a model whose guards or cases read data yet ({model.Name})");
-        int Number(string option, int least, int otherwise) => a[option] is not { } text ? otherwise
-            : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n >= least ? n
-            : throw new UsageException($"{option} takes a whole number, {least} or more");
-        var unseen = Number("--unseen", 0, Explainer.DefaultUnseen);
-        var limit = Number("--limit", 1, Explainer.DefaultLimit);
+        var unseen = Number(a, "--unseen", 0, Explainer.DefaultUnseen);
+        var limit = Number(a, "--limit", 1, Explainer.DefaultLimit);
         var problems = new List<string>();
         var traces = new List<Trace>();
         foreach (var f in Files([.. a.Positional.Skip(1)], "*.jsonl", "trace"))
@@ -1329,6 +1341,10 @@ public static class Program
         double.TryParse(a["--deadline"] ?? "120", NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
             ? TimeSpan.FromSeconds(seconds)
             : throw new UsageException("--deadline takes a number of seconds");
+
+    private static int Number(Args a, string option, int least, int otherwise) => a[option] is not { } text ? otherwise
+        : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n >= least ? n
+        : throw new UsageException($"{option} takes a whole number, {least} or more");
 
     private static int ShrinkLimit(Args a) =>
         a["--shrink-limit"] is not { } text ? RunOptions.DefaultShrinkLimit
