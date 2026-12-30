@@ -173,7 +173,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private async Task ReadBackAsync(Ctx ctx, string kind, string when, CancellationToken ct)
     {
         if (options.ReadBack is not { } back) return;
-        var read = await ReadAsync(ctx, ctx.World, null, when, ct, false, back);
+        var read = await ReadAsync(ctx, ctx.World, null, () => when, ct, false, back);
         if (read.Mismatches.Concat(read.DataMismatches).ToList() is { Count: > 0 } wrong)
             throw new Stop(Outcome.Failed, kind, $"read through '{back.Binder.Name}' {when}, the product differs from the model", ctx.World, null, false, wrong);
     }
@@ -245,8 +245,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         if (model.Levels.Count > 0 && ctx.LastTransition is { } last) ctx.Attempting.Add(Obligation.IdOf(ObligationKind.Pair, BinderSpace.PairKey(last, ctx.Transitions[0])));
         var reply = await driver.SendAsync(PerformRequest(model, before, step, args), ct);
         Collect(ctx, reply);
-        ctx.Performed.Add($"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
-        if (!ctx.Replaying) log?.WriteLine($"  {step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        var line = $"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}";
+        ctx.Performed.Add(line);
+        if (!ctx.Replaying) log?.WriteLine($"  {line}");
         switch (reply.Result)
         {
             case "done":
@@ -302,8 +303,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         ctx.Attempting = [Obligation.IdOf(ObligationKind.Refusal, probe.Key), .. ParamIds(probe.Step, args, p => p == outside)];
         var reply = await driver.SendAsync(PerformRequest(model, world, probe.Step, args), ct);
         Collect(ctx, reply);
-        ctx.Performed.Add($"{probe.Step} (forbidden: {probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
-        if (!ctx.Replaying) log?.WriteLine($"  probe {probe.Step} ({probe.Reason}) → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        var (tried, answer) = (probe.Step.ToString(), $"{reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}");
+        ctx.Performed.Add($"{tried} (forbidden: {probe.Reason}) → {answer}");
+        if (!ctx.Replaying) log?.WriteLine($"  probe {tried} ({probe.Reason}) → {answer}");
         switch (reply.Result)
         {
             case "refused":
@@ -430,15 +432,19 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private async Task CheckAsync(Ctx ctx, World before, Step? step, CancellationToken ct, bool probeCheck = false)
     {
         IReadOnlyList<Taken> taken = step == null || probeCheck || ctx.Waiting ? [] : Semantics.Take(model, before, step.Action, step.Instance);
-        var followed = taken.Count < 2 ? "" : $", which {string.Join(" and ", taken.Skip(1).Select(x => x.Step))} follow{(taken.Count == 2 ? "s" : "")}";
-        var what = step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}{followed}";
-        var (observed, observedData, data, mismatches, dataMismatches) = await ReadAsync(ctx, before, step, what, ct, probeCheck);
+        // Said only of what went wrong.
+        string What()
+        {
+            var followed = taken.Count < 2 ? "" : $", which {string.Join(" and ", taken.Skip(1).Select(x => x.Step))} follow{(taken.Count == 2 ? "s" : "")}";
+            return step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}{followed}";
+        }
+        var (observed, observedData, data, mismatches, dataMismatches) = await ReadAsync(ctx, before, step, What, ct, probeCheck);
         if (mismatches.Count > 0)
             throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-state" : probeCheck ? "refusal-changed-state" : "state-mismatch",
-                $"the observed state differs from the model {what}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
+                $"the observed state differs from the model {What()}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
         if (dataMismatches.Count > 0)
             throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-data" : probeCheck ? "refusal-changed-data" : "data-mismatch",
-                $"the observed data differs from the model {what}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
+                $"the observed data differs from the model {What()}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
         ctx.Walk.GoOnFrom(data);
         var performed = step != null && !probeCheck && !ctx.Replaying;
         var silent = new HashSet<string>(StringComparer.Ordinal);
@@ -476,8 +482,11 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     /// <summary>What a look at every instance showed, and where it differs from the model. <see cref="Data"/> is the model's own, with each value that agrees as it was seen.</summary>
     private sealed record Reading(string[] Observed, object[] ObservedData, DataValues Data, IReadOnlyList<Mismatch> Mismatches, IReadOnlyList<Mismatch> DataMismatches);
 
+    /// <summary>The instances this driver is asked about at every look.</summary>
+    private List<Look>? _looks;
+
     /// <summary>Observes every instance and compares it with the model. What a difference means is the caller's to say.</summary>
-    private async Task<Reading> ReadAsync(Ctx ctx, World before, Step? step, string what, CancellationToken ct, bool probeCheck, ReadBack? through = null)
+    private async Task<Reading> ReadAsync(Ctx ctx, World before, Step? step, Func<string> what, CancellationToken ct, bool probeCheck, ReadBack? through = null)
     {
         var observed = new string[model.Instances.Count];
         var mismatches = new List<Mismatch>();
@@ -486,8 +495,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         var data = ctx.Data;
         bool Looks(InstanceDef inst) => through?.Binder.CanObserve(inst.Machine) ?? Observes(inst.Machine);
         var asked = through?.Driver ?? driver;
+        List<Look> AllLooks() => [.. model.Instances.Where(Looks).Select(i => new Look(i.Machine, i.Name))];
         Queue<Reply>? all = null;
-        if (options.ObserveAll && model.Instances.Where(Looks).Select(i => new Look(i.Machine, i.Name)).ToList() is { Count: > 1 } looks)
+        if (options.ObserveAll && (through == null ? _looks ??= AllLooks() : AllLooks()) is { Count: > 1 } looks)
         {
             var reply = await asked.SendAsync(new Request { Op = "observe", All = looks }, ct);
             Collect(ctx, reply);
@@ -514,7 +524,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 throw new Stop(Outcome.Error, "driver-fault", $"observe {inst.Name}: {reply.Message ?? reply.Result}{(machine.IsView && reply.Is("ok") ? ": neither a state nor the fields its states are views of" : "")}", before, step, probeCheck);
             observed[i] = reply.State;
             var state = machine.State(ctx.World[i]);
-            if (reply.Probe is { } inside && !ctx.Replaying) CompareInside(ctx, inst, machine, reply, inside, what);
+            if (reply.Probe is { } inside && !ctx.Replaying) CompareInside(ctx, inst, machine, reply, inside, what());
             if (reply.State != state.ObserveAs) mismatches.Add(new Mismatch(inst.Name, state.ObserveAs, reply.State));
             foreach (var f in machine.Fields)
             {
@@ -608,8 +618,13 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         for (var i = 0; i < observed.Length; i++)
         {
             var m = model.Machine(model.Instances[i].Machine);
+            if (m.HasState(expected[i]) && m.State(expected[i]).ObserveAs == observed[i])
+            {
+                states[i] = expected[i];
+                continue;
+            }
             var candidates = m.States.Where(s => s.ObserveAs == observed[i]).Select(s => s.Name).ToList();
-            states[i] = candidates.Contains(expected[i]) ? expected[i] : candidates.FirstOrDefault() ?? observed[i];
+            states[i] = candidates.FirstOrDefault() ?? observed[i];
         }
         return new World(states);
     }
