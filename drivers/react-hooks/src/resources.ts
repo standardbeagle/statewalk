@@ -4,16 +4,14 @@
  * resource created from a node_modules frame (React's scheduler, TanStack Query's GC timer) is not the
  * hook's, so it never counts as the hook's leak.
  */
-import { fileURLToPath } from 'node:url';
-import { dirname } from 'node:path';
+/** The path of a file URL; anything else as it is. */
+function pathOf(file: string): string {
+  return file.startsWith('file://') ? decodeURIComponent(new URL(file).pathname) : file;
+}
 
-const KIT_DIR = (() => {
-  try {
-    return dirname(fileURLToPath(import.meta.url));
-  } catch {
-    return '';
-  }
-})();
+/** This file, and the kit's folder. Empty where the kit was not loaded from files, as in a page. */
+const SELF = import.meta.url?.startsWith('file://') ? pathOf(import.meta.url) : '';
+const KIT_DIR = SELF.slice(0, Math.max(0, SELF.lastIndexOf('/')));
 
 // Captured at load, before any scenario fakes the timers.
 const loadedSetTimeout: unknown = globalThis.setTimeout;
@@ -22,14 +20,6 @@ const loadedSetTimeout: unknown = globalThis.setTimeout;
 export type OwnCode = (file: string) => boolean;
 
 export const defaultOwnCode: OwnCode = (file) => !file.includes('/node_modules/');
-
-const SELF = (() => {
-  try {
-    return fileURLToPath(import.meta.url);
-  } catch {
-    return '';
-  }
-})();
 
 /**
  * The file that asked for the resource: the first frame past this tracker's own patches. A resource the
@@ -41,8 +31,7 @@ function callerFile(): string {
   for (const line of stack.split('\n').slice(1)) {
     const m = line.match(/\(?((?:file:\/\/)?\/[^():]+|node:[^():]+)(?::\d+){0,2}\)?\s*$/);
     if (!m) continue;
-    let file = m[1];
-    if (file.startsWith('file://')) file = fileURLToPath(file);
+    const file = pathOf(m[1]);
     if (file.startsWith('node:')) continue;
     if (SELF && file === SELF) continue;
     if (KIT_DIR && file.startsWith(KIT_DIR)) return '';

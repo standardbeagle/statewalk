@@ -4,7 +4,6 @@
  */
 export {
   defineHookDriver,
-  HookSession,
   durationMs,
   type ActionContext,
   type ActionResult,
@@ -15,6 +14,8 @@ export {
   type ProtocolReply,
   type ProtocolRequest,
 } from './driver.ts';
+export { HookSession } from './vitest-host.ts';
+export type { FakeTimerOptions } from './host.ts';
 export { hookModel, runHookModel, describeFailures, assertModelPasses, serveSocket, type HookModelOptions, type StatewalkRun } from './vitest.ts';
 export { virtualRouter, memoryRouter, type RouterHarness, type VirtualRouterModule, type ReactRouterModule, type MemoryRouterOptions, type VirtualRouterOptions } from './routers.tsx';
 export { Requests, type Request, type RequestStatus, type DeferredOptions, type Emitter, type Store } from './requests.ts';

@@ -71,8 +71,9 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
 
     private sealed class Ctx
     {
-        public World World = null!;
-        public DataValues Data = null!;
+        public ScenarioWalk Walk = null!;
+        public World World => Walk.World;
+        public DataValues Data => Walk.Data;
         public readonly List<string> Performed = [];
         public readonly List<string> NotChecked = [];
         public readonly List<Step> Path = [];
@@ -82,8 +83,6 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public LocalTransition? LastTransition;
         /// <summary>The last step's own transition and those that followed it.</summary>
         public IReadOnlyList<LocalTransition> Transitions = [];
-        /// <summary>The data as the last step alone left it, before anything followed.</summary>
-        public DataValues Moved = null!;
         public readonly List<Artifact> Artifacts = [];
         public readonly List<Disagreement> Disagreements = [];
         public bool Replaying;
@@ -126,34 +125,13 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             for (var k = 0; k < s.Steps.Count; k++)
             {
                 var step = s.Steps[k];
+                // Part of the Do before it, which its attempt says.
+                if (step is ExpectRefusedStep or ExpectWaitingStep) continue;
                 at = $"{Path.GetFileName(s.File)}:{step.Line}: {step.Text}";
-                switch (step)
-                {
-                    case GivenStep g:
-                        await NavigateAsync(ctx, g.Instance, g.State, g.Actor, ct);
-                        break;
-                    case NavigateStep n:
-                        await NavigateAsync(ctx, n.Instance, n.State, n.Actor, ct);
-                        break;
-                    case DoStep d:
-                        var action = model.MachineOf(d.Instance).Actions.First(a => a.Name == d.Action);
-                        var st = new Step(model.Bind(action, d.Args, d.Actor) ?? action, d.Instance, d.Actor);
-                        if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep r)
-                        {
-                            await ProbeAsync(ctx, ProbeOf(ctx.World, st, d.Args), d.Args, r.Code, ct, fromScenario: true);
-                            k++;
-                        }
-                        else if (k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectWaitingStep)
-                        {
-                            await WaitAsync(ctx, st, d.Args, ct);
-                            k++;
-                        }
-                        else await PerformAsync(ctx, st, d.Args, ct);
-                        break;
-                    case ExpectStateStep:
-                        // Validation proved the model agrees; the observation after the last step checked the product.
-                        break;
-                }
+                // An Expect of a state asks for nothing: validation proved the model agrees, and the observation after the last step checked the product.
+                var attempts = ctx.Walk.AttemptsOf(step, k + 1 < s.Steps.Count ? s.Steps[k + 1] : null)
+                               ?? throw new Stop(Outcome.Error, "invalid-scenario", $"the model has no path to {(step is GivenStep g ? $"{g.Instance} {g.State}" : step is NavigateStep n ? $"{n.Instance} {n.State}" : step.Text)}", ctx.World, null, false);
+                foreach (var a in attempts) await AttemptAsync(ctx, a, ct, fromScenario: true);
             }
             await ReadBackAsync(ctx, ReadBack.SavedWrong, "after the last step", ct);
             return new ScenarioResult(s.Name, s.File, Outcome.Passed, null, ctx.Performed, clock.Elapsed, ctx.NotChecked) { Disagreements = ctx.Disagreements };
@@ -171,8 +149,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
 
     private async Task ResetAsync(Ctx ctx, CancellationToken ct)
     {
-        ctx.World = model.Initial;
-        ctx.Data = model.InitialData;
+        ctx.Walk = new ScenarioWalk(model);
         ctx.LastTransition = null;
         var reply = await driver.SendAsync(new Request { Op = "reset", Fixture = model.Fixture, Model = model.Name }, ct);
         Collect(ctx, reply);
@@ -197,12 +174,12 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
 
     private string ResetLabel => model.Fixture == null ? "reset" : $"reset (fixture {model.Fixture})";
 
-    private async Task NavigateAsync(Ctx ctx, string instance, string state, string? actor, CancellationToken ct)
+    private Task AttemptAsync(Ctx ctx, Attempt a, CancellationToken ct, bool fromScenario = false) => a.Expect switch
     {
-        var path = Planner.To(model, ctx.World, instance, state, actor)
-                   ?? throw new Stop(Outcome.Error, "invalid-scenario", $"the model has no path to {instance} {state}", ctx.World, null, false);
-        foreach (var step in path) await PerformAsync(ctx, step, new Dictionary<string, string>(), ct);
-    }
+        Expected.Done => PerformAsync(ctx, a.Step, a.Args, ct),
+        Expected.Waiting => WaitAsync(ctx, a.Step, a.Args, ct),
+        _ => ProbeAsync(ctx, ProbeOf(ctx.World, a.Step, a.Args), a.Args, a.Code, ct, fromScenario),
+    };
 
     /// <summary>What a driver is asked for a step: the call, and what the model expects it to change.</summary>
     internal static Request PerformRequest(Model.Model model, World world, Step step, IReadOnlyDictionary<string, string> args)
@@ -284,11 +261,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             default:
                 throw new Stop(Outcome.Error, "driver-fault", $"{step}: {reply.Message ?? reply.Result}", before, step, false);
         }
-        var beforeData = ctx.Data;
-        ctx.World = Semantics.Apply(model, before, step.Action, step.Instance)!;
-        var (typed, reported) = (Params.Typed(step.Action, args), Reported(step.Action, reply.Fields));
-        ctx.Moved = DataSemantics.Move(model, before, beforeData, step.Action, step.Instance, typed, reported);
-        ctx.Data = DataSemantics.Apply(model, before, beforeData, step.Action, step.Instance, typed, reported);
+        ctx.Walk.Take(step, args, Reported(step.Action, reply.Fields));
         ctx.Path.Add(step);
         ctx.PathArgs.Add(args);
         if (!ctx.Replaying) RecordParams(step, args);
@@ -460,7 +433,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         if (dataMismatches.Count > 0)
             throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-data" : probeCheck ? "refusal-changed-data" : "data-mismatch",
                 $"the observed data differs from the model {what}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
-        ctx.Data = data;
+        ctx.Walk.GoOnFrom(data);
         var performed = step != null && !probeCheck && !ctx.Replaying;
         var silent = new HashSet<string>(StringComparer.Ordinal);
         var resolved = Resolve(ctx.World, observed);
@@ -469,7 +442,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         {
             // The driver's `done` speaks for the action performed. For what follows it there is only what was seen afterwards.
             for (var at = 1; at < taken.Count; at++)
-                if (!Semantics.Shows(model, taken, at, ctx.Moved, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown))
+                if (!Semantics.Shows(model, taken, at, ctx.Walk.Moved, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown))
                     silent.Add(ctx.Attempting[at]);
             Hold(ctx, taken.Select(x =>
             {
@@ -714,13 +687,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         try
         {
             await ResetAsync(ctx, ct);
-            foreach (var s in path)
-            {
-                var step = s.Bound(model);
-                if (s.Expect == Expected.Done) await PerformAsync(ctx, step, s.Args, ct);
-                else if (s.Expect == Expected.Waiting) await WaitAsync(ctx, step, s.Args, ct);
-                else await ProbeAsync(ctx, ProbeOf(ctx.World, step, s.Args), s.Args, s.Code, ct);
-            }
+            foreach (var s in path) await AttemptAsync(ctx, new Attempt(s.Bound(model), s.Args, s.Expect, s.Code), ct);
             return new Replayed(Outcome.Passed, null, path.Count, null);
         }
         catch (Stop stop)
