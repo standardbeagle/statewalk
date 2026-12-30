@@ -8,7 +8,8 @@ namespace Statewalk.Gen;
 /// <summary>
 /// Writes coverage scenarios from the model: every local transition, every pair of consecutive local
 /// transitions, every refusal in every reachable world and, for an action with parameters, each
-/// parameter's boundary and class values (params.feature, only when the model declares a parameter); and every
+/// parameter's boundary and class values (params.feature, only when the model declares a parameter) and every two
+/// values of two parameters together (combinations.feature, only when an action has two); and every
 /// attempt that waits (waits.feature, only when a guard is marked <c>waits=#true</c>).
 /// Each scenario spells out the model's
 /// shortest path as Do lines, so what runs is reviewable text, not a search at run time.
@@ -19,14 +20,22 @@ public static class Generator
     {
         /// <summary>The same on every system: the files are committed, and compared.</summary>
         public string Text { get; } = Text.ReplaceLineEndings("\n");
+
+        /// <summary>For the file that combines values: what it did not try. Null for the others, which leave nothing out.</summary>
+        public NotCombined? NotCombined { get; init; }
     }
 
-    public static IReadOnlyList<Generated> Generate(Model.Model model)
+    public const int DefaultCombinations = 200, DefaultSeed = 1;
+
+    /// <param name="combinations">The most scenarios that combine the values of one action's parameters.</param>
+    /// <param name="seed">Which of the equally good combinations are chosen; the same seed gives the same files.</param>
+    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed)
     {
         var space = StateSpace.Explore(model);
         var files = new List<Generated> { Transitions(model, space), Pairs(model, space), RefusalsPerState(model, space) };
         if (model.Actions.Any(a => a.RequiresWaits)) files.Add(Waits(model, space));
         if (model.Actions.Any(a => a.Params.Count > 0)) files.Add(ParamValues(model, space));
+        if (model.Actions.Any(a => a.Params.Count > 1)) files.Add(Combined(model, space, combinations, seed));
         return files;
     }
 
@@ -105,39 +114,76 @@ public static class Generator
         return new Generated("params.feature", sb.ToString(), count);
     }
 
-    /// <summary>One scenario per wanted value of each of the action's parameters (<see cref="Coverage.ParamKey"/>), at the step's world, or at the first where the model allows it when the value decides that.</summary>
-    private static int WriteParams(StringBuilder sb, StateSpace space, ActionDef a, Edge first, Func<string, bool> wanted, Func<string, bool>? observes = null)
+    /// <summary>
+    /// For each action with two parameters or more: every two of their values together at least once, but for those params.feature has
+    /// already. Each value is performed or, one per scenario at most, expected refused as there.
+    /// </summary>
+    private static Generated Combined(Model.Model model, StateSpace space, int budget, int seed)
     {
-        var model = space.Model;
-        var deciding = model.DecidingParams(a);
+        var sb = Header(model, "combined parameter values", $"Every two values of an action's parameters together at least once, at most one of them outside its domain (at most {budget} scenarios per action, seed {seed}).");
         var count = 0;
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var not = NotCombined.None;
+        foreach (var a in model.Actions.Where(a => a.Params.Count > 1))
+        {
+            var shown = space.Edges.FirstOrDefault(e => e.Step.Action.SameAs(a)) is { } first ? ParamPayloads(space, a, first).Select(p => p.Payload).ToList() : [];
+            var (payloads, missed) = new Combinations(space, a, seed).Choose(shown, budget);
+            not += missed;
+            count += payloads.Count;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var p in payloads)
+            {
+                var unusual = a.Params.Select((x, k) => (Param: x, Value: p.Values[k])).Where(x => x.Value != x.Param.Default).Select(x => $"{x.Param.Name}={Show(x.Value)}").ToList();
+                var name = $"{a.Machine}.{a.Name} {(unusual.Count == 0 ? "all at their default" : string.Join(", ", unusual))}{(p.Outside == null ? "" : $" ({p.Outside.Name} refused)")}";
+                WritePayload(sb, space, a, p, names.Add(name) ? name : $"{name} ({Evidence.Sha(string.Join('\n', p.Values))[..8]})");
+            }
+        }
+        return new Generated("combinations.feature", sb.ToString(), count) { NotCombined = not };
+    }
+
+    /// <summary>One payload per value of each of the action's parameters, at the step's world, or at the first where the model allows it when the value decides that.</summary>
+    private static IEnumerable<(ParamDef Param, string Value, string Class, Payload Payload)> ParamPayloads(StateSpace space, ActionDef a, Edge first)
+    {
+        var deciding = space.Model.DecidingParams(a);
         foreach (var p in a.Params)
         foreach (var (value, cls, inDomain) in Params.Variants(p))
         {
-            if (!wanted(Runner.Coverage.ParamKey(a, p, value))) continue;
             var edge = !inDomain || !deciding.Contains(p) ? first : space.Edges.FirstOrDefault(e => e.Step.Action.SameAs(a) && Params.TextOf(e.Step.Action, p) == value);
             // Allowed nowhere: its refusals are in refusals.feature.
             if (edge == null) continue;
-            var step = WithActor(model, edge.Step);
-            var prefix = PathTo(space, edge.From);
-            var args = a.Params.Select(x => $"{x.Name}={(x == p ? value : Params.TextOf(step.Action, x))}");
+            yield return (p, value, cls, new Payload(edge, [.. a.Params.Select(x => x == p ? value : Params.TextOf(edge.Step.Action, x))], inDomain ? null : p));
+        }
+    }
+
+    /// <summary>One scenario per wanted value of each of the action's parameters (<see cref="Runner.Coverage.ParamKey"/>).</summary>
+    private static int WriteParams(StringBuilder sb, StateSpace space, ActionDef a, Edge first, Func<string, bool> wanted, Func<string, bool>? observes = null)
+    {
+        var count = 0;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (p, value, cls, payload) in ParamPayloads(space, a, first).Where(x => wanted(Runner.Coverage.ParamKey(a, x.Param, x.Value))))
+        {
             // Two long values can be cut to the same words; the second is told apart by its digest.
-            var name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls})";
-            if (!names.Add(name)) names.Add(name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls}, {Binders.Evidence.Sha(value)[..8]})");
-            sb.AppendLine($"Scenario: {name}");
-            WritePath(sb, model, model.Initial, prefix, observes);
-            sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", args)}");
-            if (inDomain)
-            {
-                var after = Semantics.Apply(model, edge.From, step.Action, step.Instance)!;
-                sb.AppendLine($"  Expect {step.Instance} is {after[model.IndexOf(step.Instance)]}");
-            }
-            else sb.AppendLine($"  Expect refused {p.Refusal}");
-            sb.AppendLine();
+            var name = $"{a.Machine}.{a.Name} {p.Name}={Show(value)} ({cls}";
+            WritePayload(sb, space, a, payload, names.Add(name) ? $"{name})" : $"{name}, {Evidence.Sha(value)[..8]})", observes);
             count++;
         }
         return count;
+    }
+
+    /// <summary>One scenario: the way to the payload's world, the action with its values, and where that leads or how it is refused.</summary>
+    private static void WritePayload(StringBuilder sb, StateSpace space, ActionDef a, Payload payload, string name, Func<string, bool>? observes = null)
+    {
+        var (model, edge) = (space.Model, payload.At);
+        var step = WithActor(model, edge.Step);
+        sb.AppendLine($"Scenario: {name}");
+        WritePath(sb, model, model.Initial, PathTo(space, edge.From), observes);
+        sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", a.Params.Zip(payload.Values, (p, v) => $"{p.Name}={v}"))}");
+        if (payload.Outside == null)
+        {
+            var after = Semantics.Apply(model, edge.From, step.Action, step.Instance)!;
+            sb.AppendLine($"  Expect {step.Instance} is {after[model.IndexOf(step.Instance)]}");
+        }
+        else sb.AppendLine($"  Expect refused {payload.Outside.Refusal}");
+        sb.AppendLine();
     }
 
     private static string Show(string value) => value.Length == 0 ? "''" : value.Length > 24 ? $"{value[..8]}…({value.Length} chars)" : value;
