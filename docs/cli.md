@@ -36,6 +36,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `statewalk run <model.kdl> --variants (--driver "<cmd>" \| --binders FILE --binder NAME)` | Test the driver with the model's variants. See "Testing a driver by variants". |
 | `statewalk place <model.kdl> [<coverage.json\|DIR>...] --binders FILE` | Print which binder checks each obligation, and whether a run did. See "Binders". |
 | `statewalk serve <model.kdl\|DIR>... (--driver "<cmd>" \| --binders FILE [--binder NAME]) [options]` | Serve every scenario as a test of its own over testwalk's driver protocol. See "Serving scenarios to testwalk". |
+| `statewalk spaces <spaces.kdl> [--space NAME] [--estimate] [--out DIR] [options]` | Judge each state space of a project by the kind of evidence it claims, and the rules that span them. See "State spaces". |
 | `statewalk explain <model.kdl> <trace.jsonl\|DIR>...` | Say whether executions somebody else drove are ones the model allows. See "Explaining a trace". |
 | `statewalk testability <FILE\|DIR>... [--threshold N]` | Say how large each driver is and why the large ones are. See "Large drivers". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
@@ -55,6 +56,7 @@ Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on 
 | `--jobs N` | Run the scenarios on N driver processes at once, 1 to 64 (default 1). See below. |
 | `--no-confirm` | Do not replay a failure: neither to confirm it nor to make it smaller. |
 | `--shrink-limit N` | How many times one failure is replayed at most to make it smaller (default 100). 0 only confirms the model's shortest path. See "Smaller failures". Not with `--page` or `--variants`. |
+| `--requests N`, `--minutes N` | A budget, with `--driver` only: no scenario starts once that many requests were sent or that much time has gone. The rest is named, in the text and as `notRun`, and is not a failure. The greeting is not counted; replays of a failure are. |
 | `--driver-source FILE\|DIR` | Add to the report what `testability` says of this source, with its default threshold. May be given more than once. Not with `--variants`. It never fails the run. |
 
 Every command takes `--json`. An unknown option is a usage error.
@@ -147,6 +149,66 @@ model "lease-idea" kind="concept"
   driver runs is the job of testwalk's models tier.
 - `run --junit` writes the kind as a property of each suite (`<property name="kind" value="concept"/>`). testwalk's driver protocol has no word for it: `serve` names each concept
   model on stderr, and its scenarios are still listed as tests, so do not serve one in a tier that counts as testing the application.
+
+### State spaces
+
+A project has several state spaces, and what is known of each differs in kind. `spaces.kdl` lists them, each with the kind it claims, and `statewalk spaces spaces.kdl` holds each
+to that claim. The reasons are in [design/state-spaces.md](design/state-spaces.md); `samples/spaces` has one of every kind.
+
+```kdl
+space "shelf" model="shelf.kdl" evidence="complete" driver="python3 shop_driver.py" covers="two orders, their returns and the shelf"
+space "orders" model="orders.kdl" evidence="fuzzed" driver="python3 shop_driver.py" seed=1 requests=6000 covers="eight orders at a time"
+space "amounts" model="amounts.kdl" evidence="proved" driver="python3 shop_driver.py" covers="orders of any size"
+space "shelf-idea" model="shelf-idea.kdl" evidence="concept" covers="who gets the last piece"
+```
+
+| evidence | passes when |
+|---|---|
+| `complete` | the exploration came to its end, and every move, every refusal and every wait in every state was driven (a wait counts as a refusal). One that is cut off, or left anything out, fails |
+| `partial` | every move, pair and kind of refusal was driven once, or the paths of a scout were (below), and the product did not differ. The report says what was left out |
+| `fuzzed` | seeded random walks were driven and the product did not differ. It never says more than that: "found nothing, which is not complete" |
+| `proved` | the invariants are inductive, for every value of a parameter and every length of path (needs docker: Apalache, `ghcr.io/apalache-mc/apalache:v0.63.0`, `--image` for another). It is about the model and its invariants, not an `eventually`; with a `driver`, walks are driven too |
+| `concept` | the concept model holds, as far as it was explored. It has no driver and never counts as testing the application |
+
+- `model`, `evidence` and `covers` are required. Paths of models are relative to the file; a driver's command runs in the folder statewalk was started in.
+- A `complete`, `partial` or `fuzzed` space without a `driver` is undriven, and fails. A `concept` space needs a model with `kind="concept"`, and no other space takes one (exit 2).
+- `requests=` and `minutes=` are its budget (default for walks: 5,000 requests). `seed=` (default 1) and `steps=` (default 30) are for walks. A run with a budget in requests is the same every time.
+- A run ends at the first failure. A failing walk is found again with `--space NAME --seed N --walk K`, as the report says, and is written to DIR as a scenario file that `run` takes.
+- `--estimate` runs nothing. It says how many states, moves, refusals and requests each space has, or "more than" where it was cut off, which kind would fit, and how the space
+  could be split. The kind in the file is never changed, and an estimate always exits 0 unless the file or a model has an error.
+- With `--space NAME`, `--seed`, `--walk`, `--requests`, `--minutes` and `--driver` take the place of what the file says. The rules that span spaces are then not judged, and the report says so.
+- The report goes by kind and has no total over the kinds.
+
+**A scout.** A small concept model picks short paths worth the product's time: where a variant breaks a rule, where a rule would break if a refusal were not made, where one step forbids another,
+where states look alike and allow different things, and the farthest states. They are run in that order of reasons, in turn, and are also in `NAME.scout.feature`:
+
+```kdl
+space "thorny-orders" model="orders.kdl" evidence="partial" driver="python3 shop_driver.py" requests=3000 fuzz=25 covers="orders where the shelf runs out" {
+    scout "shelf-idea" {
+        step "Buyer.take" { do "Order.place" with="units={n}"; }     // {n}: the scout's own parameter
+        step "Buyer.leave" { do "Order.pay"; do "Order.pack"; do "Order.ship"; }
+        step "Buyer.thinks"                                          // the scout's own: nothing is sent
+        instance "b1" "o1"
+    }
+}
+```
+
+A step or instance that has the same name in both models needs no line. A path that has no counterpart in the driven model is reported and not run. `fuzz=` (default 25) is the percentage of the
+budget kept for walks over the whole driven model.
+
+**A rule that spans spaces** is an invariant of one of them, its home, that has the parts of every flow the rule needs:
+
+```kdl
+rule "shelf-is-real" home="shelf" {
+    spans "orders" "returns"
+    state "Order.Paid" as="Placed"       // a state of a spanned space, and what the home takes it for
+}
+```
+
+It fails without a home; when the home does not hold, was cut off, or is only `partial` or `fuzzed`; when it reads what no spanned space has; when a spanned space allows a move the home does not, or
+one with another result, whatever the records only the home has are doing (they have drifted); when a flow has no step in the home that is its alone; and when for one of the flows no variant of
+the home changes such a step and breaks the rule. Until a driven scenario of the home has gone
+through every flow with the rule judged on what the product showed, the report says it holds for the model only.
 
 ### Variants
 
@@ -590,6 +652,8 @@ The fields after `scenarios` are on `combinations.feature` only. `combinations` 
 }
 ```
 
+With a budget (`--requests`, `--minutes`) `notRun` lists the names of the scenarios that did not start; without one there is no such field.
+
 `jobs` is the number of drivers the run used: `--jobs`, or the number of scenarios when that is smaller.
 `scenarios` is in scenario order whatever `jobs` is.
 
@@ -721,6 +785,36 @@ what that binder can reach, not the whole model. The file of a run through all l
 `kind` is `transition`, `refusal`, `param`, `invariant` or `wiring` (an action a later binder performs, once allowed and once
 refused); `counts` leaves the wiring out. For a model with levels, `kind` can also be `pair`, there is a row for each level, every row has its level's `binder`, and
 `levels` and `firstFailedLevel` are as in `statewalk.run/1`, without `driver`, `adapter`, `leftOut` and `coverage`.
+
+### `statewalk.spaces/1`
+
+```json
+{
+  "schema": "statewalk.spaces/1", "ok": true, "exitCode": 0, "estimate": false,
+  "evidence": {
+    "complete": [
+      { "name": "shelf", "ok": true, "evidence": "complete", "covers": "two orders, …", "model": "shelf",
+        "size": { "states": 94, "moves": 130, "refusals": 516, "requests": 3876, "cutOff": false, "suggested": "complete", "split": null },
+        "product": "driven", "proof": null,
+        "run": { "driver": "shop", "requests": 4776, "ms": 334, "scenarios": 42, "scouted": 0, "walks": 0, "seed": null,
+                 "states": 94, "moves": 130, "refusals": 516, "endedBy": null, "notRun": [], "failure": null },
+        "scout": null, "leftOut": [], "problems": [], "fault": null, "files": [] }
+    ],
+    "fuzzed": [ "…" ]
+  },
+  "rules": [
+    { "name": "shelf-is-real", "ok": true, "home": "shelf", "spans": ["orders", "returns"], "holdsFor": "model and product",
+      "judgedIn": 12, "comparedWith": [ { "space": "orders", "moves": 136779, "all": false } ], "problems": [] }
+  ],
+  "rulesLeftOut": false
+}
+```
+
+`evidence` has a list for each kind the file uses, and no field adds them up. `size` is of what was explored: at least that much when `cutOff`. `product` is `driven` or `not driven`.
+`run.requests` ends at the first failure; `failure` has `scenario`, `from` (`walk`, `scout` or `null`), `walk` (its number), `kind`, `message` and `shortestPath`, as in `run`. `proof` has `proved`, `rules`,
+`for` (of how many instances it speaks) and `output`. `scout` has `space`, `paths` (`rank`, `reason`, `why`, `steps`, `ran`, `unmapped`) and `notScouted`. `reason` is `variant`, `rule`, `contention`,
+`look-alike` or `rare`. `holdsFor` is `model and product`, `model`, or `null` when the rule fails. `ok`, `product` and `run` are `null` in an estimate. `fault` says why a driver or the proof could not do its
+part, and then nothing is known: exit 3.
 
 ### `statewalk.explain/1`
 

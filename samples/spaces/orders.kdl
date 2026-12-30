@@ -1,0 +1,67 @@
+// The orders of the shop, eight at a time: far more states than anybody can drive, or explore.
+model "orders"
+fixture "shelf-6"
+
+actor "ann" role="customer"
+actor "sam" role="staff"
+
+machine "Shelf" {
+    state "Open" initial=#true
+    instance "shelf"
+
+    field "stock" type="int" initial=6 bound=6 observe="how many pieces the shop ever had"
+    field "out" type="int" initial=0 bound=40 observe="how many were promised to orders so far"
+    field "back" type="int" initial=0 bound=40 observe="how many of those came back"
+}
+
+machine "Order" {
+    state "None" unborn=#true
+    state "Placed" initial=#true
+    state "Paid"
+    state "Packed"
+    state "Shipped" terminal=#true
+    state "Cancelled" terminal=#true
+    instance "o1" initial="None"
+    instance "o2" initial="None"
+    instance "o3" initial="None"
+    instance "o4" initial="None"
+    instance "o5" initial="None"
+    instance "o6" initial="None"
+    instance "o7" initial="None"
+    instance "o8" initial="None"
+
+    field "units" type="int" min=0 max=3 initial=0
+
+    action "place" creates=#true {
+        roles "customer"
+        param "units" type="int" min=1 max=3 default=1
+        requires "shelf.out + param.units <= shelf.stock + shelf.back"
+        move from="None" to="Placed"
+        set "units" "param.units"
+        add "shelf.out" "param.units"
+    }
+    action "pay" {
+        roles "customer"
+        move from="Placed" to="Paid"
+    }
+    action "pack" {
+        roles "staff"
+        move from="Paid" to="Packed"
+    }
+    action "unpack" {
+        roles "staff"
+        move from="Packed" to="Paid"
+    }
+    action "ship" {
+        roles "staff"
+        move from="Packed" to="Shipped"
+    }
+    action "cancel" {
+        roles "customer"
+        move from="Placed" to="Cancelled"
+        move from="Paid" to="Cancelled"
+        add "shelf.back" "units"
+    }
+}
+
+invariant "never-promised-twice" "shelf.out <= shelf.stock + shelf.back"

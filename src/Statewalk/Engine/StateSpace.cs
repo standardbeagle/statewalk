@@ -245,7 +245,9 @@ public static class Semantics
             || Enumerable.Range(0, model.DataSlots.Count).Any(i => seesSlot(i) && !Values.Agree(model.DataSlots[i].Field, all.Data[i], less.Data[i]));
     }
 
-    /// <summary>The world after the action alone, by the move it makes.</summary>
+    /// <summary>The world after the action alone, by the move it makes, whether or not the model allows it.</summary>
+    internal static World After(Model.Model model, World world, ActionDef action, string instance, Move move) => After(model, world, action, instance, model.IndexOf(instance), move);
+
     private static World After(Model.Model model, World world, ActionDef action, string instance, int i, Move move)
     {
         var next = world.With(i, move.To);

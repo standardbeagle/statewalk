@@ -67,7 +67,7 @@ internal sealed record Shrinking(IReadOnlyList<PathStep> Path, string Reproduced
 /// still fails in the same way. Only paths the model allows are sent, and each is replayed from a reset, at most
 /// <paramref name="limit"/> of them. It decides by nothing but the model and the answers, so the same product gives the same path.
 /// </summary>
-internal sealed class Shrinker(Model.Model model, int limit, Func<IReadOnlyList<PathStep>, CancellationToken, Task<Replayed>> replay)
+internal sealed class Shrinker(Model.Model model, int limit, Func<IReadOnlyList<PathStep>, CancellationToken, Task<Replayed>> replay, int searchLimit = StateSpace.DefaultLimit)
 {
     /// <summary>The smallest path so far that failed. The last step is the one it fails at.</summary>
     private IReadOnlyList<PathStep> _path = [];
@@ -117,7 +117,7 @@ internal sealed class Shrinker(Model.Model model, int limit, Func<IReadOnlyList<
             if (Semantics.Apply(model, before, s.Bound(model).Action, s.Instance) is not { } next) return null;
             before = next;
         }
-        if (Planner.ToWorld(model, model.Initial, before) is not { } steps || steps.Count >= _path.Count - 1) return null;
+        if (Planner.ToWorld(model, model.Initial, before, searchLimit) is not { } steps || steps.Count >= _path.Count - 1) return null;
         var way = new List<PathStep>();
         var world = model.Initial;
         foreach (var step in steps)
