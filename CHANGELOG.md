@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.10.0 (2026-12-29)
+## Unreleased
 
 - **`gen` combines unusual values.** For an action with two or more parameters it also writes `combinations.feature`, in which every two values of two parameters are together at least once,
   with at most one value outside its domain per scenario. `--combinations N` (default 200) is the most scenarios per action and `--seed N` says which; `gen` counts what is left out, in its text
@@ -8,6 +8,9 @@
 - **A generated scenario no longer ends where a lost effect cannot be seen yet.** Where a transition, a pair or a parameter value ends in a state that shares its `observe-as` with another,
   `gen` (and `run` and `serve`, which generate too) adds the shortest further steps that tell the two apart, such as the answer to a save on its way. Scenarios of a model without a shared
   `observe-as` are the same text as before; regenerate committed ones of a model that has it.
+
+## 1.10.0 (2026-12-29)
+
 - **A failure is made smaller before it is reported.** `run` and `serve` replay a failed scenario with fewer steps and with parameter values nearer to their defaults, and keep what still fails
   in the same way, until no single step can be left out and no value moved one place. Every attempt starts from a `reset`, and a path the model does not allow is never sent. `shortestPath` is that
   path, and the new `failure.shrunk` has it as fields (`machine`, `action`, `instance`, `actor`, `args`), with the number of `attempts` and whether it is `minimal`. `--shrink-limit N` sets
