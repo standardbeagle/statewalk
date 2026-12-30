@@ -8,10 +8,10 @@ namespace Statewalk.Engine;
 /// </summary>
 internal sealed class FollowOrders(Model.Model model, int limit)
 {
-    private sealed class Open((World World, DataValues? Data) at, IEnumerable<Step> next)
+    private sealed class Open((World World, DataValues? Data) at, IEnumerable<Taken> next)
     {
         public (World World, DataValues? Data) At { get; } = at;
-        public Queue<Step> Next { get; } = new(next);
+        public Queue<Taken> Next { get; } = new(next);
         public (World, DataValues?)? End { get; private set; }
 
         /// <summary>False when an earlier order ended elsewhere.</summary>
@@ -40,7 +40,7 @@ internal sealed class FollowOrders(Model.Model model, int limit)
         if (first.Count == 0) return null;
         var open = new Stack<Open>();
         var path = new HashSet<World>();
-        void Enter((World World, DataValues? Data) at, List<Step> next)
+        void Enter((World World, DataValues? Data) at, List<Taken> next)
         {
             path.Add(at.World);
             open.Push(new Open(at, next));
@@ -57,8 +57,8 @@ internal sealed class FollowOrders(Model.Model model, int limit)
             var o = open.Peek();
             if (o.Next.TryDequeue(out var s))
             {
-                var to = (World: Semantics.Move(model, o.At.World, s.Action, s.Instance),
-                    Data: o.At.Data == null ? null : DataSemantics.Move(model, o.At.World, o.At.Data, s.Action, s.Instance, null, null));
+                var to = (World: s.After,
+                    Data: o.At.Data == null ? null : DataSemantics.Move(model, o.At.World, o.At.Data, s.Step.Action, s.Step.Instance, null, null));
                 // Guards read no data, so a chain is endless as soon as a world comes back, whatever its data.
                 if (path.Contains(to.World)) return Found(Semantics.Endless);
                 if (_known.TryGetValue(to, out var known))

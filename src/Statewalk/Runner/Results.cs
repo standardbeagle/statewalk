@@ -134,7 +134,7 @@ public sealed class Coverage
         var (shown, hidden) = (new HashSet<LocalTransition>(), new HashSet<LocalTransition>());
         foreach (var e in space.Edges)
         {
-            var all = LocalTransition.All(model, e.From, e.Step);
+            var all = LocalTransition.All(model, e.Taken);
             (none.Contains(all[0]) ? hidden : shown).UnionWith(all.Skip(1));
         }
         none.UnionWith(hidden.Except(shown));
@@ -164,8 +164,8 @@ public sealed class Coverage
         foreach (var e1 in space.Edges)
         {
             if (!outgoing.TryGetValue(e1.To, out var nexts)) continue;
-            var t1 = LocalTransition.Of(model, e1.From, e1.Step);
-            foreach (var e2 in nexts) pairs.Add((t1, LocalTransition.Of(model, e2.From, e2.Step)));
+            var t1 = LocalTransition.Of(model, e1);
+            foreach (var e2 in nexts) pairs.Add((t1, LocalTransition.Of(model, e2)));
         }
         var refusals = space.States.SelectMany(w => Engine.Refusals.In(model, w)).Select(p => p.Key).ToHashSet();
         return (transitions, pairs, refusals);

@@ -957,7 +957,7 @@ public static class ModelLoader
             foreach (var (inst, at) in model.Instances.Select((inst, i) => (inst, i)).Where(x => !model.Machine(x.inst.Machine).HasState(model.Initial[x.i])))
                 problems.Add($"{file}: instance '{inst.Name}' starts in no one state: {Semantics.Unfit(model, model.Initial)!.Value.Rule}");
         if (problems.Count > 0) return;
-        foreach (var s in Semantics.Following(model, model.Initial))
+        foreach (var s in Semantics.Following(model, model.Initial).Select(t => t.Step))
             problems.Add($"{file}: action '{s.Action.Machine}.{s.Action.Name}' follows=#true, but {s.Instance} could take it from the start, before any step it could follow");
     }
 
