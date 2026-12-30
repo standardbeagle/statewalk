@@ -36,7 +36,8 @@ jobs:
           STATEWALK: dotnet ${{ github.workspace }}/src/Statewalk/bin/Release/net10.0/Statewalk.dll
         run: |
           npm ci --no-audit --no-fund
-          npx tsc --noEmit -p .
+          npm run typecheck
+          npx playwright install --with-deps --only-shell chromium
           npx vitest run
       - name: pack
         run: |
