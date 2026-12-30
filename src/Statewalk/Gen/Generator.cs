@@ -223,7 +223,7 @@ public static class Generator
     private static Generated RefusalsPerState(Model.Model model, StateSpace space)
     {
         var sb = Header(model, "refusals in every state", "One scenario per reachable world: every attempt the model forbids there is refused and changes nothing.");
-        var count = 0;
+        var (count, lines) = (0, new Lines(model));
         foreach (var w in space.States)
         {
             var any = false;
@@ -232,10 +232,10 @@ public static class Generator
                 if (!any)
                 {
                     sb.AppendLine($"Scenario: refusals when {w.Describe(model)}");
-                    WritePath(sb, model, space.WayTo(w));
+                    foreach (var e in space.WayTo(w)) sb.Append(lines.Of(e));
                 }
                 any = true;
-                WriteProbe(sb, p);
+                sb.Append(lines.Of(p));
             }
             if (!any) continue;
             sb.AppendLine();
@@ -265,6 +265,38 @@ public static class Generator
             sb.AppendLine();
         }
         return seen.Count;
+    }
+
+    /// <summary>
+    /// The text of steps and probes, each made once: over all the states of a model the same few come again and again. A search and its refusals share
+    /// their <see cref="Step"/>s, so those tell them apart.
+    /// </summary>
+    private sealed class Lines(Model.Model model)
+    {
+        private readonly Dictionary<Step, string> _probes = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<Step, List<(string To, string Text)>> _steps = new(ReferenceEqualityComparer.Instance);
+
+        public string Of(Probe p) => _probes.TryGetValue(p.Step, out var known) ? known : _probes[p.Step] = Written(sb => WriteProbe(sb, p));
+
+        public string Of(Edge e)
+        {
+            // What followed can differ from one world to another.
+            if (e.Brought) return Written(sb => WritePath(sb, model, [e]));
+            if (!_steps.TryGetValue(e.Step, out var texts)) _steps[e.Step] = texts = [];
+            var to = e.To[model.IndexOf(e.Step.Instance)];
+            foreach (var t in texts)
+                if (t.To == to) return t.Text;
+            var text = Written(sb => WritePath(sb, model, [e]));
+            texts.Add((to, text));
+            return text;
+        }
+
+        private static string Written(Action<StringBuilder> write)
+        {
+            var sb = new StringBuilder();
+            write(sb);
+            return sb.ToString();
+        }
     }
 
     private static void WriteProbe(StringBuilder sb, Probe p)

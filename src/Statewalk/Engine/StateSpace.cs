@@ -417,7 +417,7 @@ public sealed class StateSpace
 
     /// <summary>Every world that was found, by its place in <see cref="_found"/>. All that is kept of the graph points to these.</summary>
     private readonly KnownWorlds _known = new();
-    private readonly List<(World World, Edge? By)> _found = [];
+    private readonly List<(World World, Edge? By, int Parent)> _found = [];
     /// <summary>Where the edges out of each state begin in <see cref="Edges"/>, which has them state after state; and where each edge leads.</summary>
     private readonly List<int> _out = [], _to = [];
 
@@ -438,7 +438,7 @@ public sealed class StateSpace
     {
         var space = new StateSpace(model);
         space._known.Add(model.Initial, 0);
-        space._found.Add((model.Initial, null));
+        space._found.Add((model.Initial, null, -1));
         var brokenSeen = new HashSet<string>();
         var orders = model.HasFollows ? new FollowOrders(model, limit) : null;
         for (var at = 0; at < space._found.Count; at++)
@@ -480,7 +480,7 @@ public sealed class StateSpace
                 else
                 {
                     space._known.Add(edge.To, to = space._found.Count);
-                    space._found.Add((edge.To, edge));
+                    space._found.Add((edge.To, edge, at));
                 }
                 space._to.Add(to);
             }
@@ -499,9 +499,11 @@ public sealed class StateSpace
     /// <summary>The same with where each step leads.</summary>
     public IReadOnlyList<Edge> WayTo(World w)
     {
-        var way = new List<Edge>();
-        for (var by = _known.TryGetValue(w, out var at) ? _found[at].By : null; by != null; by = _known.TryGetValue(by.From, out at) ? _found[at].By : null) way.Add(by);
-        way.Reverse();
+        if (!_known.TryGetValue(w, out var end)) return [];
+        var steps = 0;
+        for (var at = end; _found[at].Parent >= 0; at = _found[at].Parent) steps++;
+        var way = new Edge[steps];
+        for (var at = end; steps > 0; at = _found[at].Parent) way[--steps] = _found[at].By!;
         return way;
     }
 
