@@ -200,7 +200,7 @@ world with the other state put in, and adds the shortest further steps after whi
 - Every instance of the end world counts, not only the one that acted: an effect elsewhere is as hidden.
 - The steps are the model's own, and at a binder those the binder performs, on the machines it observes. A comment in the scenario says which states they tell apart.
 - States that no steps tell apart are left as they are. So are the states of a view, which follow from its fields.
-- Where one way cannot tell all look-alikes apart, the one that tells most is taken.
+- Where one way cannot tell all look-alikes apart, the one that tells most is taken, then the shortest, then the one with fewest acts of a person.
 - Whether a field differs is judged from the data of the shortest path to that world, with every parameter at its default.
 - Refusal scenarios stay in the world they probe, and nothing can follow a wait.
 - It rests on the model saying which states look alike. A driver that answers `Queued` from its own list of what was done hides the
