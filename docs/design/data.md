@@ -128,6 +128,7 @@ data "weeks.json"
 - A binding reports fields and statewalk derives the state name, so a renamed or split state does not touch the driver.
 - When a node fails, the nodes that need its result are not checked. One fault gives one failure.
 - The scenarios run for each cast and each row, every two of them together at least once, and the report says how many combinations it left out.
+  `gen` chooses the values of an action's parameters in the same way (`Pairwise`), within a budget: see [Combined values](../cli.md#combined-values).
   People whom the model treats differently are actors with roles of their own; a cast is for people it must treat alike.
 - A row or a result changes the path only through the model: a row gives starting values and parameters, never an expectation.
 

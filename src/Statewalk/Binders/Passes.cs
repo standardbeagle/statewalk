@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Statewalk.Driver;
+using Statewalk.Engine;
 using Statewalk.Kdl;
 using Statewalk.Model;
 
@@ -84,26 +85,9 @@ public static class Passes
     public static (IReadOnlyList<Pass> Run, long LeftOut) Of(BinderFile file)
     {
         var sizes = file.Casts.Select(c => c.Players.Count).Append(Math.Max(1, file.Rows.Count)).ToArray();
-        var pairs = new HashSet<(int A, int X, int B, int Y)>();
-        for (var a = 0; a < sizes.Length; a++)
-        for (var b = a + 1; b < sizes.Length; b++)
-        for (var x = 0; x < sizes[a]; x++)
-        for (var y = 0; y < sizes[b]; y++) pairs.Add((a, x, b, y));
-        var runs = new List<int[]>();
         // Without a cast there is no pair, only the rows.
-        if (sizes.Length == 1) runs.AddRange(Enumerable.Range(0, sizes[0]).Select(r => new[] { r }));
-        while (pairs.Count > 0)
-        {
-            var first = pairs.Order().First();
-            var run = new int?[sizes.Length];
-            (run[first.A], run[first.B]) = (first.X, first.Y);
-            for (var k = 0; k < sizes.Length; k++)
-                // Each in turn the one that covers most of what is left with those chosen.
-                run[k] ??= Enumerable.Range(0, sizes[k]).MaxBy(v => Enumerable.Range(0, sizes.Length).Count(o => run[o] is { } w && pairs.Contains(o < k ? (o, w, k, v) : (k, v, o, w))));
-            var chosen = run.Select(v => v!.Value).ToArray();
-            pairs.RemoveWhere(p => chosen[p.A] == p.X && chosen[p.B] == p.Y);
-            runs.Add(chosen);
-        }
+        var runs = sizes.Length == 1 ? [.. Enumerable.Range(0, sizes[0]).Select(r => new[] { r })]
+            : Pairwise.Choose(sizes, Pairwise.Pairs(sizes)).Rows.Select(r => r.Select(v => v!.Value).ToArray()).ToList();
         var all = sizes.Aggregate(1L, (n, s) => n * s);
         return ([.. runs.Select(r => new Pass(file.Casts.Select((c, i) => (c.Actor, Player: c.Players[r[i]])).ToDictionary(c => c.Actor, c => c.Player, StringComparer.Ordinal), file.Rows.Count == 0 ? 0 : r[^1] + 1, file.Rows.Count == 0 ? null : file.Rows[r[^1]]))], all - runs.Count);
     }
