@@ -133,7 +133,8 @@ planTests(gridDriver, { model: 'models/stock-grid.kdl' });
 
 statewalk writes a plan before the tests start: the steps of each scenario, and everything that must be seen after each. The
 player sends the steps to the same bindings `hookModel` uses, reads every instance in one go and compares. It knows no rules
-of the model. The plan is kept in `node_modules/.cache` like the result of `check` and `gen`.
+of the model. The plan is kept in `node_modules/.cache` like the result of `check` and `gen`. Each of the two
+caches holds the 100 results used last.
 
 - **Each scenario is a Vitest test**, so `-t` runs one and a debugger stops in one.
 - **Tests that follow one another share a mount.** This is a deliberate exception to the rule that tests are independent: the plan
