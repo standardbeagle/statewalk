@@ -123,6 +123,17 @@ $ statewalk run $q/queue.kdl out/queues/queue --driver "$outside messages"   # 0
 coverage: transitions 12/12, transition pairs 34/34, refusals 0/0
 ```
 
+The driver takes the name of a fault as well. This queue loses the item of a consumer that dies, and passes:
+
+```
+$ statewalk run $q/queue.kdl out/queues/queue --driver "$outside messages LostWithItsConsumer"
+46 scenarios: 46 passed, 0 failed, 0 errors, 0 not checked
+coverage: transitions 12/12, transition pairs 34/34, refusals 0/0
+```
+
+So do the other three faults. The outside model has no consumer that dies, and the driver starts a call only when the one before has ended or is
+held. The models of the steps inside are there to find these faults.
+
 ### Each queue, from inside
 
 `gen` also writes scenarios that try a step where it cannot happen. The steps inside a queue are nobody's to ask for, so that file
@@ -233,4 +244,4 @@ thread there. In `Queues.dll` nothing of them is left, which a test checks with 
 ## Measured with
 
 statewalk built from this repository after 1.10.0, .NET SDK 10.0.405, Ubuntu 26.04 on an AMD Ryzen 9 9955HX, with 4 cores for the run, on
-2026-12-30. A time is that of the whole command, once.
+2026-12-30. A time is that of the whole command, once. The faulty queues were run from outside later, on another machine, so no time is given.
