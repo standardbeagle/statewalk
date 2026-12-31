@@ -35,13 +35,13 @@ public static class TlcRunner
     /// </summary>
     public const int DefaultMemoryMb = 1024, LeastMemoryMb = 256;
 
-    /// <summary><c>1536m</c> or <c>2g</c> in MB; null when it is neither, or less than Java and TLC start with.</summary>
-    public static int? MemoryMb(string text)
+    /// <summary><c>1536m</c> or <c>2g</c> in MB; null when it is neither, or less than <paramref name="least"/>: by default what Java and TLC start with.</summary>
+    public static int? MemoryMb(string text, int least = LeastMemoryMb)
     {
         var unit = text.Length > 0 ? char.ToLowerInvariant(text[^1]) : ' ';
         if (unit is not ('m' or 'g') || !int.TryParse(text[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var n)) return null;
         var mb = unit == 'g' ? n * 1024L : n;
-        return mb is >= LeastMemoryMb and <= int.MaxValue ? (int)mb : null;
+        return mb >= least && mb <= int.MaxValue ? (int)mb : null;
     }
 
     public static Task<string> EnsureJarAsync(string? cacheDir = null, TextWriter? log = null, CancellationToken ct = default) =>

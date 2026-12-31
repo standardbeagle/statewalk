@@ -279,7 +279,8 @@ model before running it.
 
 A driver is any program that speaks JSON lines on stdin and stdout. It handles these operations:
 
-- `hello`, which reports its adapters and its `capabilities` (`clock` when it can move the system's clock);
+- `hello`, which reports its adapters and its `capabilities` (`clock` when it can move the system's clock,
+  `observe-all` when it can look at every instance in one request);
 - `reset {fixture}`, which answers `unsupported` when the build cannot set up the fixture: the scenario is
   then NOT CHECKED (`fixture-unsupported`), with the reset named;
 - `perform {machine, action, instance, actor, role, args, expect}`;
@@ -288,7 +289,9 @@ A driver is any program that speaks JSON lines on stdin and stdout. It handles t
   only to a driver whose hello lists `clock`; otherwise the step is NOT CHECKED;
 - `observe {machine, instance}`, which answers with a `state` and the instance's data as `fields`. A field
   left out is not checked; every one returned is compared after every step. It may add `probe`, the same instance
-  read inside the product: where the two differ, that is a finding of its own, and the verdict stays.
+  read inside the product: where the two differ, that is a finding of its own, and the verdict stays. A driver that
+  lists `observe-all` gets `observe {all}` instead, with every instance to look at, and answers for each of them at
+  once ([docs/cli.md](docs/cli.md), "Driver protocol"): that is most of a run's requests.
 
 A perform answers in one of five ways:
 
@@ -369,6 +372,13 @@ the product first differs from the model at level ui; it agrees at classes and a
 What a level did not do is listed with its reason, such as `the page shows a customer no approve button on this order`: the driver gives that as the
 message of `unsupported`. A level nothing ran at fails, and so does one where something that can be done was not. `samples/order` is the whole example.
 
+### Models too large to drive
+
+A model stops being fully drivable long before it is as large as the product. A `spaces.kdl` lists the state spaces of a project, and each says what is known of it: `complete`, `partial`,
+`fuzzed` (seeded walks), `proved` (for every value, about the model) or `concept`. `statewalk spaces spaces.kdl` holds each to its claim and reports by kind, `--estimate` says how large each is
+before a long run, a small concept model can pick the paths worth the product's time, and a rule that two spaces share is checked in a small home of its own.
+`samples/spaces` has all of it; see "State spaces" in [docs/cli.md](docs/cli.md).
+
 ### One page alone
 
 While you work on one page, a walk through the whole flow to it is slow. The model can name the page, the states it starts from and the actions on it:
@@ -433,6 +443,10 @@ ORDER_BUG=unsaved-submit ...     # the page looks right and never sends the orde
 dotnet run --project src/Statewalk -- gen samples/order/order.kdl --out out/order-features
 dotnet run --project src/Statewalk -- run samples/order/order.kdl out/order-features \
     --driver "dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll" --refusals
+
+# a shop with a state space of every kind of evidence (python3, and docker for the proof)
+dotnet run --project src/Statewalk -- spaces samples/spaces/spaces.kdl
+dotnet run --project src/Statewalk -- spaces samples/spaces/spaces.kdl --space orders --driver "python3 samples/spaces/shop_driver.py paid-cancel-keeps"
 ```
 
 DESIGN.md explains why it works the way it does.

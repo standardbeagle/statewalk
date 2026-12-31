@@ -57,13 +57,10 @@ public sealed class BinderSpace
 
     internal static Dictionary<string, (Edge First, Edge Second)> PairsIn(StateSpace space, Func<Edge, bool>? wanted = null)
     {
-        var edges = space.Edges.Where(e => wanted?.Invoke(e) != false).Select(e => (Edge: e, Of: LocalTransition.Of(space.Model, e))).ToList();
-        var from = edges.ToLookup(e => e.Edge.From);
-        var seen = new HashSet<(LocalTransition, LocalTransition)>();
+        // Whether a step is wanted is a matter of its transition, so the first two that are wanted are the first two of their pair.
         var pairs = new Dictionary<string, (Edge, Edge)>(StringComparer.Ordinal);
-        foreach (var first in edges)
-        foreach (var second in from[first.Edge.To])
-            if (seen.Add((first.Of, second.Of))) pairs.Add(PairKey(first.Of, second.Of), (first.Edge, second.Edge));
+        foreach (var (first, second) in space.Pairs())
+            if (wanted == null || wanted(first) && wanted(second)) pairs.Add(PairKey(LocalTransition.Of(space.Model, first), LocalTransition.Of(space.Model, second)), (first, second));
         return pairs;
     }
 
@@ -79,12 +76,12 @@ public sealed class BinderSpace
             _ => null,
         }).All(i => i == null || Binder.CanObserve(Model.MachineOf(i).Name));
 
-    public BinderSpace(BinderDef binder, Model.Model model)
+    public BinderSpace(BinderDef binder, Model.Model model, SearchBound? bound = null)
     {
         Binder = binder;
         Model = binder.Narrow(model);
         // A move its adapter has no surface for stays in the model (it is allowed, so no refusal is asked), and leads nowhere here.
-        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.HasSurface(s.Action, w[Model.IndexOf(s.Instance)], binder.Adapter));
+        Space = StateSpace.Explore(Model, can: (w, s) => Semantics.HasSurface(s.Action, w[Model.IndexOf(s.Instance)], binder.Adapter), bound: bound);
         var taken = new Dictionary<string, Edge>(StringComparer.Ordinal);
         var touches = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var edges = new List<(Edge Edge, string Key)>();
@@ -182,10 +179,10 @@ public sealed class ModelObligations
     /// <summary>The exploration stopped at the state limit: what lies past it is not listed.</summary>
     public bool Truncated => _space.Truncated;
 
-    public ModelObligations(Model.Model model)
+    public ModelObligations(Model.Model model, SearchBound? bound = null)
     {
         Model = model;
-        _space = StateSpace.Explore(model);
+        _space = StateSpace.Explore(model, bound: bound);
         _transitions = _space.LocalTransitions().ToDictionary(t => t.ToString(), StringComparer.Ordinal);
         _refusals = Coverage.RefusalProbes(_space).ToDictionary(p => p.Key, StringComparer.Ordinal);
         _waits = Coverage.WaitProbes(_space).ToDictionary(p => p.Key, StringComparer.Ordinal);
@@ -289,11 +286,12 @@ public sealed class Placement
     }
 
     /// <param name="of">What there is to place. Several placements of one model share it, so the model is explored once.</param>
-    public Placement(ModelObligations of, BinderFile file)
+    /// <param name="bound">How much memory the searches of the binders may hold.</param>
+    public Placement(ModelObligations of, BinderFile file, SearchBound? bound = null)
     {
         Of = of;
         File = file;
-        Binders = [.. file.Binders.Select(b => new BinderSpace(b, Model))];
+        Binders = [.. file.Binders.Select(b => new BinderSpace(b, Model, bound))];
         Truncated = of.Truncated || Binders.Any(b => b.Space.Truncated);
         var used = new HashSet<PlaceRule>();
         Placed Place(Obligation o)

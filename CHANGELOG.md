@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **`check` and `gen` end with a message when a model needs too much memory**, where they aborted with a core dump. The search is bounded by half of the free memory, or by `--memory SIZE`;
+  past it the message names the model, the bound and the states reached, and the exit code is 4, with `--json` a `statewalk.error/1` of kind `memory`.
+- **`check` and `gen` of a large model are much faster**, and print and write the same. The search keeps what every step came to, and the coverage targets, the diagram and the scenarios
+  read it there instead of working it out again. [docs/performance.md](docs/performance.md) has the least time each command can take, what it takes, and how to measure both.
+- **A driver can look at every instance with one request.** One that lists `observe-all` in its hello capabilities gets `observe` with `all`, a list of instances, and answers for each of
+  them. A DriverKit handler only has to list it, and can override `ObserveAllAsync` to read them all with one question to its product. In a configuration each part is asked as it can be. A
+  driver that does not list it is asked as before.
+- **A request to a driver costs less**: one thread per driver writes it and reads the answer.
+- **Each state space of a project names its kind of evidence** (`statewalk spaces <spaces.kdl>`): `complete`, `partial`, `fuzzed`, `proved` or `concept`. Each is held to what it claims and reported by
+  kind, with no total over the kinds. A space that claims `complete` and is cut off fails; a large one that claims a kind that fits it does not. `--estimate` says how large each is before
+  a long run, and suggests a kind or a split ([docs/design/state-spaces.md](docs/design/state-spaces.md)).
+- **Seeded fuzzing past the state limit.** Walk K of a seed is the same on every system, so a failure is found again with `--seed N --walk K`. A run that finds nothing says what it did not reach.
+- **Proofs.** The invariants of a `proved` space are checked to be inductive by Apalache in a container, for every value of a parameter and every length of path.
+- **A concept model can scout for the driver**: short paths to where a product is likely to be wrong, each with its reason, in the steps of the driven model.
+- **A rule that spans spaces has one home**, a small model that is held against the full ones move by move, and that breaks in a variant of each flow.
+- `run --requests N` and `--minutes N` are a budget. What it left out is named, in `--json` as `notRun`.
+- `samples/spaces`: a shop with a space of every kind, a scout, a spanning rule, and twelve faults to put back.
 - **The React hooks kit's caches no longer grow without end.** Each keeps the 100 results used last.
 
 ## 1.11.0 (2026-12-30)

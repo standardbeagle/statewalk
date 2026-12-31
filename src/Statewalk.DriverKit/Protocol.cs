@@ -11,6 +11,7 @@ namespace Statewalk.Driver;
 /// <c>clock</c>): the driver moves the system's clock by <c>clockBy</c> or to <c>clockTo</c> and answers once
 /// the product has acted on it. It is sent only to a driver whose hello lists the <c>clock</c> capability.
 /// <c>save</c> and <c>restore</c> are sent only to a driver whose hello lists the <c>checkpoint</c> capability.
+/// An <c>observe</c> with <c>all</c> looks at several instances at once, and is sent only to a driver whose hello lists <c>observe-all</c>.
 /// A reset may answer <c>unsupported</c> when the build cannot set up the fixture: its scenarios are not checked.
 /// <list type="bullet">
 /// <item><c>ok</c> for hello, reset, save (with the <c>checkpoint</c>), restore and observe (observe adds <c>state</c> and the instance's data as
@@ -70,7 +71,12 @@ public sealed record Request
     public string? ClockTo { get; init; }
     /// <summary>On restore: what the driver answered to a save.</summary>
     public JsonNode? Checkpoint { get; init; }
+    /// <summary>On an observe of a driver with the <c>observe-all</c> capability: every instance to look at, in place of <see cref="Machine"/> and <see cref="Instance"/>.</summary>
+    public List<Look>? All { get; init; }
 }
+
+/// <summary>One of the instances an observe looks at, with what its binder needs for it.</summary>
+public sealed record Look(string Machine, string Instance, Dictionary<string, JsonNode>? Given = null);
 
 /// <summary>
 /// What an instance looks like inside the product: the second reading of an observe. Leave out what was not read. A state
@@ -148,6 +154,8 @@ public sealed record Reply
     public Dictionary<string, JsonNode>? Gives { get; init; }
     /// <summary>On an observe: the same instance read inside the product, at the same moment. A difference is reported as a finding and changes no verdict.</summary>
     public InsideReading? Probe { get; init; }
+    /// <summary>On an observe of <see cref="Request.All"/>: what an observe of each would be answered, in the order they were asked.</summary>
+    public List<Reply>? All { get; init; }
     public List<Artifact>? Artifacts { get; init; }
     public string? Driver { get; init; }
     public List<string>? Adapters { get; init; }
@@ -160,6 +168,9 @@ public sealed record Reply
     public static Reply Fault(string message) => new() { Result = "fault", Message = message };
 
     public bool Is(string result) => string.Equals(Result, result, StringComparison.Ordinal);
+
+    /// <summary>On hello: the driver lists the capability.</summary>
+    public bool Can(string capability) => Capabilities?.Contains(capability) == true;
 }
 
 public interface IDriver : IAsyncDisposable

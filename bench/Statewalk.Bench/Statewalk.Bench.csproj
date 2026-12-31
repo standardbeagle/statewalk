@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Not in Statewalk.slnx: a benchmark needs a quiet machine, which the checks of a push are not. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Statewalk.DriverKit/Statewalk.DriverKit.csproj" />
+  </ItemGroup>
+</Project>

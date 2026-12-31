@@ -16,6 +16,18 @@ public interface IDriverHandler
     Task<Reply> ObserveAsync(Request request, CancellationToken ct);
 
     /// <summary>
+    /// Looks at all the instances of <see cref="Request.All"/> in one request, and answers <c>ok</c> with <see cref="Reply.All"/>. Asked only of a driver that
+    /// lists <c>observe-all</c> in its hello capabilities. As it is, it calls <see cref="ObserveAsync"/> for each, which saves the requests;
+    /// a driver that can read them all with one question to its product overrides it, and saves those too.
+    /// </summary>
+    async Task<Reply> ObserveAllAsync(Request request, CancellationToken ct)
+    {
+        var all = new List<Reply>();
+        foreach (var look in request.All!) all.Add(await ObserveAsync(request with { Machine = look.Machine, Instance = look.Instance, Given = look.Given, All = null }, ct));
+        return new Reply { Result = "ok", All = all };
+    }
+
+    /// <summary>
     /// Time passing (an environment action with a <c>clock</c>): move the system's clock by
     /// <see cref="Request.ClockBy"/> or to <see cref="Request.ClockTo"/> and answer <c>done</c> once the product
     /// has acted on it. A driver that implements it lists <c>clock</c> in its hello capabilities; one whose build
@@ -78,6 +90,7 @@ public static class DriverHost
                         "reset" => await handler.ResetAsync(request, ct),
                         "perform" => await handler.PerformAsync(request, ct),
                         "advance" => await handler.AdvanceAsync(request, ct),
+                        "observe" when request.All != null => await handler.ObserveAllAsync(request, ct),
                         "observe" => await handler.ObserveAsync(request, ct),
                         "save" => await handler.SaveAsync(request, ct),
                         "restore" => await handler.RestoreAsync(request, ct),

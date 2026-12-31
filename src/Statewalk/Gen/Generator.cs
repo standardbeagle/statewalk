@@ -30,9 +30,10 @@ public static class Generator
 
     /// <param name="combinations">The most scenarios that combine the values of one action's parameters.</param>
     /// <param name="seed">Which of the equally good combinations are chosen; the same seed gives the same files.</param>
-    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed)
+    /// <param name="bound">How much memory the search may hold.</param>
+    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed, SearchBound? bound = null)
     {
-        var space = StateSpace.Explore(model);
+        var space = StateSpace.Explore(model, bound: bound);
         var alike = new LookAlikes(space);
         var files = new List<Generated> { Transitions(model, space, alike), Pairs(model, space, alike), RefusalsPerState(model, space) };
         if (model.Actions.Any(a => a.RequiresWaits)) files.Add(Waits(model, space));
@@ -63,7 +64,7 @@ public static class Generator
         {
             var name = LocalTransition.Of(b.Model, e).ToString();
             sb.AppendLine($"Scenario: {(names.Add(name) ? name : $"{name} when {e.From.Describe(b.Model)}")}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, e.From).Append(WithActor(b.Model, e.Step)), b.Binder.CanObserve, alike);
+            WritePath(sb, b.Model, b.Space.WayTo(e.From).Append(e), b.Binder.CanObserve, alike);
             sb.AppendLine();
             count++;
         }
@@ -71,7 +72,7 @@ public static class Generator
         {
             var (first, second) = b.Pairs[pair];
             sb.AppendLine($"Scenario: {pair}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, first.From).Append(WithActor(b.Model, first.Step)).Append(WithActor(b.Model, second.Step)), b.Binder.CanObserve, alike);
+            WritePath(sb, b.Model, b.Space.WayTo(first.From).Append(first).Append(second), b.Binder.CanObserve, alike);
             sb.AppendLine();
             count++;
         }
@@ -80,8 +81,8 @@ public static class Generator
             var probes = Refusals.In(b.Model, w).Where(p => refusals.Remove(p.Key)).ToList();
             if (probes.Count == 0) continue;
             sb.AppendLine($"Scenario: refusals when {w.Describe(b.Model)}");
-            WritePath(sb, b.Model, b.Model.Initial, PathTo(b.Space, w), b.Binder.CanObserve);
-            WriteProbes(sb, probes);
+            WritePath(sb, b.Model, b.Space.WayTo(w), b.Binder.CanObserve);
+            foreach (var p in probes) WriteProbe(sb, p);
             sb.AppendLine();
             count++;
         }
@@ -178,7 +179,7 @@ public static class Generator
         var (model, edge) = (space.Model, payload.At);
         var step = WithActor(model, edge.Step);
         sb.AppendLine($"Scenario: {name}");
-        WritePath(sb, model, model.Initial, PathTo(space, edge.From), observes);
+        WritePath(sb, model, space.WayTo(edge.From), observes);
         sb.AppendLine($"  Do {a.Name} on {step.Instance} as {step.Actor} with {string.Join(", ", a.Params.Zip(payload.Values, (p, v) => $"{p.Name}={v}"))}");
         if (payload.Outside == null)
         {
@@ -194,18 +195,14 @@ public static class Generator
     private static Generated Transitions(Model.Model model, StateSpace space, LookAlikes alike)
     {
         var sb = Header(model, "every transition", "One scenario per local transition (action, instance, from, to), reached by the shortest path.");
-        var seen = new HashSet<LocalTransition>();
         var count = 0;
-        foreach (var e in space.Edges)
+        foreach (var (e, t) in space.Shown())
         {
-            var all = LocalTransition.All(model, e.Taken);
-            foreach (var t in all.Where(seen.Add))
-            {
-                sb.AppendLine($"Scenario: {t}{(t == all[0] ? "" : $", follows {all[0]}")}");
-                WritePath(sb, model, model.Initial, PathTo(space, e.From).Append(WithActor(model, e.Step)), alike: alike);
-                sb.AppendLine();
-                count++;
-            }
+            var own = LocalTransition.Of(model, e);
+            sb.AppendLine($"Scenario: {t}{(t == own ? "" : $", follows {own}")}");
+            WritePath(sb, model, space.WayTo(e.From).Append(e), alike: alike);
+            sb.AppendLine();
+            count++;
         }
         return new Generated("transitions.feature", sb.ToString(), count);
     }
@@ -213,23 +210,13 @@ public static class Generator
     private static Generated Pairs(Model.Model model, StateSpace space, LookAlikes alike)
     {
         var sb = Header(model, "every transition pair", "One scenario per pair of local transitions that can happen one after the other.");
-        var outgoing = space.Edges.GroupBy(e => e.From).ToDictionary(g => g.Key, g => g.ToList());
-        var seen = new HashSet<(LocalTransition, LocalTransition)>();
         var count = 0;
-        foreach (var e1 in space.Edges)
+        foreach (var (first, second) in space.Pairs())
         {
-            if (!outgoing.TryGetValue(e1.To, out var nexts)) continue;
-            var t1 = LocalTransition.Of(model, e1);
-            foreach (var e2 in nexts)
-            {
-                var t2 = LocalTransition.Of(model, e2);
-                if (!seen.Add((t1, t2))) continue;
-                var prefix = PathTo(space, e1.From);
-                sb.AppendLine($"Scenario: {t1}, then {t2}");
-                WritePath(sb, model, model.Initial, prefix.Append(WithActor(model, e1.Step)).Append(WithActor(model, e2.Step)), alike: alike);
-                sb.AppendLine();
-                count++;
-            }
+            sb.AppendLine($"Scenario: {LocalTransition.Of(model, first)}, then {LocalTransition.Of(model, second)}");
+            WritePath(sb, model, space.WayTo(first.From).Append(first).Append(second), alike: alike);
+            sb.AppendLine();
+            count++;
         }
         return new Generated("pairs.feature", sb.ToString(), count);
     }
@@ -237,15 +224,21 @@ public static class Generator
     private static Generated RefusalsPerState(Model.Model model, StateSpace space)
     {
         var sb = Header(model, "refusals in every state", "One scenario per reachable world: every attempt the model forbids there is refused and changes nothing.");
-        var count = 0;
+        var (count, lines) = (0, new Lines(model));
         foreach (var w in space.States)
         {
-            var probes = Refusals.In(model, w).ToList();
-            if (probes.Count == 0) continue;
-            var prefix = PathTo(space, w);
-            sb.AppendLine($"Scenario: refusals when {w.Describe(model)}");
-            WritePath(sb, model, model.Initial, prefix);
-            WriteProbes(sb, probes);
+            var any = false;
+            foreach (var p in Refusals.In(model, w))
+            {
+                if (!any)
+                {
+                    sb.AppendLine($"Scenario: refusals when {w.Describe(model)}");
+                    foreach (var e in space.WayTo(w)) sb.Append(lines.Of(e));
+                }
+                any = true;
+                sb.Append(lines.Of(p));
+            }
+            if (!any) continue;
             sb.AppendLine();
             count++;
         }
@@ -267,7 +260,7 @@ public static class Generator
         foreach (var p in Refusals.WaitsIn(model, w).Where(p => wanted(p.Key) && seen.Add(p.Key)))
         {
             sb.AppendLine($"Scenario: {p.Step.Action.Machine}.{p.Step.Action.Name} {p.Step.Instance} waits when {w.Describe(model)}");
-            WritePath(sb, model, model.Initial, PathTo(space, w), observes);
+            WritePath(sb, model, space.WayTo(w), observes);
             sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}");
             sb.AppendLine("  Expect waiting");
             sb.AppendLine();
@@ -275,29 +268,61 @@ public static class Generator
         return seen.Count;
     }
 
-    private static void WriteProbes(StringBuilder sb, IEnumerable<Probe> probes)
+    /// <summary>
+    /// The text of steps and probes, each made once: over all the states of a model the same few come again and again. A search and its refusals share
+    /// their <see cref="Step"/>s, so those tell them apart.
+    /// </summary>
+    private sealed class Lines(Model.Model model)
     {
-        foreach (var p in probes)
+        private readonly Dictionary<Step, string> _probes = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<Step, List<(string To, string Text)>> _steps = new(ReferenceEqualityComparer.Instance);
+
+        public string Of(Probe p) => _probes.TryGetValue(p.Step, out var known) ? known : _probes[p.Step] = Written(sb => WriteProbe(sb, p));
+
+        public string Of(Edge e)
         {
-            sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}   # forbidden: {p.Reason}");
-            sb.AppendLine("  Expect refused");
+            // What followed can differ from one world to another.
+            if (e.Brought) return Written(sb => WritePath(sb, model, [e]));
+            if (!_steps.TryGetValue(e.Step, out var texts)) _steps[e.Step] = texts = [];
+            var to = e.To[model.IndexOf(e.Step.Instance)];
+            foreach (var t in texts)
+                if (t.To == to) return t.Text;
+            var text = Written(sb => WritePath(sb, model, [e]));
+            texts.Add((to, text));
+            return text;
         }
+
+        private static string Written(Action<StringBuilder> write)
+        {
+            var sb = new StringBuilder();
+            write(sb);
+            return sb.ToString();
+        }
+    }
+
+    private static void WriteProbe(StringBuilder sb, Probe p)
+    {
+        sb.AppendLine($"  Do {p.Step.Action.Name} on {p.Step.Instance} as {p.Step.Actor}{Args(p.Step.Action)}   # forbidden: {p.Reason}");
+        sb.AppendLine("  Expect refused");
     }
 
     private static Step WithActor(Model.Model model, Step s) => s.Actor != null ? s : s with { Actor = Semantics.ActorsFor(model, s.Action).First().Name };
 
     /// <summary>The steps, each with where it led. With <paramref name="observes"/>, what follows a step is expected only of the machines it lets through; with <paramref name="alike"/>, it goes on from an end that looks like another.</summary>
-    private static void WritePath(StringBuilder sb, Model.Model model, World start, IEnumerable<Step> steps, Func<string, bool>? observes = null, LookAlikes? alike = null)
+    private static void WritePath(StringBuilder sb, Model.Model model, IEnumerable<Edge> way, Func<string, bool>? observes = null, LookAlikes? alike = null)
     {
-        var w = start;
-        foreach (var s in steps)
+        World? end = null;
+        foreach (var e in way)
         {
-            sb.AppendLine($"  Do {s.Action.Name} on {s.Instance} as {s.Actor}{Args(s.Action)}");
-            var taken = Semantics.Take(model, w, s.Action, s.Instance);
-            w = taken[^1].After;
-            foreach (var instance in taken.Where(t => t == taken[0] || observes?.Invoke(t.Step.Action.Machine) != false).Select(t => t.Step.Instance).Distinct()) sb.AppendLine($"  Expect {instance} is {w[model.IndexOf(instance)]}");
+            end = e.To;
+            sb.AppendLine($"  Do {e.Step.Action.Name} on {e.Step.Instance} as {WithActor(model, e.Step).Actor}{Args(e.Step.Action)}");
+            Expect(e.Step.Instance);
+            if (!e.Brought) continue;
+            foreach (var instance in e.Taken.Skip(1).Where(t => observes?.Invoke(t.Step.Action.Machine) != false).Select(t => t.Step.Instance).Distinct().Where(i => i != e.Step.Instance)) Expect(instance);
         }
-        if (alike != null) WriteOn(sb, model, w, alike, observes);
+        if (alike != null) WriteOn(sb, model, end!, alike, observes);
+
+        void Expect(string instance) => sb.AppendLine($"  Expect {instance} is {end[model.IndexOf(instance)]}");
     }
 
     /// <summary>The further steps that show the product is in the state the scenario ended in, and not in one that looks the same.</summary>
@@ -306,7 +331,7 @@ public static class Generator
         var way = alike.From(end);
         if (way.Steps.Count == 0) return;
         sb.AppendLine($"  # goes on, since {string.Join("; ", way.Tells)}");
-        WritePath(sb, model, end, way.Steps.Select(s => WithActor(model, s)), observes);
+        WritePath(sb, model, way.Steps, observes);
     }
 
     private static string Args(ActionDef a) => a.Params.Count == 0 ? "" : " with " + string.Join(", ", a.Params.Select(p => $"{p.Name}={Params.TextOf(a, p)}"));
