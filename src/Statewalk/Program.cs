@@ -14,6 +14,7 @@ using Statewalk.Model;
 using Statewalk.Runner;
 using Statewalk.Scenarios;
 using Statewalk.Serve;
+using Statewalk.Spaces;
 using Statewalk.Terminal;
 using Statewalk.Testability;
 using Statewalk.Tlc;
@@ -24,42 +25,49 @@ namespace Statewalk;
 /// <summary>
 /// The command line. Exit codes are stable: 0 pass, 1 failures (a violation, a failed scenario, a TLC
 /// finding), 2 a model, scenario or usage error, 3 a driver fault, or a tool (docker, TLC) that could not run
-/// or a file that could not be read or written. With <c>--json</c> every command prints exactly one JSON object on stdout (its <c>schema</c>
+/// or a file that could not be read or written, 4 a search that needs more memory than its bound. With <c>--json</c> every command prints exactly one JSON object on stdout (its <c>schema</c>
 /// names the shape, docs/cli.md documents it) and its progress goes to stderr.
 /// </summary>
 public static class Program
 {
-    public const int ExitPass = 0, ExitFailures = 1, ExitInput = 2, ExitFault = 3;
+    public const int ExitPass = 0, ExitFailures = 1, ExitInput = 2, ExitFault = 3, ExitMemory = 4;
 
     private const string Usage = """
         statewalk — deterministic, model-based state navigation tests
 
-          statewalk check <model.kdl> [--variant NAME | --variants] [--out DIR] [--json]
+          statewalk check <model.kdl> [--variant NAME | --variants] [--out DIR] [--memory SIZE] [--json]
               Validate the model, explore its states (invariants, deadlocks, unreachable moves) and, when it
               declares data, its data within bounds; write <name>.tla, <name>.cfg and <name>.mmd to DIR
               (default: a folder of its own in the user's cache, printed at the end; never the current one).
               --variants also checks every variant the model declares: each must break the rules its
-              expect names.
+              expect names. A search that needs more than SIZE memory (512m, 2g; default half of
+              what is free) ends with a message and exit code 4.
           statewalk tlc <model.kdl> [--variant NAME] [--out DIR] [--image IMAGE] [--memory SIZE] [--json]
               Export and run TLC in a container (default eclipse-temurin:21-jre, --rm, labelled
               tman.run=$TMAN_RUN_ID) of at most SIZE memory (512m, 2g; default 1024m). Reports invariant violations and deadlocks with the shortest trace.
+          statewalk spaces <spaces.kdl> [--space NAME [--seed N] [--walk N] [--requests N] [--minutes N] [--driver "<command>"]]
+                        [--estimate] [--out DIR] [--deadline SECONDS] [--image IMAGE] [--json]
+              Judge each state space of a project by the kind of evidence it claims (complete, partial, fuzzed, proved,
+              concept) and the rules that span them, and report by kind. --estimate only says how large each is
+              and which kind would fit. --walk N runs that one walk of a seed again.
           statewalk gen <model.kdl> [--variant NAME] [--binders FILE [--binder NAME]] --out DIR
-                        [--combinations N] [--seed N] [--json]
+                        [--combinations N] [--seed N] [--memory SIZE] [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
               combinations.feature has every two values of an action's parameters together, in at most
-              --combinations scenarios per action (default 200); --seed (default 1) says which.
+              --combinations scenarios per action (default 200); --seed (default 1) says which. --memory is as for check.
           statewalk plan <model.kdl> [<scenarios.feature|DIR>...] --out FILE [--variant NAME] [--json]
               Write scenarios with what must be seen after every step, for a player that runs them inside a
               component's test (drivers/react-hooks). They are what `gen` writes, ordered so that one goes on
               from the one before it, or the ones named, each played whole. The file lists what it leaves out.
           statewalk run <model.kdl> <scenarios.feature|DIR>... --driver "<command>" [--adapter NAME] [--variant NAME]
                         [--refusals] [--junit FILE] [--coverage FILE] [--deadline SECONDS] [--jobs N] [--no-confirm]
-                        [--shrink-limit N] [--driver-source FILE|DIR]... [--json]
+                        [--shrink-limit N] [--driver-source FILE|DIR]... [--requests N] [--minutes N] [--json]
               Run scenarios against the driver; --jobs N runs them on N driver processes at once (1-64,
               default 1), reporting in scenario order. A failure is replayed with fewer steps and simpler
               values, at most --shrink-limit times (default 100, 0 for not at all). --driver-source adds what `testability` says of
-              the driver's source, which never fails the run.
+              the driver's source, which never fails the run. --requests and --minutes are a budget: no scenario
+              starts once it is spent, and those left are named.
           statewalk run <model.kdl> [<scenarios.feature|DIR>...] --binders FILE --binder NAME [the options above]
               Run as one binder of the file, with its driver: what is placed there or, of the scenarios
               named, those whose steps it performs. Its --coverage file is what place reads.
@@ -102,7 +110,8 @@ public static class Program
               parameters, the accessible controls and the roles with no route.
           statewalk --version
 
-        Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault, or a tool could not run or a file not be read or written.
+        Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault, or a tool could not run or a file not be read or written,
+        4 the search of check or gen needs more memory than its bound.
         Reference: docs/cli.md.
         """;
 
@@ -135,6 +144,7 @@ public static class Program
             {
                 "check" => Check(args[1..]),
                 "tlc" => await StoppableAsync(stop => TlcAsync(args[1..], stop)),
+                "spaces" => await StoppableAsync(stop => SpacesAsync(args[1..], stop)),
                 "gen" => Gen(args[1..]),
                 "plan" => Plan(args[1..]),
                 "run" => await StoppableAsync(stop => RunAsync(args[1..], stop)),
@@ -162,6 +172,10 @@ public static class Program
         catch (UsageException e)
         {
             return Error(ExitInput, "usage", e.Message, []);
+        }
+        catch (SearchBoundException e)
+        {
+            return Error(ExitMemory, "memory", $"{e.Message} (--memory SIZE sets the bound)", []);
         }
         catch (FaultException e)
         {
@@ -272,7 +286,9 @@ public static class Program
     /// Where check and tlc write without --out: the user's cache, not the current folder, which is often somebody's checkout.
     /// The hash of the model's full path keeps models of the same name in two checkouts apart.
     /// </summary>
-    private static string DefaultOut(string file, Model.Model model)
+    private static string DefaultOut(string file, Model.Model model) => OutUnder(file, TlaExport.ModuleName(model));
+
+    private static string OutUnder(string file, string name)
     {
         var xdg = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -281,7 +297,6 @@ public static class Program
             : home.Length > 0 ? Path.Combine(home, ".cache") : "";
         if (cache.Length == 0) throw new UsageException("no home folder to write to: name one with --out DIR");
         var path = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(file)));
-        var name = TlaExport.ModuleName(model);
         return Path.Combine(cache, "statewalk", "out", $"{name}-{Convert.ToHexStringLower(path)[..8]}");
     }
 
@@ -343,13 +358,13 @@ public static class Program
     }
 
     /// <summary>Explores each variant and holds it to its <c>expect</c>. Returns what was found, as JSON.</summary>
-    private static (bool Ok, JsonArray? Json) CheckVariants(string file, Model.Model model, TextWriter o)
+    private static (bool Ok, JsonArray? Json) CheckVariants(string file, Model.Model model, SearchBound bound, TextWriter o)
     {
         var allOk = true;
         var json = new JsonArray();
         foreach (var def in model.Variants)
         {
-            var variant = new VariantCheck(def, Explore(LoadModel(file, def.Name)));
+            var variant = new VariantCheck(def, Explore(LoadModel(file, def.Name), bound));
             var check = variant.Check;
             allOk &= variant.Ok;
             foreach (var r in def.Expect)
@@ -380,17 +395,22 @@ public static class Program
     }
 
     /// <summary>Explores the model; the terminal is told how many states there are so far.</summary>
-    private static ModelCheck Explore(Model.Model model) => ModelCheck.Of(model, (states, withData) =>
-        _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{(withData ? " with data" : "")} explored")));
+    private static ModelCheck Explore(Model.Model model, SearchBound bound) => ModelCheck.Of(model, (states, withData) =>
+        _status.Working(string.Create(CultureInfo.InvariantCulture, $"{model.Name}: {states:N0} states{(withData ? " with data" : "")} explored")), bound: bound);
+
+    /// <summary>What --memory lets the searches of a command hold; without it, a share of what is free.</summary>
+    private static SearchBound Bound(Args a) => a["--memory"] is not { } size ? SearchBound.OfFreeMemory()
+        : TlcRunner.MemoryMb(size, least: 1) is { } mb ? new SearchBound(mb * 1024L * 1024) : throw new UsageException($"--memory takes a size like 512m or 2g, not '{size}'");
 
     private static int Check(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out", "--variant"], "--variants");
+        var a = Args.Parse(argv, ["--out", "--variant", "--memory"], "--variants");
         if (a.Positional.Count != 1) throw new UsageException("check takes one model file");
         if (a.Has("--variants") && a.Has("--variant")) throw new UsageException("check takes --variant NAME (that one, as a model) or --variants (all, each against its expect), not both");
+        var bound = Bound(a);
         var model = LoadModel(a.Positional[0], a["--variant"]);
         _status = ProgramStatus.Begin($"checking {model.Name}");
-        var check = Explore(model);
+        var check = Explore(model, bound);
         var (space, data) = (check.Space, check.Data);
         var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
         Directory.CreateDirectory(outDir);
@@ -422,7 +442,7 @@ public static class Program
             WritePath(o, v);
         }
         o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd");
-        var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, o) : (Ok: true, Json: (JsonArray?)null);
+        var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, bound, o) : (Ok: true, Json: (JsonArray?)null);
         var exit = check.Ok && variants.Ok ? ExitPass : ExitFailures;
         if (_json)
         {
@@ -523,18 +543,46 @@ public static class Program
         return exit;
     }
 
+    private static async Task<int> SpacesAsync(string[] argv, StopSignal stop)
+    {
+        var a = Args.Parse(argv, ["--space", "--seed", "--walk", "--requests", "--minutes", "--driver", "--out", "--deadline", "--image"], "--estimate");
+        if (a.Positional.Count != 1) throw new UsageException("spaces takes one spaces file");
+        if (!File.Exists(a.Positional[0])) throw new UsageException($"no spaces file '{a.Positional[0]}'");
+        var only = a["--space"];
+        if (only == null && new[] { "--seed", "--walk", "--requests", "--minutes", "--driver" }.FirstOrDefault(a.Has) is { } ofOne) throw new UsageException($"{ofOne} belongs to one space: --space NAME");
+        var file = SpaceFile.Load(a.Positional[0]);
+        if (only != null && file.Space(only) == null) throw new UsageException($"{a.Positional[0]} has no space '{only}' (it has {string.Join(", ", file.Spaces.Select(s => s.Name))})");
+        ulong? seed = a["--seed"] is not { } given ? null : ulong.TryParse(given, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : throw new UsageException("--seed takes a whole number");
+        var overrides = only == null ? null : new SpaceOverrides(seed, a.Has("--requests") ? Number(a, "--requests", 1, 1) : null, Minutes(a), a.Has("--walk") ? Number(a, "--walk", 1, 1) : null, a["--driver"]);
+        var deadline = Deadline(a);
+        var outDir = a["--out"] ?? OutUnder(a.Positional[0], Path.GetFileNameWithoutExtension(a.Positional[0]));
+        _status = ProgramStatus.Begin("judging the spaces");
+        var judge = new SpaceJudge(file, outDir, command => ProcessDriver.Start(command, deadline, Console.Error, stop: stop.Token), m => _status.Working(m), a["--image"] ?? ApalacheRunner.DefaultImage, Out.WriteLine);
+        var result = await judge.JudgeAsync(only, a.Has("--estimate"), overrides, stop.Token);
+        stop.Over();
+        var exit = result.Ok || a.Has("--estimate") ? ExitPass : result.Spaces.Any(s => s.Problems.Count > 0) || result.Rules.Any(r => !r.Ok && result.Spaces.All(s => s.Fault == null || s.Def.Name != r.Rule.Home)) ? ExitFailures : ExitFault;
+        if (!a.Has("--estimate")) Out.WriteLine();
+        SpaceReport.Write(Out, result, a.Has("--estimate"));
+        if (_json) Emit(SpaceReport.ToJson(result, a.Has("--estimate"), exit));
+        // As for a run: what does not hold is a result, and a driver or a proof that could not do its part is none.
+        if (exit == ExitFault) _status.Failed($"{result.Spaces.First(s => s.Fault != null).Def.Name}: nothing is known");
+        else _status.Done($"{result.Spaces.Count(s => s.Ok)} of {result.Spaces.Count} spaces hold, {result.Rules.Count(r => r.Ok)} of {result.Rules.Count} rules");
+        return exit;
+    }
+
     private static int Gen(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder", "--combinations", "--seed"]);
+        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder", "--combinations", "--seed", "--memory"]);
         if (a.Positional.Count != 1 || a["--out"] == null) throw new UsageException("gen takes one model file and --out DIR");
         if ((a.Has("--binders") || a.Has("--binder")) && (a.Has("--combinations") || a.Has("--seed")))
             throw new UsageException("--combinations and --seed are for a gen without --binders: a binder gets what is placed there, and no combinations");
         var combinations = Number(a, "--combinations", 1, Generator.DefaultCombinations);
         var seed = Number(a, "--seed", 0, Generator.DefaultSeed);
+        var bound = Bound(a);
         var model = LoadModel(a.Positional[0], a["--variant"]);
         Directory.CreateDirectory(a["--out"]!);
         var written = new JsonArray();
-        foreach (var g in PlacementsFor(a, model) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model, combinations, seed))
+        foreach (var g in PlacementsFor(a, model, bound) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model, combinations, seed, bound))
         {
             var path = Path.Combine(a["--out"]!, g.FileName);
             File.WriteAllText(path, g.Text);
@@ -583,19 +631,19 @@ public static class Program
     }
 
     /// <summary>The binder that --binders and --binder name, placed in its file; without --binder the one at each level the model names. Null when neither is given.</summary>
-    private static IReadOnlyList<(Placement Placement, BinderSpace Binder)>? PlacementsFor(Args a, Model.Model model)
+    private static IReadOnlyList<(Placement Placement, BinderSpace Binder)>? PlacementsFor(Args a, Model.Model model, SearchBound? bound = null)
     {
         if (!a.Has("--binders") && !a.Has("--binder")) return null;
         if (a["--binders"] is not { } path || !a.Has("--binder") && model.Levels.Count == 0) throw new UsageException("--binder NAME and --binders FILE go together (only a model that names its levels runs as all of them)");
         var file = LoadBinders(path, model);
-        var of = new ModelObligations(model);
-        return [.. (a["--binder"] is { } name ? [Named(file, name, path)] : file.Levels.Select(l => l.Binder)).Select(b => Placed(of, file.GroupOf(b), b.Name))];
+        var of = new ModelObligations(model, bound);
+        return [.. (a["--binder"] is { } name ? [Named(file, name, path)] : file.Levels.Select(l => l.Binder)).Select(b => Placed(of, file.GroupOf(b), b.Name, bound))];
     }
 
     /// <summary>Where the binder's obligations are, once it is known that no step of its flow lacks something another has to give.</summary>
-    private static (Placement Placement, BinderSpace Binder) Placed(ModelObligations of, BinderFile group, string name)
+    private static (Placement Placement, BinderSpace Binder) Placed(ModelObligations of, BinderFile group, string name, SearchBound? bound = null)
     {
-        var placement = new Placement(of, group);
+        var placement = new Placement(of, group, bound);
         var at = placement.Binder(name);
         return Handed.Lacks(at) is { Count: > 0 } lacks ? throw new ModelException(lacks) : (placement, at);
     }
@@ -856,11 +904,14 @@ public static class Program
     }
 
     /// <summary>How a run is done, whichever binder it is of.</summary>
-    private sealed record RunSettings(string? Command, string? Adapter, TimeSpan Deadline, int Jobs, bool Refusals, bool ConfirmRepro, int ShrinkLimit);
+    private sealed record RunSettings(string? Command, string? Adapter, TimeSpan Deadline, int Jobs, bool Refusals, bool ConfirmRepro, int ShrinkLimit, RunBudget? Budget = null);
 
     /// <summary>What a run showed.</summary>
     private sealed record FinishedRun(PlannedRun Plan, string? Driver, string? Adapter, int Workers, IReadOnlyList<ScenarioResult> Results, Coverage Coverage, StateSpace Space, Evidence? Evidence)
     {
+        /// <summary>The scenarios a spent budget kept from starting.</summary>
+        public IReadOnlyList<string> NotRun { get; init; } = [];
+
         /// <summary>What ran at the level it is a run of, and what did not.</summary>
         public LevelReport? Level { get; } = Plan.Level == null ? null
             : (Results.FirstOrDefault(r => r.Outcome == Outcome.Failed) ?? Results.FirstOrDefault(r => r.Outcome == Outcome.Error)) is { } bad
@@ -921,6 +972,7 @@ public static class Program
         var options = new RunOptions { Refusals = settings.Refusals, ConfirmRepro = settings.ConfirmRepro, ShrinkLimit = settings.ShrinkLimit, Binder = binder };
         var coverage = new Coverage { Adapter = adapter };
         var results = new List<ScenarioResult>();
+        var notRun = new List<string>();
         string? driverName;
         var drivers = new List<IDriver>();
         void Progress(int over) => _status.Working($"{model.Name}: {results.Count + over} of {total} scenarios", (results.Count + over) * 100 / Math.Max(1, total));
@@ -939,11 +991,12 @@ public static class Program
             Progress(0);
             driverName = hello.Driver;
             if (workers > 1) o.WriteLine($"{workers} drivers, one scenario each at a time; reported in scenario order");
-            options = options with { Adapter = adapter, Clock = hello.Capabilities?.Contains("clock") == true };
+            options = options with { Adapter = adapter, Clock = hello.Can("clock"), ObserveAll = hello.Can("observe-all") };
             foreach (var r in rounds)
             {
                 if (rounds.Count > 1) o.WriteLine($"pass: {r.Pass}{(r.Scenarios.Count == 0 ? ": no scenario runs with it, so nothing was checked" : "")}");
-                var run = await new ScenarioScheduler(r.Model, options, o, Console.Error, Progress).RunAsync(r.Scenarios, [.. drivers.Select(r.Pass.On)], adapter, stop.Token);
+                var run = await new ScenarioScheduler(r.Model, options, o, Console.Error, Progress, settings.Budget).RunAsync(r.Scenarios, [.. drivers.Select(d => r.Pass.On(settings.Budget?.On(d) ?? d))], adapter, stop.Token);
+                notRun.AddRange(run.NotRun);
                 results.AddRange(rounds.Count == 1 ? run.Results : run.Results.Select(x => x with { Name = $"{x.Name} [{r.Pass}]" }));
                 coverage.Add(run.Coverage);
                 r.Seen.Add(run.Coverage);
@@ -958,7 +1011,7 @@ public static class Program
         var evidence = binder == null ? null
             : rounds.Count == 1 ? Evidence.Of(binder, plan.Digest, coverage, plan.Placed!.Value.Placement.File.DigestOf(binder))
             : Evidence.Of(binder, plan.Digest, plan.Placed!.Value.Placement.File.DigestOf(binder), [.. rounds.Select(r => (r.Pass, r.At!.Value.Placement, r.At.Value.Binder, r.Seen))]);
-        return new FinishedRun(plan, driverName, adapter, workers, results, coverage, plan.Placed?.Binder.Space ?? StateSpace.Explore(model), evidence);
+        return new FinishedRun(plan, driverName, adapter, workers, results, coverage, plan.Placed?.Binder.Space ?? StateSpace.Explore(model), evidence) { NotRun = notRun };
     }
 
     private static void WriteRun(TextWriter o, FinishedRun run)
@@ -969,6 +1022,7 @@ public static class Program
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
         o.WriteLine($"{results.Count} scenarios: {Count(Outcome.Passed)} passed, {Count(Outcome.Failed)} failed, {Count(Outcome.Error)} errors, {Count(Outcome.NotChecked)} not checked" +
                     (notCheckedRefusals > 0 ? $"; {notCheckedRefusals} distinct expected refusals{(model.Actions.Any(x => x.RequiresWaits) ? " and waits" : "")} not checked" : ""));
+        if (run.NotRun.Count > 0) o.WriteLine($"{run.NotRun.Count} more were not run, the budget was spent: {string.Join(", ", run.NotRun.Take(10))}{(run.NotRun.Count > 10 ? $" and {run.NotRun.Count - 10} more" : "")}");
         SayKind(model, "what passed says as much about the application as the driver runs of its real code");
         if (results.Sum(r => r.Disagreements.Count) is > 0 and var differ)
             o.WriteLine($"{differ} finding{(differ == 1 ? "" : "s")} ({Disagreement.Kind}) in {results.Count(r => r.Disagreements.Count > 0)} scenarios: what the product shows is not what it holds inside. No verdict changes by it.");
@@ -1051,7 +1105,7 @@ public static class Program
 
     private static async Task<int> RunAsync(string[] argv, StopSignal stop)
     {
-        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder", "--driver-source", "--page", "--checkpoint", "--build", "--shrink-limit"], "--refusals", "--no-confirm", "--variants", "--save-checkpoint");
+        var a = Args.Parse(argv, ["--driver", "--adapter", "--junit", "--coverage", "--deadline", "--jobs", "--variant", "--binders", "--binder", "--driver-source", "--page", "--checkpoint", "--build", "--shrink-limit", "--requests", "--minutes"], "--refusals", "--no-confirm", "--variants", "--save-checkpoint");
         if (a.Has("--page")) return await RunPageAsync(a, stop);
         if (new[] { "--checkpoint", "--save-checkpoint", "--build" }.FirstOrDefault(a.Has) is { } ofPage) throw new UsageException($"{ofPage} belongs to a run of one page: --page NAME");
         if (a.Has("--variants")) return await RunVariantsAsync(a, stop);
@@ -1075,7 +1129,9 @@ public static class Program
             throw new UsageException($"--jobs takes a whole number of drivers from 1 to {ScenarioScheduler.MaxJobs}");
         // Read before the driver starts, so that a wrong path is told at once.
         var testability = a.Has("--driver-source") ? ReadDrivers(a.All("--driver-source")) : null;
-        var settings = new RunSettings(a["--driver"], a["--adapter"], deadline, jobs, a.Has("--refusals"), !a.Has("--no-confirm"), ShrinkLimit(a));
+        if (asBinder && (a.Has("--requests") || a.Has("--minutes"))) throw new UsageException("a budget (--requests, --minutes) goes with --driver: a binder's run has to go through all it is asked for");
+        var budget = a.Has("--requests") || a.Has("--minutes") ? new RunBudget(a.Has("--requests") ? Number(a, "--requests", 1, 1) : null, Minutes(a)) : null;
+        var settings = new RunSettings(a["--driver"], a["--adapter"], deadline, jobs, a.Has("--refusals"), !a.Has("--no-confirm"), ShrinkLimit(a), budget);
         if (asBinder && !a.Has("--binder")) return await RunLevelsAsync(a, plans, settings, testability, stop);
         var plan = plans[0];
         var run = await ExecuteAsync(plan, settings, stop);
@@ -1093,6 +1149,7 @@ public static class Program
         {
             var report = RunJson(plan.Model, run.Driver, run.Adapter, run.Workers, run.Results, exit);
             report["coverage"] = run.CoverageJson();
+            if (budget != null) report["notRun"] = Strings(run.NotRun);
             // Only in a binder's run: the report of any other stays as it was.
             if (plan.Binder != null) report["leftOut"] = Strings(plan.LeftOut);
             if (run.Level != null) AddLevels(report, [run.Level]);
@@ -1146,11 +1203,11 @@ public static class Program
             var ui = await GreetAsync([drivers.Through(page.Ui)], model.Name, page.Ui.Adapter, ct: stop.Token);
             if (source != null)
             {
-                if (api.Capabilities?.Contains("checkpoint") != true || api.DataFormat == null) throw new FaultException($"the driver of binder '{page.Api.Name}' keeps no checkpoints: its hello has to list the capability 'checkpoint' and name its dataFormat");
+                if (!api.Can("checkpoint") || api.DataFormat == null) throw new FaultException($"the driver of binder '{page.Api.Name}' keeps no checkpoints: its hello has to list the capability 'checkpoint' and name its dataFormat");
                 source = source with { DataFormat = api.DataFormat };
                 if (from != null) Refuse(source);
             }
-            var options = new RunOptions { ConfirmRepro = !a.Has("--no-confirm"), Clock = ui.Capabilities?.Contains("clock") == true };
+            var options = new RunOptions { ConfirmRepro = !a.Has("--no-confirm"), Clock = ui.Can("clock"), ObserveAll = ui.Can("observe-all") || api.Can("observe-all") };
             result = await page.RunAsync(drivers, options, o, from, saving ? source : null, ct: stop.Token);
         }
         stop.Over();
@@ -1205,7 +1262,7 @@ public static class Program
     private static async Task<int> RunVariantsAsync(Args a, StopSignal stop)
     {
         if (a.Positional.Count != 1) throw new UsageException("run --variants takes a model and no scenarios: the variants give the paths");
-        foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm", "--shrink-limit", "--driver-source" })
+        foreach (var no in new[] { "--variant", "--coverage", "--refusals", "--jobs", "--no-confirm", "--shrink-limit", "--driver-source", "--requests", "--minutes" })
             if (a.Has(no)) throw new UsageException($"{no} does not go with run --variants");
         var model = LoadModel(a.Positional[0]);
         BinderDef? binder = null;
@@ -1236,7 +1293,7 @@ public static class Program
             var played = new Pass(cast, 0, null).On(driver);
             var hello = await GreetAsync([driver], model.Name, adapter, ct: stop.Token);
             driverName = hello.Driver;
-            var options = new RunOptions { Clock = hello.Capabilities?.Contains("clock") == true };
+            var options = new RunOptions { Clock = hello.Can("clock"), ObserveAll = hello.Can("observe-all") };
             foreach (var c in test.Cases)
             {
                 var r = await test.RunAsync(c, played, options, stop.Token);
@@ -1299,7 +1356,7 @@ public static class Program
             try
             {
                 var hello = await GreetAsync([driver], m.Model.Name, m.Adapter, Console.Error, stop.Token);
-                return new StartedDriver(driver, hello.Capabilities?.Contains("clock") == true);
+                return new StartedDriver(driver, hello.Can("clock"), hello.Can("observe-all"));
             }
             catch
             {
@@ -1347,6 +1404,10 @@ public static class Program
     private static int Number(Args a, string option, int least, int otherwise) => a[option] is not { } text ? otherwise
         : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n >= least ? n
         : throw new UsageException($"{option} takes a whole number, {least} or more");
+
+    private static double? Minutes(Args a) => a["--minutes"] is not { } text ? null
+        : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var m) && m > 0 && double.IsFinite(m) ? m
+        : throw new UsageException("--minutes takes a number above 0");
 
     private static int ShrinkLimit(Args a) =>
         a["--shrink-limit"] is not { } text ? RunOptions.DefaultShrinkLimit

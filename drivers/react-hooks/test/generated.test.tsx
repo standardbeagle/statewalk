@@ -1,7 +1,7 @@
 // check and gen are shared: one result for all who use a model, made again when anything that decides it changes. statewalk is the real
 // one, behind a wrapper that logs each start.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineHookDriver, runHookModel } from '../src/index.ts';
@@ -122,6 +122,34 @@ describe('the result is made again for', () => {
     expect(readdirSync(cache)).toHaveLength(1);
     expect(files.length).toBeGreaterThan(0);
   });
+});
+
+it('keeps the 100 entries used last', async () => {
+  const [first] = await generatedFeatures(statewalk, model, cache);
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+  // One used longest ago, 98 since, and one that a killed writer left aside before all of them.
+  for (let i = 0; i < 98; i++) {
+    mkdirSync(join(cache, `other${i}`));
+    utimesSync(join(cache, `other${i}`), ago(2), ago(2));
+  }
+  mkdirSync(join(cache, 'killed.abc'));
+  utimesSync(join(cache, 'killed.abc'), ago(9), ago(9));
+  const entry = join(first, '..', '..');
+  utimesSync(entry, ago(5), ago(5));
+
+  writeFileSync(model, MODEL('second'));
+  await generatedFeatures(statewalk, model, cache);
+  expect(readdirSync(cache)).toHaveLength(100);
+  expect(readdirSync(cache)).not.toContain('killed.abc');
+
+  // Using the oldest makes it the newest: the next one out is another.
+  writeFileSync(model, MODEL('m'));
+  await generatedFeatures(statewalk, model, cache);
+  writeFileSync(model, MODEL('third'));
+  await generatedFeatures(statewalk, model, cache);
+  expect(readdirSync(cache)).toHaveLength(100);
+  expect(existsSync(first)).toBe(true);
+  expect(starts('gen')).toBe(3);
 });
 
 it('a model error is stored; a crash is not, and leaves nothing behind', async () => {

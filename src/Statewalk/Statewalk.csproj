@@ -19,6 +19,8 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- Runs on a newer runtime when a host has no .NET 10. -->
     <RollForward>Major</RollForward>
+    <!-- A command is over before what profiling its code would gain has paid for the profiling (docs/performance.md). -->
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />

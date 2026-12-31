@@ -232,10 +232,10 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
         if (_next.TryGetValue(node, out var known)) return known;
         var none = new Dictionary<string, string>();
         var next = new List<Sent>();
-        foreach (var enabled in Semantics.EnabledSteps(model, node.World))
+        foreach (var edge in Semantics.EdgesFrom(model, node.World))
         {
-            var step = enabled with { Actor = Semantics.ActorsFor(model, enabled.Action).First().Name };
-            var after = new DataNode(Semantics.Apply(model, node.World, step.Action, step.Instance)!,
+            var step = edge.Step with { Actor = Semantics.ActorsFor(model, edge.Step.Action).First().Name };
+            var after = new DataNode(edge.To,
                 Blank(DataSemantics.Apply(model, node.World, node.Data, step.Action, step.Instance, Params.Typed(step.Action, none), null)));
             if (Breaks(after.World, after.Data) == null) next.Add(new Sent(step, none, after));
         }

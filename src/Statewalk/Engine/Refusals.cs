@@ -69,44 +69,52 @@ public static class Refusals
     /// <summary>The attempts that must wait in a world. Each leaves a call open in the product, so a scenario ends with one.</summary>
     public static IEnumerable<Probe> WaitsIn(Model.Model model, World world) => Attempts(model, world).Where(p => p.Waits);
 
-    private static IEnumerable<Probe> Attempts(Model.Model model, World world)
+    /// <summary>The refusals of <see cref="In"/>, or the waits, of every world of the space: one per <see cref="Probe.Key"/>, as the first world that has it makes it.</summary>
+    public static IEnumerable<Probe> Anywhere(StateSpace space, bool waits)
     {
-        foreach (var m in model.Machines)
-        foreach (var declared in m.Actions)
-        foreach (var a in model.Bindings(declared))
+        var model = space.Model;
+        // Most attempts are the same few in every world, so they are told apart by themselves before their keys are made.
+        var (met, seen, keys) = (model.Instances.Select(_ => new List<string>()).ToArray(), new HashSet<Probe>(ReferenceEqualityComparer.Instance), new HashSet<string>(StringComparer.Ordinal));
+        foreach (var w in space.States)
+        foreach (var p in Attempts(model, w, BringsNew(w)))
+            if (p.Waits == waits && seen.Add(p) && keys.Add(p.Key)) yield return waits ? p : p.In(model, w);
+
+        bool BringsNew(World w)
         {
-            if (a.Environment || a.Follows) continue;
-            var first = ReferenceEquals(a, model.Bindings(declared)[0]);
-            // Who may is no matter of what is asked: a role is tried with the first values the model allows there.
-            bool First(string instance) => model.Bindings(declared).First(b => b.BoundActor == a.BoundActor && Semantics.Enabled(model, world, b, instance)) is var b && ReferenceEquals(a, b);
-            var allowedActors = Semantics.ActorsFor(model, a).ToList();
-            var forbiddenRoles = model.Actors.Where(x => !a.AllowsRole(x.Role) && (a.BoundActor ?? x.Name) == x.Name).GroupBy(x => x.Role).Select(g => g.First()).ToList();
-            if (a.Creates)
+            var any = false;
+            for (var i = 0; i < met.Length; i++)
             {
-                var fresh = m.Instances.FirstOrDefault(inst => m.State(world[model.IndexOf(inst.Name)]).Unborn && Semantics.MoveIn(model, world, a, inst.Name) != null);
-                if (fresh == null) continue;
-                var st = world[model.IndexOf(fresh.Name)];
-                if (!Semantics.Enabled(model, world, a, fresh.Name))
-                {
-                    if (allowedActors.Count > 0 && !a.RequiresIsBound) yield return new Probe(new Step(a, fresh.Name, allowedActors[0].Name), a.RequiresWaits ? Probe.Wait : "guard", st, allowedActors[0].Role);
-                    continue;
-                }
-                foreach (var actor in First(fresh.Name) ? forbiddenRoles : []) yield return new Probe(new Step(a, fresh.Name, actor.Name), "role", st, actor.Role);
-                continue;
+                if (met[i].Contains(w[i])) continue;
+                met[i].Add(w[i]);
+                any = true;
             }
-            foreach (var inst in m.Instances)
+            return any;
+        }
+    }
+
+    /// <param name="bringsNew">False when each instance was in its state in some world asked about before: then what depends on nothing else is left out.</param>
+    private static IEnumerable<Probe> Attempts(Model.Model model, World world, bool bringsNew = true)
+    {
+        foreach (var a in model.BoundActions)
+        {
+            var action = a.Action;
+            if (action.Environment || action.Follows || !bringsNew && a.LooksAtItselfAlone) continue;
+            for (var i = 0; i < a.Steps.Length; i++)
             {
-                var st = world[model.IndexOf(inst.Name)];
-                if (m.State(st).Unborn) continue;
-                if (!Semantics.Enabled(model, world, a, inst.Name))
+                var (name, state) = (a.Steps[i].Instance, world[a.At[i]]);
+                if (a.Machine.Unborn(state) != action.Creates) continue;
+                var move = Semantics.MoveIn(model, world, action, name, state);
+                // Of the instances that are not created yet, the first is tried.
+                if (action.Creates && move == null) continue;
+                if (move == null || !Semantics.Allowed(model, world, action, name))
                 {
-                    if (allowedActors.Count == 0) continue;
-                    var reason = Semantics.MoveIn(model, world, a, inst.Name) == null ? "state" : a.RequiresWaits ? Probe.Wait : "guard";
-                    if (reason == "guard" && a.RequiresIsBound || reason == "state" && !first && a.Cases.Count == 0) continue;
-                    yield return new Probe(new Step(a, inst.Name, allowedActors[0].Name), reason, st, allowedActors[0].Role);
-                    continue;
+                    var skipped = move == null ? !a.IsFirst && action.Cases.Count == 0 : action.RequiresIsBound && (action.Creates || !action.RequiresWaits);
+                    if (a.Actors.Length > 0 && !skipped) yield return a.Refused(i, state, byGuard: move != null);
                 }
-                foreach (var actor in First(inst.Name) ? forbiddenRoles : []) yield return new Probe(new Step(a, inst.Name, actor.Name), "role", st, actor.Role);
+                // Who may is no matter of what is asked: a role is tried with the first values the model allows there.
+                else if (a.Forbidden.Length > 0 && !a.Before.Any(b => Semantics.Enabled(model, world, b, name)))
+                    for (var f = 0; f < a.Forbidden.Length; f++) yield return a.ByRole(i, state, f);
+                if (action.Creates) break;
             }
         }
     }

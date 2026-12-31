@@ -1,0 +1,24 @@
+// What is known of the shop, space by space, and how. From the root of the repository:
+// statewalk spaces samples/spaces/spaces.kdl
+space "shelf" model="shelf.kdl" evidence="complete" driver="python3 samples/spaces/shop_driver.py" covers="two orders, their returns and a shelf of two"
+space "returns" model="returns.kdl" evidence="complete" driver="python3 samples/spaces/shop_driver.py" covers="the returns of two orders"
+space "orders" model="orders.kdl" evidence="fuzzed" driver="python3 samples/spaces/shop_driver.py" seed=1 requests=6000 covers="eight orders at a time, from placed to shipped"
+space "amounts" model="amounts.kdl" evidence="proved" driver="python3 samples/spaces/shop_driver.py" requests=1000 covers="any number of orders, of any size"
+space "shelf-idea" model="shelf-idea.kdl" evidence="concept" covers="who gets the last piece"
+space "thorny-orders" model="orders.kdl" evidence="partial" driver="python3 samples/spaces/shop_driver.py" requests=3000 fuzz=25 covers="orders where the shelf runs out" {
+    scout "shelf-idea" {
+        step "Buyer.take" { do "Order.place" with="units={n}"; }
+        step "Buyer.leave" { do "Order.pay"; do "Order.pack"; do "Order.ship"; }
+        step "Buyer.give-back" { do "Order.cancel"; }
+        instance "b1" "o1"
+        instance "b2" "o2"
+        instance "b3" "o3"
+    }
+}
+
+rule "shelf-is-real" home="shelf" {
+    spans "orders" "returns"
+    state "Order.Paid" as="Placed"
+    state "Order.Packed" as="Placed"
+    state "Return.TurnedDown" as="Asked"
+}

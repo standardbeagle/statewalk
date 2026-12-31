@@ -74,8 +74,7 @@ public sealed class WorldEnv(Model model, World world, DataValues? data, string?
         return i < 0 ? null : world[i];
     }
 
-    public IReadOnlyList<string> InstancesOf(string machine) =>
-        model.Instances.Where(i => i.Machine == machine).Select(i => i.Name).ToList();
+    public IReadOnlyList<string> InstancesOf(string machine) => model.InstancesOf(machine);
 
     public object FieldOf(string? instance, string field)
     {
@@ -147,7 +146,15 @@ public sealed record SelfIs(IReadOnlyList<string> Instances, bool Negated = fals
 /// <summary><c>count(Machine, A, B)</c>: how many instances of the machine are in any of the states.</summary>
 public sealed record Count(string Machine, IReadOnlyList<string> States) : Expr
 {
-    public override object Eval(IEnv env) => (long)env.InstancesOf(Machine).Count(i => env.StateOf(i) is { } st && States.Contains(st));
+    public override object Eval(IEnv env) => CountIn(env);
+
+    private long CountIn(IEnv env)
+    {
+        var n = 0L;
+        foreach (var i in env.InstancesOf(Machine))
+            if (env.StateOf(i) is { } st && States.Contains(st)) n++;
+        return n;
+    }
 
     public override IEnumerable<(string, string, string?)> Names() =>
         new[] { ("machine", Machine, (string?)null) }.Concat(States.Select(st => ("machine-state", st, (string?)Machine)));

@@ -21,11 +21,11 @@ public static class Planner
         while (queue.Count > 0 && seen.Count < limit)
         {
             var w = queue.Dequeue();
-            foreach (var step in Semantics.EnabledSteps(model, w))
+            foreach (var edge in Semantics.EdgesFrom(model, w))
             {
+                var (step, next) = (edge.Step, edge.To);
                 var who = actor ?? Semantics.ActorsFor(model, step.Action).First().Name;
                 if (!Semantics.ActorAllowed(model, step.Action, who)) continue;
-                var next = Semantics.Apply(model, w, step.Action, step.Instance)!;
                 if (!seen.Add(next)) continue;
                 parents[next] = (w, step with { Actor = who });
                 if (goal(next)) return Unwind(parents, start, next);
@@ -41,8 +41,8 @@ public static class Planner
         return ShortestPath(model, start, w => w[i] == state, actor);
     }
 
-    public static IReadOnlyList<Step>? ToWorld(Model.Model model, World start, World target) =>
-        ShortestPath(model, start, w => w.Equals(target));
+    public static IReadOnlyList<Step>? ToWorld(Model.Model model, World start, World target, int limit = StateSpace.DefaultLimit) =>
+        ShortestPath(model, start, w => w.Equals(target), limit: limit);
 
     private static List<Step> Unwind(Dictionary<World, (World Parent, Step Step)> parents, World start, World end)
     {

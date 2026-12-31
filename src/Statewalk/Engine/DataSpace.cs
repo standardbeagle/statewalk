@@ -70,7 +70,8 @@ public sealed class DataSpace
 
     /// <summary>Explores the model with its data; with <paramref name="can"/>, only by the steps it lets through.</summary>
     /// <param name="seen">Told now and then how many states were explored.</param>
-    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null)
+    /// <param name="bound">How much memory the search may hold; past it a <see cref="SearchBoundException"/> ends it.</param>
+    public static DataSpace Explore(Model.Model model, int limit = StateSpace.DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null, SearchBound? bound = null)
     {
         var space = new DataSpace(model);
         var start = new DataNode(model.Initial, model.InitialData);
@@ -82,6 +83,7 @@ public sealed class DataSpace
         var combos = model.Actions.ToDictionary(a => a, a => Combinations(a).ToList());
         while (queue.Count > 0)
         {
+            bound?.Check(model, space._parents.Count, space.States.Count);
             var n = queue.Dequeue();
             space.States.Add(n);
             if (space.States.Count % 256 == 0) seen?.Invoke(space.States.Count);
@@ -95,19 +97,19 @@ public sealed class DataSpace
                 space.OutOfBound++;
                 continue;
             }
-            foreach (var step in Semantics.EnabledSteps(model, n.World))
+            foreach (var edge in Semantics.EdgesFrom(model, n.World))
             {
+                var step = edge.Step;
                 if (can?.Invoke(n.World, step) == false) continue;
-                var nextWorld = Semantics.Apply(model, n.World, step.Action, step.Instance)!;
                 foreach (var (args, reported) in combos[step.Action])
                 {
                     if (orders != null)
                     {
-                        var moved = new DataNode(Semantics.Move(model, n.World, step.Action, step.Instance), DataSemantics.Move(model, n.World, n.Data, step.Action, step.Instance, args, reported));
+                        var moved = new DataNode(edge.Taken[0].After, DataSemantics.Move(model, n.World, n.Data, step.Action, step.Instance, args, reported));
                         if (orders.Undecided(moved.World, moved.Data) is { } kind && brokenSeen.Add(kind))
                             space.Violations.Add(new DataViolation(kind, null, moved, [.. space.PathTo(n), new DataStep(step, args, reported)]) { Kind = kind });
                     }
-                    var next = new DataNode(nextWorld, DataSemantics.Apply(model, n.World, n.Data, step.Action, step.Instance, args, reported));
+                    var next = new DataNode(edge.To, DataSemantics.Apply(model, n.World, n.Data, step.Action, step.Instance, args, reported));
                     space.Steps++;
                     if (space._parents.ContainsKey(next)) continue;
                     if (space._parents.Count >= limit)
@@ -117,6 +119,7 @@ public sealed class DataSpace
                     }
                     space._parents[next] = (n, new DataStep(step, args, reported));
                     queue.Enqueue(next);
+                    bound?.Check(model, space._parents.Count, space.States.Count - 1);
                 }
             }
         }

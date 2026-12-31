@@ -118,5 +118,16 @@
         "to": "const busy = saving.phase !== 'idle';"
       }
     ]
+  },
+  {
+    "name": "editor-pushes-row-out",
+    "what": "The table's box is as high as a page of closed rows and cuts off the rest, so an open editor pushes the last row out of sight.",
+    "layout": true,
+    "edits": [
+      {
+        "from": "style={{ minHeight: ROOM }}",
+        "to": "style={{ height: ROOM, overflow: 'hidden' }}"
+      }
+    ]
   }
 ]
