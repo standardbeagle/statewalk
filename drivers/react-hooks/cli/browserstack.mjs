@@ -44,6 +44,9 @@ if (paid && (!user || !key)) {
   process.stderr.write('BROWSERSTACK_USERNAME and BROWSERSTACK_ACCESS_KEY have to be set\n');
   process.exit(2);
 }
+// Asked to stop: the session and the tunnel end first, and what was played is kept. A second signal ends it at once.
+const stopped = new AbortController();
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stopped.abort(new Error(`stopped by ${signal}`)));
 const log = (text) => process.stderr.write(`${text}\n`);
 
 /** One WebDriver command. */
@@ -105,18 +108,19 @@ async function openTunnel(port) {
     await close();
     throw new Error(`the tunnel ${values.tunnel} did not open: ${e.message}\n${said.replaceAll(key, '<key>').slice(-1000)}`);
   }
+  // It has read the key, and a file would stay behind if this were killed.
+  rmSync(dir, { recursive: true, force: true });
   return { id, close };
 }
 
-/** Plays every page in one session of a browser. */
-async function playIn(browser, origin, tunnel) {
+/** Plays every page in one session of a browser, and hands on each result as it comes. */
+async function playIn(browser, origin, tunnel, keep) {
   const { browserName, os, osVersion } = BROWSERS[browser];
   const alwaysMatch = paid
     ? { browserName, browserVersion: 'latest', 'bstack:options': { os, osVersion, local: true, localIdentifier: tunnel.id, projectName: 'statewalk', buildName: 'statewalk page', sessionName: files.map((f) => basename(f)).join(' ').slice(0, 200) } }
     : { browserName: browserName.toLowerCase(), ...(browser === 'firefox' ? { 'moz:firefoxOptions': { args: ['-headless'] } } : {}), ...(browser === 'chrome' ? { 'goog:chromeOptions': { args: ['--headless=new'] } } : {}) };
   const { sessionId } = await send('POST', '/session', { capabilities: { alwaysMatch } });
   const inPage = async (script) => JSON.parse(await send('POST', `/session/${sessionId}/execute/sync`, { script: `return JSON.stringify(${script})`, args: [] }));
-  const played = [];
   try {
     for (const [i, file] of files.entries()) {
       await send('POST', `/session/${sessionId}/url`, { url: `${origin}/${i}.html` });
@@ -125,6 +129,7 @@ async function playIn(browser, origin, tunnel) {
       await inPage('(statewalk.run().catch(() => undefined), null)');
       let [last, since] = ['', Date.now()];
       for (;;) {
+        stopped.signal.throwIfAborted();
         const progress = await inPage('statewalk.progress()');
         if (progress.phase === 'done') break;
         if (progress.phase === 'broken') throw new Error(`${file} broke off: ${progress.error}`);
@@ -135,17 +140,21 @@ async function playIn(browser, origin, tunnel) {
         await sleep(ASK_EVERY_MS);
       }
       const result = await inPage('statewalk.result()');
-      played.push({ browser, file, result });
+      keep({ browser, file, result });
       const { counts, ms, scenarios, fingerprint } = result;
       log(`${browser}: ${file}: ${counts.pass} passed, ${counts.fail} failed, ${counts.error} errors, ${counts.not_checked} not checked; ${Math.round(ms)} ms, ${(ms / scenarios.length).toFixed(1)} each; plan ${fingerprint.plan.slice(0, 12)}, build ${fingerprint.build.slice(0, 12)}`);
     }
   } finally {
     await send('DELETE', `/session/${sessionId}`).catch((e) => log(`${browser}: the session was not ended: ${e.message}`));
   }
-  return played;
 }
 
 const results = [];
+/** Written after every page: a session costs, and a later one can break off. */
+const keep = (played) => {
+  results.push(played);
+  if (values.out) writeFileSync(values.out, `${JSON.stringify(results)}\n`);
+};
 let broken = false;
 const server = await serve();
 let tunnel;
@@ -154,8 +163,9 @@ try {
   // Safari on BrowserStack does not take localhost through the tunnel; this name of theirs stands for it in every browser.
   const origin = `http://${paid ? 'bs-local.com' : '127.0.0.1'}:${server.port}`;
   for (const browser of browsers) {
+    stopped.signal.throwIfAborted();
     try {
-      results.push(...(await playIn(browser, origin, tunnel)));
+      await playIn(browser, origin, tunnel, keep);
     } catch (e) {
       broken = true;
       log(`${browser}: ${e.message}`);
@@ -168,5 +178,4 @@ try {
   await tunnel?.close();
   server.close();
 }
-if (values.out) writeFileSync(values.out, `${JSON.stringify(results)}\n`);
 process.exitCode = broken ? 2 : results.every((r) => r.result.ok) ? 0 : 1;
