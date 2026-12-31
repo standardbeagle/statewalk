@@ -184,7 +184,10 @@ $ statewalk run $q/queue.kdl out/queues/queue --driver "$outside messages"
 ...
 ```
 
-That is how a replaced part would be held to the promises of the old one. It is a sample made for showing this, and no evidence from a large migration. We do not have that evidence yet.
+That is how a replaced part would be held to the promises of the old one. This outside check has limits: four faults we built into the queues on purpose also pass it, and it takes the models of the steps inside to find them.
+[The promises stay, the queue changes](https://github.com/standardbeagle/statewalk/blob/main/docs/articles/promises-stay-queue-changes.md) shows how.
+
+The queues are a sample made for showing this, and no evidence from a large migration. We do not have that evidence yet.
 
 ### What it does not do
 
