@@ -36,12 +36,25 @@ section.on { opacity: 1; flex: 1 1 0; } section.on ~ section.on { margin-left: 3
 #compare.on { flex-grow: 1.3; } .row { display: grid; grid-template-columns: 1fr 1.25fr 1.25fr; gap: 14px; align-items: center; background: var(--pine); border-radius: 10px; padding: 14px 22px; margin-bottom: 11px; font: 650 28px/1.15 var(--ui); opacity: 0; transform: translateY(-14px); transition: opacity .25s, transform .3s; }
 .row.in, .row.head { opacity: 1; transform: none; } .row.head { background: none; padding-block: 0; font-size: 22px; color: var(--moss); } .row b { font-weight: 650; } .row .same { color: var(--good); } .row .same::after { content: ' ✓'; } .row .other { color: var(--bad); }
 #term.on { flex: 0 0 auto; margin-top: 20px; font-size: 25px; white-space: pre-wrap; } #term:not(.on) { padding: 0; height: 0; } #term .cmd::before { content: '$ '; color: var(--mark); } #term .good { color: var(--good); } #term .bad { color: var(--bad); }
+/* Panels side by side with a state in each: the levels of an application, or a model with a part and without it. */
+#levels { gap: 16px; } main:has(#levels.on) #path li { padding-block: 27px; } #levels.on { display: flex; flex-direction: column; flex-grow: 1.25; }
+.level { flex: 1 1 0; max-height: 150px; background: var(--pine); border-radius: 12px; padding: 22px 28px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 6px 26px; font: 650 38px/1.1 var(--ui); opacity: 0; transform: translateY(-14px); transition: opacity .25s, transform .3s, background .3s, box-shadow .3s; }
+.level.in { opacity: 1; transform: none; } .level.dim { opacity: .4; } .level b { font: 750 44px/1.1 var(--display); letter-spacing: -.02em; justify-self: end; } .level small { font: 500 24px/1.2 var(--mono); color: var(--moss); grid-area: 1 / 2; justify-self: end; } .level b { grid-area: 1 / 3; }
+main:has(+ #term.on) .level { padding-block: 8px; } #term .long { font-size: 22px; }
+.level.good b, .level.good small { color: var(--good); } .level.off { background: var(--lit); box-shadow: inset 8px 0 var(--mark); } .level.off b { color: #fff; } .level.off small { color: var(--mint); }
+/* One panel alone is the scene's answer: it takes the room there is. */
+main:not(:has(#path.on)) .level:only-child { max-height: 270px; } main:has(#path.on) .level:only-child { max-height: 349px; } .level:only-child { font-size: 46px; } .level:only-child b { font-size: 70px; }
+body.hook.shown #pour { display: none; } body.hook.shown main { flex: 0 0 auto; margin: 44px 0 auto; } body.hook.shown #words { margin-top: auto; }
+/* The first seconds move all the time: the whole picture comes slowly nearer. */
+body.hook.shown #words, body.hook.shown main { animation: nearer 8s linear both; transform-origin: 0 0; } @keyframes nearer { from { transform: scale(.94); } to { transform: scale(1.03); } }
+body.hook.shown:has(#path.on) #words { font-size: 88px; } body.hook.shown section.on { flex: 1 0 auto; } body.hook.shown .level { flex: 0 0 auto; }
+.code span.plus { background: #14573f; border-color: var(--good); color: #eafff3; } .code span.out { opacity: 0; transform: translateX(-20px); } .code span { transition: opacity .3s, transform .3s, background .3s, border-color .3s; }
 @media (max-aspect-ratio: 1/1) {
 	body { padding: 40px 40px 24px; }
 	#words { font-size: 52px; } body.hook #words { font-size: 100px; }
 	main { flex-direction: column; } section { width: 100%; } section.on ~ section.on { margin: 22px 0 0; }
 	body.hook #pour { flex-direction: column; height: auto; gap: 24px; } .bars { flex: 0 0 130px; } #pour .cells { flex: 0 0 auto; }
-	.code { font-size: 20px; }
+	.code { font-size: 20px; } .level { max-height: 208px; } main:not(:has(#path.on)) .level:only-child { max-height: 330px; grid-template-columns: 1fr; align-content: center; row-gap: 18px; } main:not(:has(#path.on)) .level:only-child b { grid-area: 2 / 1; justify-self: start; } .level { padding: 30px 30px; font-size: 44px; grid-template-columns: 1fr auto; } .level small { grid-area: 2 / 1 / 3 / 3; justify-self: start; } .level small:empty { display: none; } .level b { grid-area: 1 / 2; } main:has(+ #term.on) .level { padding-block: 12px; } .level b { font-size: 50px; } .level small { font-size: 27px; } main:has(#levels.on) #file { flex: 0 0 0; height: 0; opacity: 0; } main:has(#levels.on) #path.on { flex: 0 0 auto; } main:has(#levels.on) #path li { padding-block: 15px; } main:has(#path.on) .level { padding-block: 13px; } body.hook.shown .level { padding-block: 15px; } body.hook.shown:has(#path.on) #words { font-size: 76px; }
 	/* One thing at a time has the narrow frame: the newest. */
 	main:has(#field.on) #file { flex: 0 0 0; opacity: 0; } main:has(#path.on) #field { flex: 0 0 0; opacity: 0; } section:not(.on) { height: 0; }
 	.cells i { width: 27px; height: 27px; } #path li { padding: 32px 26px; font-size: 40px; } #pour .cells i { width: 19px; height: 19px; } main:has(+ #term.on) .cells i { width: 21px; height: 21px; } main:has(+ #term.on) .count b { font-size: 100px; } #term.on { font-size: 21px; } .row { padding-block: 22px; } #path li small { font-size: 27px; } .group p { font-size: 24px; } .count b { font-size: 116px; }

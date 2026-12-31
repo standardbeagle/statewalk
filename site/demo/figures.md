@@ -20,6 +20,17 @@ Sample `samples/order/order.kdl`, commit `0749f0e`.
 A path here is what the tool calls a scenario. "Every order worth trying" is each move, each pair of moves that can follow each other, and in
 each situation all that is forbidden there. It is not every sequence.
 
+## Would your test notice? (`would-it-notice`)
+
+Sample `samples/sign-in/sign-in.kdl`, commit `0749f0e`. Only the model is checked: no application code runs, and the film says so.
+
+| Figure | Run |
+|---|---|
+| three wrong passwords, and the account is still open | `statewalk check samples/sign-in/sign-in.kdl --variants`: `variant never-locks: breaks three-wrong-lock-it, as expected`, and its shortest path is three sign-ins with `password=wrong` |
+| three lines take the lock out; the model above them is not changed | the node `variant "never-locks"` at the end of the file; README, "Variants" |
+| if the rule had not noticed, the check would have failed | `docs/cli.md`, "Variants": the exit code is 1 when a rule a variant's `expect` names does not break |
+| with the lock, the third wrong password locks the account | the same run: the model itself passes with the rule `wrong == 3 => lock != none` in every state it reaches |
+
 ## Your first model (`start/first-model`)
 
 Sample `samples/post`, commit `ed04d55`, statewalk 1.10.0, Python 3.

@@ -57,5 +57,44 @@ const films = {
 		for (let k = 0; k < 5; k++) { await at(.5 + .09 * k); await run(d, 'compared', k); d.sfx('tick'); }
 		await at.done();
 	},
+	async 'would-it-notice'(d, D) {
+		const S = D.screen, many = D.figures.wrong, tries = Array.from({ length: many }, () => [S.try, '••••••••']);
+		const level = (i, x) => run(d, 'level', i, x), line = (text) => D.model.findIndex((l) => l.includes(text));
+		const variant = line('variant "never-locks"'), last = variant + D.figures.variantLines - 1, rule = line('invariant "three-wrong-lock-it"');
+		/** The wrong passwords, one after the other, and then what the account is. */
+		const signIns = async (at, from, each, end) => {
+			await run(d, 'path', S.tries, tries); await run(d, 'levels', [[S.account]]); await run(d, 'only', 'path', 'levels'); await level(0, { look: 'dim' });
+			for (let k = 0; k < many; k++) { await at(from + each * k); await run(d, 'step', k); d.sfx('tick'); }
+			await at(from + each * many); await level(0, end);
+		};
+		await run(d, 'file', 'sign-in.kdl', D.model); await run(d, 'path', S.tries, tries); await run(d, 'levels', [[S.account]]);
+		let at = speak(d, 'n1');
+		await run(d, 'hookOn', 'path', 'levels'); run(d, 'words', S.hook, 60); await level(0, {});
+		for (let k = 0; k < many; k++) { await d.sleep(260); await run(d, 'step', k); d.sfx('tick'); }
+		for (let k = 0; k < 3; k++) { await level(0, { state: S.locked + '?', look: '' }); await d.sleep(420); await level(0, { state: S.open + '?', look: 'off' }); if (!k) { d.sfx('pop'); d.beat('hook'); } await d.sleep(420); }
+		await at.done();
+
+		at = speak(d, 'n2');
+		await run(d, 'open'); await run(d, 'hold', variant, last); await run(d, 'only', 'file'); await run(d, 'light', rule); run(d, 'words', S.added); d.sfx('whoosh');
+		await at(.24); await run(d, 'light', variant, last); await run(d, 'add', variant, last); d.sfx('pop'); d.beat('added');
+		await at(.6); await run(d, 'levels', [[S.model, S.lock], [S.variant, S.none]]); await run(d, 'only', 'file', 'levels'); await level(0, { look: 'good' });
+		await at(.72); await level(1, { look: 'off' }); d.sfx('tick');
+		await at.done();
+
+		at = speak(d, 'n3');
+		const cmd = ['cmd', 'statewalk check sign-in.kdl --variants'];
+		await run(d, 'levels', [['three-wrong-lock-it', S.trying]]); await run(d, 'term', [cmd]); await run(d, 'only', 'levels', 'term'); await level(0, {});
+		await at(.45); run(d, 'words', S.result); await run(d, 'term', [cmd, ['good', D.result[0]], ['long', D.result[1]]]); await level(0, { state: S.broken, look: 'off' }); d.sfx('pop'); d.beat('found');
+		await at.done();
+
+		at = speak(d, 'n4');
+		run(d, 'words', S.path); await run(d, 'only', 'path', 'levels'); await signIns(at, .06, .15, { state: S.open, look: 'off' }); d.sfx('pop');
+		await at.done();
+
+		at = speak(d, 'n5');
+		run(d, 'words', S.noticed); await run(d, 'levels', [['three-wrong-lock-it', S.saw]]); await run(d, 'only', 'levels', 'term'); await level(0, { look: 'good' }); d.sfx('chime'); d.beat('noticed');
+		await at(.52); run(d, 'words', S.back); await signIns(at, .58, .09, { state: S.locked, look: 'good' }); d.sfx('chime');
+		await at.done();
+	},
 };
 export default async function (d, { name }) { await films[name](d, await d.page.evaluate(() => window.stage.D)); await d.sleep(150); }

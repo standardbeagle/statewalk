@@ -41,6 +41,16 @@ const runs = {
 			model: text, names, kinds, result,
 		};
 	},
+	'would-it-notice'() {
+		const model = 'samples/sign-in/sign-in.kdl', text = lines(model);
+		const out = run(['check', model, '--variants', '--out', path.join(here, 'out', name, 'checked')]).split('\n');
+		const at = out.indexOf('variant never-locks: breaks three-wrong-lock-it, as expected');
+		assert(at > 0, 'the variant without the lock no longer breaks its rule');
+		const steps = out[at + 1].trim().replace('shortest path: init → ', '').split(' → ');
+		assert(steps.every((s) => s === 'sign-in on olive-account with password=wrong'), out[at + 1]);
+		const from = text.findIndex((l) => l.startsWith('variant "never-locks"'));
+		return { figures: { wrong: steps.length, variantLines: text.indexOf('}', from) - from + 1 }, model: text, result: [out[at], out[at + 1].trim()] };
+	},
 };
 
 const { figures, ...data } = runs[name]();

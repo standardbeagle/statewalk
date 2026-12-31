@@ -31,7 +31,9 @@ window.stage = {
 			t < 1 ? requestAnimationFrame(step) : ok();
 		}; step(); });
 	},
-	open: () => document.body.classList.remove('hook'),
+	/** The hook's picture is a section of the stage instead of the bars and squares. */
+	hookOn(...ids) { document.body.classList.add('hook', 'shown'); only(...ids); },
+	open: () => document.body.classList.remove('hook', 'shown'),
 
 	file(name, lines) {
 		$('#file .name').textContent = name;
@@ -46,6 +48,19 @@ window.stage = {
 	},
 
 	unlight() { for (const l of $('#file .code div').children) l.classList.remove('hl', 'dim'); $('#file .code div').style.transform = ''; },
+
+	/** Panels: [name, state, what is said below]. `level` changes one of them: its state, its line, and 'good', 'off' or ''. */
+	levels(rows) { $('#levels').innerHTML = rows.map(([a, b = '', c = '']) => `<div class="level"><span>${esc(a)}</span><b>${esc(b)}</b><small>${esc(c)}</small></div>`).join(''); },
+	level(i, { state, line, look } = {}) {
+		const l = $('#levels').children[i]; l.classList.add('in');
+		if (state !== undefined) l.querySelector('b').textContent = state;
+		if (line !== undefined) l.querySelector('small').textContent = line;
+		if (look !== undefined) l.className = `level in ${look}`;
+	},
+
+	/** Lines from..to come into the file one by one, as added. `hold` hides them first. */
+	hold(from, to) { [...$('#file .code div').children].slice(from, to + 1).forEach((l) => l.classList.add('out')); },
+	async add(from, to, gap = 260) { for (const l of [...$('#file .code div').children].slice(from, to + 1)) { l.classList.remove('out'); l.classList.add('plus'); await wait(gap); } },
 
 	/** One small square for each path, in groups: [label, how many]. */
 	field(groups, unit) {

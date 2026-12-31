@@ -1,0 +1,58 @@
+{
+	"address": "dev.standardbeagle.com/statewalk/would-it-notice",
+	"figures": {
+		"wrong": 3,
+		"variantLines": 3
+	},
+	"lines": [
+		{
+			"id": "n1",
+			"text": "Three wrong passwords lock accounts. You write that rule in a short text file, the model."
+		},
+		{
+			"id": "n2",
+			"text": "Three lines remove the lock on purpose. Would the rule notice?"
+		},
+		{
+			"id": "n3",
+			"text": "statewalk tries sign-ins itself and finds the shortest way it breaks."
+		},
+		{
+			"id": "n4",
+			"text": "Three wrong passwords, <#0.2#> and the account's still open."
+		},
+		{
+			"id": "n5",
+			"text": "Good, the rule noticed. Otherwise, the check would've failed. <#0.2#> With the lock back, three wrong passwords lock the account."
+		},
+		{
+			"id": "end",
+			"text": "Write a short text file and three lines, without application code."
+		}
+	],
+	"screen": {
+		"hook": "Three wrong passwords: *locked, or still open?*",
+		"added": "Same model, no lock. Original untouched.",
+		"result": "Rule broken, as expected.",
+		"path": "Three failed sign-ins *leave the account open.*",
+		"noticed": "The rule noticed.",
+		"back": "Lock back in: account locked.",
+		"tries": "three sign-ins",
+		"try": "wrong password",
+		"account": "account",
+		"locked": "locked",
+		"open": "still open",
+		"model": "your model",
+		"variant": "with the three lines",
+		"lock": "locks",
+		"none": "no lock",
+		"trying": "trying …",
+		"broken": "broken",
+		"saw": "noticed"
+	},
+	"card": {
+		"title": "Remove a sign⁠-⁠in lock, and the rule notices",
+		"sub": "The sign-in example is ready to run.",
+		"seconds": 4
+	}
+}

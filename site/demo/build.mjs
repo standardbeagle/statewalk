@@ -9,7 +9,8 @@ const [name, size] = process.argv.slice(2);
 const film = JSON.parse(fs.readFileSync(path.join(here, 'films', `${name}.json`), 'utf8'));
 const viewport = { wide: { width: 1920, height: 1080 }, tall: { width: 1080, height: 1350 } }[size];
 if (!viewport) throw new Error('the size is wide or tall');
-const port = { wide: 8393, tall: 8394 }[size], url = `http://127.0.0.1:${port}/`; // so that both can be recorded at once
+// A port for each film and size: two takes on one machine must not show each other's stage.
+const films = fs.readdirSync(path.join(here, 'films')).sort(), port = 8393 + 2 * films.indexOf(`${name}.json`) + (size === 'tall'), url = `http://127.0.0.1:${port}/`;
 
 const spec = {
 	name: `statewalk-${name}-${size}`, viewport, uiZoom: 1.5, fps: 30, captionBand: 100, capture: { scale: 1, slow: 1.5 },
@@ -19,7 +20,7 @@ const spec = {
 	cardBrand: { name: 'statewalk' },
 	segments: [
 		{ id: 'film', type: 'browser', script: '../../segments/film.mjs', args: { name }, raw: true, contentFrame: 'top', url },
-		{ id: 'end', type: 'card', dur: film.card.seconds, title: film.card.title, cta: { url: film.address } },
+		{ id: 'end', type: 'card', dur: film.card.seconds, title: film.card.title, ...(film.card.sub && { sub: film.card.sub }), cta: { url: film.address } },
 	],
 	narration: {
 		provider: 'minimax', voice: 'English_captivating_female1',
