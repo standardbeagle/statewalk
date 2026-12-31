@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, loadConfigFromFile, mergeConfig, type InlineConfig } from 'vite';
+import { afterTasks } from './after-tasks.ts';
 import type { Plan } from './player/plan.ts';
 import type { Fingerprint } from './player/report.ts';
 
@@ -85,6 +86,15 @@ async function compile(project: InlineConfig, spec: string): Promise<{ script: s
           enforce: 'pre',
           resolveId: (id: string) => (basename(id) === ENTRY ? `\0${ENTRY}` : undefined),
           load: (id: string) => (id === `\0${ENTRY}` ? entry(spec) : undefined),
+        },
+        {
+          // React's act asks its module for Node's setImmediate. Where there is none it opens a message channel for every step and
+          // closes none, and Safari gets slower with each: 2.7 s a scenario where it can be 9 ms.
+          // The name is in two parts because Vite 7 rewrites `module.require`, which is why React puts it together too.
+          // Vite 7 also has modules of its own named after this file, with a \0 before it and a ? after it.
+          name: 'statewalk-react-act',
+          enforce: 'pre',
+          transform: (code: string, id: string) => (/^[^\0?]+\/react\/cjs\/react\.development\.js$/.test(id) ? `module['req' + 'uire'] = () => ({ setImmediate: ${afterTasks} });\n${code}` : undefined),
         },
       ],
       build: {
