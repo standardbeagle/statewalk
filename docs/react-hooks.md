@@ -208,7 +208,7 @@ app, use `agnt crawl`: this page has no app and no server.
 
 **On BrowserStack**, `cli/browserstack.mjs` plays pages in Safari, Firefox and Chrome, one session each, through BrowserStack's tunnel. It needs
 `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY` and the `BrowserStackLocal` binary. Each session costs, and the page's code goes to BrowserStack. `--hub` names
-another WebDriver server, such as a local geckodriver, which costs nothing. So far it has run with geckodriver and chromedriver only, not yet on BrowserStack.
+another WebDriver server, such as a local geckodriver, which costs nothing. Results are written after each page, and Ctrl-C ends the session and keeps them.
 
 To play a plan in a page of your own, `PlanPlayer` takes a spec, a plan and a host (`src/player/player.ts`, `src/player/page-host.ts`).
 
@@ -218,12 +218,12 @@ To play a plan in a page of your own, `PlanPlayer` takes a spec, a plan and a ho
 and quantities of 0 and 1. It leaves out text that is no number, a second save while one is out, adding and removing rows, and more than two pages.
 
 After the model was finished, somebody else chose 12 faults without seeing it (`faults.json`). Put in one at a time, 8 were caught and 4 missed. The main driver, the player and the
-page in Chromium, Chrome (also through agnt), Firefox and WebKit gave the same verdict on all 485 scenarios, with each of them and without. Three of the missed ones are in what the model leaves out. The fourth, a page number
+page in Chromium, Chrome (also through agnt), Firefox, WebKit and, on BrowserStack, Safari gave the same verdict on all 485 scenarios, with each of them and without. Three of the missed ones are in what the model leaves out. The fourth, a page number
 that stays past the last page, breaks a rule the model has, but `gen` covers moves and pairs of moves, and none of its scenarios gets there: write such a scenario yourself.
 
 A 13th fault needs a layout: the table's box cuts off what does not fit, so an open editor pushes the last row out of sight. The bindings read whether a row can be
-seen. The unit test passes all 485 scenarios, since jsdom lays nothing out. Chromium, Chrome and Firefox fail 408. WebKit fails all 485: its buttons make a row 32 px high and
-not 28, so the last row is cut off before any editor opens.
+seen. The unit test passes all 485 scenarios, since jsdom lays nothing out. Chromium, Chrome, Firefox and Safari fail 408. Playwright's WebKit
+on Linux fails all 485: its buttons make a row 32 px high and not 28, so the last row is cut off before any editor opens. So that WebKit does not stand in for Safari where sizes matter.
 
 ### How long it takes
 
@@ -249,6 +249,11 @@ The same scenarios in walks, as the page plays them (2026-12-30). The machine wa
 | | page in Firefox 162, through WebDriver | 16 ms |
 | on its own | page in Chrome 159, through WebDriver | 3 ms |
 | on another machine, busy | page in headless Chrome, through agnt | 14 ms |
+| on BrowserStack (2026-12-31) | page in Safari 18.4, macOS Sequoia | 9 ms |
+| | page in Firefox 162 and Chrome 159, Windows 11 | 6 ms |
+
+Safari took 2,700 ms at first, and got slower as it went: React's `act` opens a message channel for each step and closes none, and Safari's messages take longer with each open one.
+The page gives React a `setImmediate` that closes them (`src/bundle.ts`).
 
 The page is 1.2 MB, 210 KB compressed.
 
