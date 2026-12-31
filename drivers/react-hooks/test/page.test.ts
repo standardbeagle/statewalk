@@ -62,6 +62,28 @@ describe('the page as one file', () => {
     expect(requests).toEqual([]);
   });
 
+  it('leaves no message port open, since each makes the next message slower in Safari', async () => {
+    const { page } = await open(built.html);
+    const ports = await page.evaluate(async () => {
+      const Real = globalThis.MessageChannel;
+      let [opened, closed] = [0, 0];
+      globalThis.MessageChannel = function () {
+        const channel = new Real();
+        for (const port of [channel.port1, channel.port2]) {
+          opened++;
+          const close = port.close.bind(port);
+          port.close = () => (closed++, close());
+        }
+        return channel;
+      } as unknown as typeof MessageChannel;
+      const { statewalk } = globalThis as unknown as { statewalk: StatewalkPage };
+      await statewalk.run({ scenario: statewalk.scenarios[0] });
+      return { opened, closed };
+    });
+    expect(ports.opened).toBeGreaterThan(0);
+    expect(ports.closed).toBe(ports.opened);
+  });
+
   it('refuses a request that the component would make, which the check would see', async () => {
     const ask = (page: Page) => page.evaluate(() => fetch('http://127.0.0.1:9/x').then(() => 'sent', () => 'refused'));
     const shut = await open(built.html);

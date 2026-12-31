@@ -4,6 +4,7 @@
  * rendering come from a host (host.ts), so nothing here needs Node or Vitest.
  */
 import type { ComponentType, ReactNode } from 'react';
+import { afterTasks } from './after-tasks.ts';
 import type { FakeTimerOptions, Host, RenderedHook } from './host.ts';
 import { ResourceTracker, type OwnCode, type ResourceCounts } from './resources.ts';
 import { Requests, createEmitter, createStore, type DeferredOptions, type Emitter, type Request, type Store } from './requests.ts';
@@ -12,16 +13,6 @@ import { setReact, type RouterHarness } from './routers.tsx';
 
 const realSetImmediate: (fn: () => void) => unknown =
   (globalThis as any).setImmediate?.bind(globalThis) ?? afterTasks;
-
-/** setImmediate where there is none, as in a page: once the tasks that are due now have run. */
-function afterTasks(fn: () => void): void {
-  const { port1, port2 } = new MessageChannel();
-  port1.onmessage = () => {
-    port1.close();
-    fn();
-  };
-  port2.postMessage(null);
-}
 
 // Captured at load, before any scenario fakes the timers.
 const realSetTimeout: (fn: () => void, ms: number) => unknown = globalThis.setTimeout.bind(globalThis);
