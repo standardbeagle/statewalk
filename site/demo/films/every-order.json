@@ -1,0 +1,56 @@
+{
+	"address": "dev.standardbeagle.com/statewalk/every-order",
+	"figures": {
+		"lines": 57,
+		"actions": 6,
+		"transitions": 14,
+		"pairs": 114,
+		"refusals": 36,
+		"params": 1,
+		"paths": 165,
+		"passed": 165
+	},
+	"lines": [
+		{
+			"id": "n1",
+			"text": "This 57-line file lists a purchase order's states, actions, and who's allowed."
+		},
+		{
+			"id": "n2",
+			"text": "With one command, statewalk writes <#0.2#> 165 paths."
+		},
+		{
+			"id": "n3",
+			"text": "Here's one: draft, submit, reject, revise, and submit again."
+		},
+		{
+			"id": "n4",
+			"text": "Here's another: a customer tries cancelling a submitted order, and it must be refused."
+		},
+		{
+			"id": "n5",
+			"text": "You write a small program, the driver, to connect your code. After every step, statewalk compares your code's state with the state in the file."
+		},
+		{
+			"id": "end",
+			"text": "Start with one feature, beside your tests."
+		}
+	],
+	"screen": {
+		"hook": "57 lines of order rules. *165* paths to test.",
+		"paths": "statewalk gen order.kdl --out paths",
+		"one": "One path: draft, submit, reject, revise, submit.",
+		"refused": "Customer cancels a submitted order: *must be refused.*",
+		"code": "Compares code state with file state, every step.",
+		"groups": {
+			"transitions": "single moves",
+			"pairs": "pairs of moves",
+			"refusals": "forbidden tries",
+			"params": "parameter value"
+		}
+	},
+	"card": {
+		"title": "57 lines of order rules become 165 test paths",
+		"seconds": 3.6
+	}
+}
