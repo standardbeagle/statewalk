@@ -1,0 +1,34 @@
+---
+title: "statewalk checks how your code moves between states"
+description: "Write down how an order, post, or account changes state. statewalk runs paths against your code and names the shortest failing path it found."
+---
+
+import Teaser from '../../components/Teaser.astro';
+
+You write down how an order, post, or account changes state in a short file called a model. statewalk writes paths: short lists of actions with expected states. It runs them against your code and names the shortest failing path. Try [your first model](/statewalk/start/first-model/).
+
+<Teaser name="every-order" alt="A 57-line text file becomes 165 paths, which are then walked through the sample code." />
+
+Here's what statewalk printed for a small Python blog where a deleted post could be published again. It compared each step against the model, named the shortest path it found, and replayed it to be sure.
+
+```text
+smallest path that fails (1 attempts): reset → delete on p1 as ann → publish on p1 as ann (expect refused)  [reproduced by replaying this path]
+```
+
+It's a free, open-source command line tool (MIT or Apache-2.0) needing the .NET 10 runtime.
+
+```bash
+dotnet tool install -g Statewalk
+```
+
+## How it works
+
+Rather than trying every sequence, it writes each move, each following pair, and each action that should be refused.
+
+A small program you write, the driver, runs each action on your code and reports its state. Because it reads and writes JSON lines, you can test any language. statewalk sits beside your tests, only checks what's in the model, and isn't for calculations or layout.
+
+## With testwalk
+
+statewalk explores the model, writes the paths, walks them through your code, and judges each one. [The testwalk runner](https://dev.standardbeagle.com/testwalk/) starts and schedules those runs beside your unit and end-to-end tests in one command, though statewalk works without it.
+
+Try [your first model](/statewalk/start/first-model/), or watch [a purchase order](/statewalk/every-order/), [three wrong passwords](/statewalk/would-it-notice/), and [classes, API, and page](/statewalk/one-model/).
