@@ -149,8 +149,8 @@ coverage: transitions 26/26, transition pairs 169/169, refusals 0/22, waits 4/4
 $ statewalk gen $q/messages.kdl --out out/queues/messages                    # 0.4 s
 $ rm out/queues/messages/refusals.feature
 $ statewalk run $q/messages.kdl out/queues/messages --driver "$inside messages"   # 2.2 s
-230 scenarios: 230 passed, 0 failed, 0 errors, 0 not checked
-coverage: transitions 22/22, transition pairs 203/203, refusals 0/2, parameter values 3/3, waits 2/2
+228 scenarios: 228 passed, 0 failed, 0 errors, 0 not checked
+coverage: transitions 20/20, transition pairs 203/203, refusals 0/2, parameter values 3/3, waits 2/2
 ```
 
 ### Each fault, in the real code
@@ -199,26 +199,33 @@ command of "Each queue, from inside", the fault's name after `mutex` or `message
 | fault | scenarios | failed | time |
 |---|---|---|---|
 | `LostWakeUp` | 199 | 34 | 3.2 s |
-| `LooksBeforeLocking` | 199 | 187 | 1.0 s |
-| `DeliveredTwice` | 230 | 61 | 1.8 s |
-| `LostWithItsConsumer` | 230 | 82 | 2.2 s |
+| `LooksBeforeLocking` | 199 | 199 | 1.0 s |
+| `DeliveredTwice` | 228 | 61 | 1.8 s |
+| `LostWithItsConsumer` | 228 | 82 | 2.2 s |
 
-The first version of `messages.kdl` passed every scenario with `DeliveredTwice` switched on. The queue stood ready to deliver the item again, but a
-run only asks for steps the model allows, and nothing showed that one more was coming. The machine `Queue` in the model is there for that: it
-says when the queue is about to deliver, and the driver answers from the real thread.
+A run only asks for steps the model allows, so by itself it would pass `DeliveredTwice`: the queue stands ready to deliver the item again, and
+nobody asks it to. These drivers therefore have the capability `ready` ([docs/cli.md](../../docs/cli.md), "Driver protocol"). After every step they say what
+the queue and each thread are about to do, read from the pause points and the queue's books, and a step the model does not have there fails the run:
+
+```
+extra-step: the product is about to take Consumer.deliverAgain on d with item=a1, which the model does not have after deliver on c as scheduler with item=a1: Consumer has no action 'deliverAgain'
+```
+
+The model needs to know nothing of the fault. The name `deliverAgain` is the driver's, for an item that is already on its way. `LooksBeforeLocking` shows in the same
+way, at the reset: a producer is about to look before it has the lock.
 
 `--variants` asks the reverse: would the driver notice if the model were wrong?
 
 ```
 $ statewalk run $q/mutex.kdl --variants --driver "$inside mutex"             # 1.7 s
-4 rules broken by variants: 3 seen, 0 failed, 0 errors, 1 not checked
+4 rules broken by variants: 4 seen, 0 failed, 0 errors, 0 not checked
 
 $ statewalk run $q/messages.kdl --variants --driver "$inside messages"       # 0.7 s
 4 rules broken by variants: 3 seen, 0 failed, 0 errors, 1 not checked
 ```
 
-Not checked are `looks-before-locking`, which begins with a step the right model does not have there, and `forgets-items-on-their-way`, which
-changes only a rule.
+Not checked is `forgets-items-on-their-way`, which changes only a rule. `looks-before-locking` and `delivered-twice` part from the model at a step that the right
+queue never takes: they are seen because the driver would report such a step, and reports none.
 
 ## What is shown where
 
@@ -245,3 +252,4 @@ thread there. In `Queues.dll` nothing of them is left, which a test checks with 
 
 statewalk built from this repository after 1.10.0, .NET SDK 10.0.405, Ubuntu 26.04 on an AMD Ryzen 9 9955HX, with 4 cores for the run, on
 2026-12-30. A time is that of the whole command, once. The faulty queues were run from outside later, on another machine, so no time is given.
+The counts of the runs from inside were taken again on 2027-01-01, when the drivers had learnt to say which steps are ready. Their times are from before that.

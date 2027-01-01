@@ -104,6 +104,35 @@ public class QueueSampleTests : IDisposable
     {
         var (exit, json) = await RunAll(model, StepsDriver(model, fault));
         Assert.True(exit == 1, json.ToJsonString());
+        // Of these two, a step that the right queue never takes is what shows first.
+        var kinds = json["scenarios"]!.AsArray().Select(s => s!["failure"]?["kind"]?.GetValue<string>()).OfType<string>().ToHashSet();
+        if (fault is Fault.DeliveredTwice or Fault.LooksBeforeLocking) Assert.Equal(["extra-step"], kinds);
+        else Assert.DoesNotContain("driver-fault", kinds);
+    }
+
+    [Theory]
+    [InlineData("mutex", "")]
+    [InlineData("messages", "forgets-items-on-their-way")]
+    public async Task The_driver_of_the_steps_tells_every_variant_but_a_wrong_rule_from_the_queue(string model, string notChecked)
+    {
+        var (exit, json) = await Cli("run", Sample($"{model}.kdl"), "--variants", "--driver", StepsDriver(model, Fault.None));
+        Assert.True(exit == 0, json.ToJsonString());
+        foreach (var s in json["scenarios"]!.AsArray())
+        {
+            var name = s!["name"]!.GetValue<string>();
+            Assert.Equal((name, notChecked != "" && name.Contains(notChecked) ? "not_checked" : "pass"), (name, s["outcome"]!.GetValue<string>()));
+        }
+    }
+
+    [Fact]
+    public async Task A_driver_that_cannot_say_what_is_ready_gets_a_notice_and_runs_as_before()
+    {
+        const string notice = "(capability 'ready')";
+        Assert.Equal(0, (await Cli("gen", Sample("queue.kdl"), "--out", _dir)).Exit);
+        var (exit, text) = await CliTests.Cli("run", Sample("queue.kdl"), Path.Combine(_dir, "transitions.feature"), "--driver", OutsideDriver("mutex"));
+        Assert.Equal((0, 1), (exit, text.Split(notice).Length - 1));
+        (_, text) = await CliTests.Cli("run", Sample("messages.kdl"), Sample("faults/forgets-items-on-their-way.feature"), "--driver", StepsDriver("messages", Fault.None));
+        Assert.DoesNotContain(notice, text);
     }
 
     [Theory]

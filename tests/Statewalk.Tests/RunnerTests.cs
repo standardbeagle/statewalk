@@ -588,3 +588,181 @@ public class ProtocolTests
         public Task ShutdownAsync() => Task.CompletedTask;
     }
 }
+
+/// <summary>A driver that says which steps the product is about to take: one the model does not have there is a failure that no scenario asks for.</summary>
+public class ReadyTests
+{
+    private static readonly Model.Model M = Models.Load(Models.Invitation);
+
+    /// <summary>The fake, with what it says is ready after the steps performed since the reset.</summary>
+    internal sealed class Telling(IDriver inner, Func<int, List<ReadyStep>?> ready, params string[] actions) : IDriver
+    {
+        private int _performed;
+
+        public int Asked { get; private set; }
+
+        public async Task<Reply> SendAsync(Request r, CancellationToken ct = default)
+        {
+            if (r.Op == "ready")
+            {
+                Asked++;
+                return new Reply { Result = "ok", Ready = ready(_performed) };
+            }
+            if (r.Op == "hello") return new Reply { Result = "ok", Capabilities = ["ready"], ReadyActions = [.. actions] };
+            var reply = await inner.SendAsync(r, ct);
+            if (r.Op == "reset") _performed = 0;
+            else if (reply.Is("done")) _performed++;
+            return reply;
+        }
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    private static async Task<(ScenarioResult Result, Coverage Coverage)> Run(Model.Model model, IDriver driver, string steps, RunOptions? options = null)
+    {
+        var coverage = new Coverage();
+        var s = ScenarioParser.Parse($"Scenario: s\n{steps}", "t.feature").Scenarios.Single();
+        return (await new ScenarioRunner(model, driver, options ?? new RunOptions { Ready = [] }, coverage).RunAsync(s), coverage);
+    }
+
+    private const string Accept = "  Do accept on link1 as olive\n";
+
+    [Theory]
+    [InlineData("expire", "link1", "link1 is Accepted and expire has no move from it")]
+    [InlineData("expire", null, "link1 is Accepted and expire has no move from it")]
+    [InlineData("explode", "link1", "Invitation has no action 'explode'")]
+    [InlineData("expire", "link9", "Invitation has no instance 'link9'")]
+    public async Task A_step_the_model_does_not_have_there_fails_with_the_path_to_it(string action, string? instance, string why)
+    {
+        foreach (var limit in new[] { 0, RunOptions.DefaultShrinkLimit })
+        {
+            var driver = new Telling(new ModelFake(M), n => n == 0 ? [] : [new("Invitation", action, instance)]);
+            var (r, coverage) = await Run(M, driver, Accept, new RunOptions { Ready = [], ShrinkLimit = limit });
+            Assert.Equal((Outcome.Failed, "extra-step"), (r.Outcome, r.Failure!.Kind));
+            Assert.Contains($"which the model does not have after accept on link1 as olive: {why}", r.Failure.Message);
+            Assert.Equal("accept on link1 as olive", Assert.Single(r.Failure.ShortestPath));
+            // The step itself did what the model says.
+            Assert.Empty(coverage.Disagreed);
+        }
+    }
+
+    [Fact]
+    public async Task One_that_is_ready_from_the_start_fails_at_the_reset()
+    {
+        var (r, _) = await Run(M, new Telling(new ModelFake(M), _ => [new("Invitation", "expire", "link2")]), Accept);
+        Assert.Equal(("extra-step", 0), (r.Failure!.Kind, r.Failure.ShortestPath.Count));
+        Assert.Contains("after reset", r.Failure.Message);
+    }
+
+    [Theory]
+    [InlineData("link1")]
+    // The driver does not know whose: one the model has it for is enough.
+    [InlineData(null)]
+    public async Task A_step_the_model_allows_passes_and_is_asked_for_after_the_reset_and_each_step(string? instance)
+    {
+        var driver = new Telling(new ModelFake(M), n => n == 0 ? [new("Invitation", "expire", instance)] : []);
+        var (r, _) = await Run(M, driver, Accept);
+        Assert.True(r.Outcome == Outcome.Passed, r.Failure?.Message);
+        Assert.Equal(2, driver.Asked);
+    }
+
+    private const string Doors = """
+        model "doors"
+        actor "sky" role="weather"
+        machine "Door" {
+            state "Open" initial=#true
+            state "Shut"
+            field "by" one-of="nobody wind rain"
+            instance "a"
+            instance "b"
+            action "shut" environment=#true {
+                param "how" type="choice" one-of="wind rain" default="wind"
+                move from="Open" to="Shut"
+                requires "how == rain or b is Shut"
+                roles "weather"
+                set "by" "how"
+            }
+            action "hold" {
+                move from="Open" to="Open"
+                requires "a is Shut" waits=#true
+                roles "weather"
+            }
+        }
+        """;
+
+    [Theory]
+    [InlineData("shut", "rain", true)]
+    [InlineData("shut", "wind", false)]
+    [InlineData("shut", "snow", false)]
+    // Not said which: the model has it for one of them.
+    [InlineData("shut", null, true)]
+    // The product may stand before a step it will be held at.
+    [InlineData("hold", null, true)]
+    public async Task What_the_driver_says_of_a_step_is_held_against_the_model(string action, string? how, bool has)
+    {
+        var model = Models.Load(Doors);
+        var ready = new ReadyStep("Door", action, "a", how == null ? null : new() { ["how"] = how });
+        var (r, _) = await Run(model, new Telling(new ModelFake(model), n => n == 0 ? [ready] : []), "  Do shut on a as sky with how=rain\n");
+        Assert.True(has == (r.Outcome == Outcome.Passed), r.Failure?.Message);
+        if (!has) Assert.Equal("extra-step", r.Failure!.Kind);
+
+        // Named once in the path, though the action is bound to it too.
+        (r, _) = await Run(model, new Telling(new ModelFake(model), n => n == 0 ? [] : [new("Door", "slam")]), "  Do shut on a as sky with how=rain\n");
+        Assert.Equal("shut on a as sky with how=rain", Assert.Single(r.Failure!.ShortestPath));
+    }
+
+    [Fact]
+    public async Task A_driver_that_cannot_say_is_never_asked_and_one_that_answers_no_list_is_at_fault()
+    {
+        var silent = new Telling(new ModelFake(M), _ => null);
+        Assert.Equal(Outcome.Passed, (await Run(M, silent, Accept, new RunOptions())).Result.Outcome);
+        Assert.Equal(0, silent.Asked);
+        var (r, _) = await Run(M, silent, Accept);
+        Assert.Equal((Outcome.Error, "driver-fault"), (r.Outcome, r.Failure!.Kind));
+    }
+
+    // The binder's own model has no `expire`, and the product does it all the same.
+    [Fact]
+    public async Task A_step_another_binder_performs_is_no_extra_step()
+    {
+        var binder = new BinderDef("page", "p", null, ["Invitation.accept"], ["Person", "Invitation"]);
+        var options = new RunOptions { Ready = [], Binder = binder };
+        Assert.Equal(Outcome.Passed, (await Run(binder.Narrow(M), new Telling(new ModelFake(M), n => n == 0 ? [new("Invitation", "expire", "link1")] : []), Accept, options)).Result.Outcome);
+        Assert.Equal("extra-step", (await Run(binder.Narrow(M), new Telling(new ModelFake(M), _ => [new("Invitation", "expire", "link2")]), Accept, options)).Result.Failure!.Kind);
+    }
+
+    [Fact]
+    public async Task In_a_configuration_the_parts_that_can_say_are_asked()
+    {
+        var file = BinderFile.Parse("""
+            binder "able" driver="x" { performs "Invitation.*"; observes "Invitation"; }
+            binder "plain" driver="y" { observes "Person"; }
+            configuration "both" { use "able"; use "plain"; }
+            binder "mute" driver="z" { performs "Invitation.*"; observes "Invitation"; }
+            configuration "neither" { use "mute"; use "plain"; }
+            """, "binders.kdl", M);
+        ConfiguredDriver Start(string name) => new(file.Binders.Single(b => b.Name == name), M, b => b.Name == "able" ? new Telling(new ModelFake(M), _ => [new("Invitation", "expire", "link1")], "Invitation.expire") : new ModelFake(M));
+        await using var both = Start("both");
+        Assert.Equal(["Invitation.expire"], RunOptions.ReadyOf(await both.SendAsync(new Request { Op = "hello" }))!);
+        Assert.Equal("Invitation.expire on link1", Assert.Single((await both.SendAsync(new Request { Op = "ready" })).Ready!).ToString());
+        await using var neither = Start("neither");
+        Assert.Null(RunOptions.ReadyOf(await neither.SendAsync(new Request { Op = "hello" })));
+    }
+
+    private sealed class Handler : IDriverHandler
+    {
+        public Reply Hello(Request request) => new() { Result = "ok" };
+        public Task<Reply> ResetAsync(Request request, CancellationToken ct) => Task.FromResult(DriverHost.Ok());
+        public Task<Reply> PerformAsync(Request request, CancellationToken ct) => Task.FromResult(DriverHost.Done());
+        public Task<Reply> ObserveAsync(Request request, CancellationToken ct) => Task.FromResult(DriverHost.Ok());
+        public Task ShutdownAsync() => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task A_handler_that_does_not_say_answers_unsupported()
+    {
+        var output = new StringWriter();
+        await DriverHost.RunAsync(new Handler(), new StringReader("""{"id":1,"op":"ready"}"""), output);
+        Assert.Equal("unsupported", JsonSerializer.Deserialize<Reply>(output.ToString(), Protocol.Json)!.Result);
+    }
+}

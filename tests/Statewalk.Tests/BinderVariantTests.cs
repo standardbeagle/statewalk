@@ -62,12 +62,12 @@ public class BinderVariantTests
     private const string NoEffect = """variant "desk-stays-free" expect="open-is-busy" { remove "Job.open" "effect"; }""";
     private const string NoCap = """variant "no-cap" expect="within-limit" { remove "Job.work" "move" from="Open"; add "Job.work" { move from="Open" to="Open" { add "spent" "param.hours" cap=12; }; }; }""";
 
-    private static async Task<ScenarioResult> Test(string variant, IDriver? driver = null, BinderDef? binder = null, Func<string, string>? edit = null)
+    private static async Task<ScenarioResult> Test(string variant, IDriver? driver = null, BinderDef? binder = null, Func<string, string>? edit = null, string[]? ready = null)
     {
         var text = (edit?.Invoke(Desk) ?? Desk) + variant;
         var model = Models.Load(text);
         var test = new VariantTest(model, binder, null, name => ModelLoader.Parse(text, "test.kdl", name));
-        return await test.RunAsync(Assert.Single(test.Cases), driver ?? new ModelFake(model), new RunOptions());
+        return await test.RunAsync(Assert.Single(test.Cases), driver ?? new ModelFake(model), new RunOptions { Ready = ready });
     }
 
     private static Model.Model Right => Models.Load(Desk);
@@ -264,13 +264,38 @@ public class BinderVariantTests
         Assert.Contains("only by its own bound", r.Failure!.Message);
     }
 
+    private static string Vanishing(string t) => t
+        .Replace("state \"Done\" terminal=#true", "state \"Done\" terminal=#true\n state \"Lost\" terminal=#true")
+        .Replace("action \"storm\"", "action \"vanish\" environment=#true {\n move from=\"New\" to=\"Lost\"\n roles \"weather\"\n requires \"desk is Busy\"\n }\n action \"storm\"")
+        + "invariant \"lost-only-while-busy\" \"a is Lost => not (b is New)\"\n";
+
+    private const string VanishesAnyTime = """variant "v" expect="lost-only-while-busy" { remove "Job.vanish" "requires"; }""";
+    private const string Bursts = """variant "v" expect="one-open" { add "Job" { action "burst" environment=#true { move from="New" to="Open"; roles "weather"; }; }; }""";
+
+    [Theory]
+    [InlineData(VanishesAnyTime, "Job.vanish on a")]
+    [InlineData(Bursts, "Job.burst on b")]
+    public async Task A_step_of_the_products_own_that_only_the_variant_has_is_seen_by_a_driver_that_would_report_it(string variant, string step)
+    {
+        var action = step.Split(' ')[0];
+        ReadyTests.Telling Says(params ReadyStep[] ready) => new(new ModelFake(Models.Load(Vanishing(Desk))), _ => [.. ready]);
+        var seen = await Test(variant, Says(), edit: Vanishing, ready: [action]);
+        Assert.True(seen.Outcome == Outcome.Passed, seen.Failure?.Message);
+        Assert.Equal($"seen: the product is not about to take {step}, which the variant has there", seen.Performed[^1]);
+
+        // A driver that does not claim to report it has shown nothing by leaving it out.
+        var unclaimed = await Test(variant, Says(), edit: Vanishing, ready: ["Job.storm"]);
+        Assert.Equal((Outcome.NotChecked, true), (unclaimed.Outcome, unclaimed.Failure!.Message.Contains("(capability 'ready')")));
+
+        // A product that is about to take it is wrong itself.
+        var wrong = await Test(variant, Says(new ReadyStep("Job", action[4..], step[^1..])), edit: Vanishing, ready: [action]);
+        Assert.Equal((Outcome.Failed, "extra-step"), (wrong.Outcome, wrong.Failure!.Kind));
+    }
+
     [Fact]
     public async Task What_the_world_does_is_nothing_the_product_refuses()
     {
-        var r = await Test("""variant "v" expect="lost-only-while-busy" { remove "Job.vanish" "requires"; }""", edit: t => t
-            .Replace("state \"Done\" terminal=#true", "state \"Done\" terminal=#true\n state \"Lost\" terminal=#true")
-            .Replace("action \"storm\"", "action \"vanish\" environment=#true {\n move from=\"New\" to=\"Lost\"\n roles \"weather\"\n requires \"desk is Busy\"\n }\n action \"storm\"")
-            + "invariant \"lost-only-while-busy\" \"a is Lost => not (b is New)\"\n");
+        var r = await Test(VanishesAnyTime, edit: Vanishing);
         Assert.Equal(Outcome.NotChecked, r.Outcome);
         Assert.Contains("the model forbids vanish on a as sky there, and what the world does cannot be refused", r.Failure!.Message);
     }

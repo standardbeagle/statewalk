@@ -6,15 +6,16 @@ namespace Statewalk.Driver;
 
 /// <summary>
 /// The driver protocol (version 1): one JSON object per line over the driver's stdin and stdout.
-/// Requests carry <c>id</c> and <c>op</c> (hello, reset, perform, advance, observe, save, restore, bye); each reply echoes the
+/// Requests carry <c>id</c> and <c>op</c> (hello, reset, perform, advance, observe, ready, save, restore, bye); each reply echoes the
 /// id and carries <c>result</c>. <c>advance</c> is an environment step that is time passing (the model's
 /// <c>clock</c>): the driver moves the system's clock by <c>clockBy</c> or to <c>clockTo</c> and answers once
 /// the product has acted on it. It is sent only to a driver whose hello lists the <c>clock</c> capability.
 /// <c>save</c> and <c>restore</c> are sent only to a driver whose hello lists the <c>checkpoint</c> capability.
 /// An <c>observe</c> with <c>all</c> looks at several instances at once, and is sent only to a driver whose hello lists <c>observe-all</c>.
+/// <c>ready</c> asks which of its own steps the product is about to take, and is sent only to a driver whose hello lists <c>ready</c>.
 /// A reset may answer <c>unsupported</c> when the build cannot set up the fixture: its scenarios are not checked.
 /// <list type="bullet">
-/// <item><c>ok</c> for hello, reset, save (with the <c>checkpoint</c>), restore and observe (observe adds <c>state</c> and the instance's data as
+/// <item><c>ok</c> for hello, reset, save (with the <c>checkpoint</c>), restore, ready (with the steps as <c>ready</c>) and observe (observe adds <c>state</c> and the instance's data as
 /// <c>fields</c>: a field it leaves out is not checked, and may add a second reading taken inside the product as
 /// <c>probe</c>, which is compared with the first and never decides the verdict);</item>
 /// <item><c>done</c>: the product performed the action; its <c>fields</c> carry the values the model
@@ -77,6 +78,16 @@ public sealed record Request
 
 /// <summary>One of the instances an observe looks at, with what its binder needs for it.</summary>
 public sealed record Look(string Machine, string Instance, Dictionary<string, JsonNode>? Given = null);
+
+/// <summary>
+/// A step the product is about to take by itself, in the model's words: a thread that stands before it, a job whose turn has come.
+/// Leave out the instance or an argument that is not known. A step the model has no name for gets a name of the driver's.
+/// </summary>
+public sealed record ReadyStep(string Machine, string Action, string? Instance = null, Dictionary<string, string>? Args = null)
+{
+    public override string ToString() =>
+        $"{Machine}.{Action}{(Instance == null ? "" : $" on {Instance}")}{(Args is not { Count: > 0 } ? "" : " with " + string.Join(", ", Args.Select(a => $"{a.Key}={a.Value}")))}";
+}
 
 /// <summary>
 /// What an instance looks like inside the product: the second reading of an observe. Leave out what was not read. A state
@@ -160,6 +171,13 @@ public sealed record Reply
     public string? Driver { get; init; }
     public List<string>? Adapters { get; init; }
     public List<string>? Capabilities { get; init; }
+    /// <summary>On ready: every step of its own the product is about to take, as far as the driver can tell; empty when there is none.</summary>
+    public List<ReadyStep>? Ready { get; init; }
+    /// <summary>
+    /// On hello, from a driver with the <c>ready</c> capability: the actions (<c>Machine.action</c>) it never leaves out of <see cref="Ready"/> when the
+    /// product is about to take them, so that their absence means something. It may name actions the model does not have.
+    /// </summary>
+    public List<string>? ReadyActions { get; init; }
     /// <summary>On hello, from a driver with the <c>checkpoint</c> capability: the format its data is in now, such as the last migration. Data of another format is not restored.</summary>
     public string? DataFormat { get; init; }
     /// <summary>On save: the product's data, or what the driver finds it by. Only a restore reads it.</summary>

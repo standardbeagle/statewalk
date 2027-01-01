@@ -450,6 +450,11 @@ public sealed record Model(
     /// <summary>Whether a rule of that name can break: an invariant, or what must come true in the end.</summary>
     public bool HasRule(string name) => Invariants.Any(i => i.Name == name) || Eventually.Any(e => e.Name == name);
 
+    private Model? _whole;
+
+    /// <summary>The model with all its actions, when this is the part of it that one binder performs; else itself.</summary>
+    internal Model Whole { get => _whole ?? this; init => _whole = value; }
+
     // Made when first asked for. The workers of a run share the model, so whoever comes first, all get the one that was kept.
     private Dictionary<string, int>? _instanceIndex;
     private Dictionary<(string, string), int>? _slotIndex;

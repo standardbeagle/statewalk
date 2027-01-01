@@ -59,6 +59,11 @@ public sealed class MessageQueue : IQueue
     /// <summary>Whether letters lie in the queue's post that its thread has not read.</summary>
     public bool HasPost => _post.Letters.Count > 0;
 
+    private Books AfterPost(Books books) => _post.Letters.Aggregate(books, (b, letter) => b.After(letter));
+
+    /// <summary>What the queue delivers next, and to whom, once it has read its post; null when it has nothing to deliver.</summary>
+    public (Item Item, Consumer To)? NextDelivery => AfterPost(_books).Next();
+
     /// <summary>
     /// The books as they are once the letters in the post are read. The queue is busy unless its thread waits for a letter, and has not
     /// written in the books while we looked.
@@ -66,7 +71,7 @@ public sealed class MessageQueue : IQueue
     public QueueView Look()
     {
         var now = _books;
-        var books = _post.Letters.Aggregate(now, (b, letter) => b.After(letter));
+        var books = AfterPost(now);
         var busy = _post.Waiting == 0 || !ReferenceEquals(now, _books);
         return new([.. books.Line], [.. books.Out.Keys], _room.Waiting + books.Asking.Count(), busy);
     }

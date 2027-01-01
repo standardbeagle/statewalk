@@ -120,6 +120,9 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
     /// <summary>The parts whose hello lists <c>observe-all</c>. The others are asked for one instance at a time, whatever the configuration as a whole can.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<IDriver, bool> _looksAtAll = [];
 
+    /// <summary>The parts whose hello lists <c>ready</c>: the others have nothing to say of it.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<IDriver, bool> _saysReady = [];
+
     public ConfiguredDriver(BinderDef binder, Model.Model model, Func<BinderDef, IDriver> start)
     {
         (_binder, _model) = (binder, model);
@@ -149,6 +152,7 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
                     Driver = string.Join(" + ", hellos.Select(h => $"{h.p.Use.Binder.Name}: {h.Reply.Driver ?? "?"}")),
                     Adapters = [.. hellos.SelectMany(h => h.Reply.Adapters ?? []).Distinct()],
                     Capabilities = [.. hellos.SelectMany(h => h.Reply.Capabilities ?? []).Distinct()],
+                    ReadyActions = _saysReady.IsEmpty ? null : [.. hellos.Where(h => h.Reply.Can("ready")).SelectMany(h => h.Reply.ReadyActions ?? []).Distinct()],
                 };
             case "reset":
                 _held.Clear();
@@ -176,6 +180,16 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
                 return new Reply { Result = "ok", All = [.. looks.Select(l => seen[l])] };
             case "observe":
                 return await AskAsync(_parts.First(p => p.Use.Binder.CanObserve(request.Machine!)), request, ct);
+            case "ready":
+                var ready = new List<ReadyStep>();
+                foreach (var p in _parts.Where(p => _saysReady.ContainsKey(p.Driver)))
+                {
+                    var reply = await SendAsync(p, request, ct);
+                    if (!reply.Is("ok")) return reply;
+                    if (reply.Ready == null) return Reply.Fault($"binder '{p.Use.Binder.Name}': the answer to ready has no list of steps");
+                    ready.AddRange(reply.Ready);
+                }
+                return new Reply { Result = "ok", Ready = ready };
             default:
                 var all = await Task.WhenAll(_parts.Select(p => SendAsync(p, request, ct)));
                 return all.FirstOrDefault(r => !r.Is("ok")) ?? all[0];
@@ -258,6 +272,7 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
     {
         var reply = await part.Driver.SendAsync(request, ct);
         if (request.Op == "hello" && reply.Can("observe-all")) _looksAtAll[part.Driver] = true;
+        if (request.Op == "hello" && reply.Can("ready")) _saysReady[part.Driver] = true;
         return reply.Is("fault") ? reply with { Message = $"binder '{part.Use.Binder.Name}': {reply.Message}" } : reply;
     }
 

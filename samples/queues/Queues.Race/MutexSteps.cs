@@ -13,7 +13,29 @@ sealed class MutexSteps(Fault fault) : Steps
 
     protected override string Name => $"mutex-steps{(fault == Fault.None ? "" : $" with {fault}")}";
 
-    protected override string[] Points => ["mutex.outside", "mutex.locked", "mutex.looked", "mutex.wrote", "mutex.took", "mutex.unlocked", "mutex.leaving", "mutex.asleep"];
+    protected override string[] Points => ["mutex.outside", "mutex.locked", "mutex.looked", "mutex.wrote", "mutex.took", "mutex.unlocked", "mutex.leaving", "mutex.asleep",
+        "mutex.early.outside", "mutex.early.looked", "mutex.early.locked"];
+
+    // Not what comes after a look with the lock: that hangs on what the thread saw, which the queue does not say.
+    protected override string[] ReadyActions =>
+        [.. new[] { "lock", "look", "release", "wake", "join" }.SelectMany(a => new[] { $"Producer.{a}", $"Consumer.{a}" })];
+
+    protected override IEnumerable<ReadyStep> Ready()
+    {
+        foreach (var party in s_parties)
+        {
+            var next = Seams.ParkedAt(party) switch
+            {
+                "mutex.outside" or "mutex.early.looked" => "lock",
+                "mutex.locked" or "mutex.early.outside" => "look",
+                "mutex.wrote" or "mutex.took" => "release",
+                "mutex.unlocked" => "wake",
+                "mutex.leaving" => "join",
+                _ => null,
+            };
+            if (next != null) yield return new(Items.Of.ContainsKey(party) ? "Producer" : "Consumer", next, party);
+        }
+    }
 
     protected override async Task StartAsync(CancellationToken stop)
     {
@@ -43,9 +65,9 @@ sealed class MutexSteps(Fault fault) : Steps
         // The last point it passed: one that waits for the lock is still outside, and one that sleeps is asleep, held there or not.
         var state = HasEnded(r.Instance!) ? "Done" : Probed("at", r.Instance!)!.GetValue<string>() switch
         {
-            "mutex.outside" => "Outside",
-            "mutex.locked" => "Locked",
-            "mutex.looked" => "Looked",
+            "mutex.outside" or "mutex.early.outside" => "Outside",
+            "mutex.locked" or "mutex.early.locked" => "Locked",
+            "mutex.looked" or "mutex.early.looked" => "Looked",
             "mutex.wrote" => "Wrote",
             "mutex.took" => "Took",
             "mutex.unlocked" => "Unlocked",
