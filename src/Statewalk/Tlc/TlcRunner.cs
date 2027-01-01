@@ -96,7 +96,7 @@ public static class TlcRunner
         var together = ReferenceEquals(inTheEnd, model);
         if (rules.Count == 0 || together && first.Findings.Count == 0) return first with { NotJudged = first.Completed ? [] : [.. rules.Select(TlaExport.PropertyName)] };
         if (together && rules is [var only] && first.Findings is [{ Kind: "eventually" } broken]) return first with { Findings = [broken with { Rule = TlaExport.PropertyName(only) }] };
-        // TLC stops at the first thing that breaks, and not every release of it says which property that was. Each rule by itself has its own answer.
+        // TLC stops at the first thing that breaks, and a trace is not always of one named property. Each rule by itself has its own answer.
         var findings = first.Findings.Where(f => f.Kind != "eventually").ToList();
         var notJudged = new List<string>();
         foreach (var rule in rules)
@@ -170,7 +170,7 @@ public static class TlcRunner
 
     private static readonly Regex StatesLine = new(@"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found", RegexOptions.Compiled);
     private static readonly Regex StateHeader = new(@"^State (\d+): (.*)$", RegexOptions.Compiled);
-    private static readonly Regex TemporalLine = new(@"^Error: Temporal propert(?:y (\S+) was|ies were) violated", RegexOptions.Compiled);
+    private static readonly Regex TemporalLine = new(@"^Error: Temporal propert(?:y (\S+) was|ies (?:.+ )?were) violated", RegexOptions.Compiled);
     private static readonly Regex BackLine = new(@"^(?:State \d+: Stuttering|Back to state (\d+))", RegexOptions.Compiled);
     private static readonly Regex Assign = new(@"^(?:/\\ )?(\w+) = (.*)$", RegexOptions.Compiled);
 
@@ -217,7 +217,7 @@ public static class TlcRunner
                 rule = "NoDeadlock";
                 continue;
             }
-            // One release names the property, another says only that there is one.
+            // One release names the property, or all that break, with one trace for them; another says only that there is one.
             var property = TemporalLine.Match(line);
             if (property.Success)
             {

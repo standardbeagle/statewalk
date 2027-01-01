@@ -189,6 +189,10 @@ public sealed class FairnessTests : IDisposable
     public async Task Every_rule_that_breaks_is_named()
     {
         if (NoTlc) return;
+        var two = await TlcRunner.RunAsync(Models.Load(Lease() + "eventually \"is-let-go\" \"lease is Free and w1 is Idle\""), _dir);
+        Assert.Equal(["Ev_is_released", "Ev_is_let_go"], two.Findings.Select(f => f.Rule));
+        Assert.Empty(two.NotJudged);
+
         var m = Models.Load(Lease() + "eventually \"comes-to-rest\" \"w1 is Idle\"\neventually \"is-let-go\" \"lease is Free or w1 is Asking and w1 is Idle\"\ninvariant \"is-held\" \"lease is Held\"");
         var expected = ModelCheck.Of(m).Violations.Select(v => v.Rule).ToList();
         Assert.Equal(["is-held", "is-released", "is-let-go"], expected);
@@ -213,6 +217,7 @@ public sealed class FairnessTests : IDisposable
 
     [Theory]
     [InlineData("Error: Temporal property Ev_is_released was violated.", "Back to state 1: <give_up_w1 line 9, col 5 to line 10, col 30 of module leases>", "Ev_is_released", 1)]
+    [InlineData("Error: Temporal properties Ev_is_released and Ev_rest were violated.", "State 3: Stuttering", "", 0)]
     [InlineData("Error: Temporal properties were violated.", "State 3: Stuttering", "", 0)]
     public void A_temporal_trace_is_read_with_how_it_goes_on(string error, string end, string rule, int backTo)
     {
