@@ -26,7 +26,15 @@ abstract class Steps : IDriverHandler
 
     protected abstract string[] Points { get; }
 
-    public Reply Hello(Request request) => new() { Result = "ok", Driver = Name, Adapters = ["pause-points"] };
+    public Reply Hello(Request request) => new() { Result = "ok", Driver = Name, Adapters = ["pause-points"], Capabilities = ["ready"], ReadyActions = [.. ReadyActions] };
+
+    /// <summary>The actions <see cref="Ready"/> never leaves out. One the model does not have may be among them.</summary>
+    protected abstract string[] ReadyActions { get; }
+
+    /// <summary>The steps the queue and its parties are about to take, read from where each of them stands.</summary>
+    protected abstract IEnumerable<ReadyStep> Ready();
+
+    public Task<Reply> ReadyAsync(Request request, CancellationToken ct) => Task.FromResult(DriverHost.Ok() with { Ready = [.. Ready()] });
 
     /// <summary>Makes a new queue and starts its parties.</summary>
     protected abstract Task StartAsync(CancellationToken stop);
