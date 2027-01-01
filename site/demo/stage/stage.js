@@ -49,6 +49,32 @@ window.stage = {
 
 	unlight() { for (const l of $('#file .code div').children) l.classList.remove('hl', 'dim'); $('#file .code div').style.transform = ''; },
 
+	/** Tests somebody wrote by hand: [what it tests, its name]. They pile up one by one with `test`. */
+	tests(rows) { $('#tests').innerHTML = rows.map(([a, b]) => `<div class="card"><span>${esc(a)}</span><small>${esc(b)}</small></div>`).join(''); },
+	test: (i) => $('#tests').children[i].classList.add('in'),
+
+	/** The model's own states and moves as boxes and arrows; `at` places each state on a grid of 3 columns and 2 rows. */
+	diagram(moves, at) {
+		const W = 150, H = 66, mid = ([c, r]) => [175 + c * 262, 60 + r * 220], id = (m) => `${m.from}-${m.to}`;
+		const edge = ([x, y], [tx, ty]) => { const k = Math.min(W / 2 / Math.abs(tx - x || 1e-9), H / 2 / Math.abs(ty - y || 1e-9)); return [x + (tx - x) * k, y + (ty - y) * k]; };
+		const arrow = (m) => {
+			const to = mid(at[m.to]), from = at[m.from] ? mid(at[m.from]) : [4, to[1]], [x, y] = at[m.from] ? edge(from, to) : from, [ex, ey] = edge(to, from);
+			const flat = Math.abs(ey - y) < 1, lx = (x + ex) / 2, ly = (y + ey) / 2;
+			return `<g class="move" data-id="${id(m)}"><line x1="${x}" y1="${y}" x2="${ex}" y2="${ey}" marker-end="url(#tip)"/><text x="${lx + (flat ? 0 : 14)}" y="${ly - (flat ? 12 : x === ex ? -6 : 8)}" text-anchor="${flat ? 'middle' : 'start'}">${esc(m.action)}</text></g>`;
+		};
+		$('#diagram').innerHTML = `<svg viewBox="0 0 800 330"><defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z"/></marker></defs>${moves.map(arrow).join('')}${Object.entries(at).map(([name, p]) => { const [x, y] = mid(p); return `<g class="state" data-id="${name}"><rect x="${x - W / 2}" y="${y - H / 2}" width="${W}" height="${H}" rx="12"/><text x="${x}" y="${y + 9}" text-anchor="middle">${esc(name)}</text></g>`; }).join('')}</svg>`;
+	},
+	/** Shows states and moves by their name (`Draft`, `Draft-Submitted`); without a name, all of them. */
+	draw(...ids) { for (const g of document.querySelectorAll('#diagram g')) if (g.dataset.id && (!ids.length || ids.includes(g.dataset.id))) g.classList.add('in'); },
+
+	/** Threads side by side, one step to a row: [thread, what it does]. `turn` lets the next step happen, `rest` says how it ends. */
+	threads(names, steps) {
+		$('#threads .names').innerHTML = names.map((n) => `<b>${esc(n)}</b>`).join(''); $('#threads p').textContent = ''; $('#threads p').className = '';
+		$('#threads ol').innerHTML = steps.map(([who, what]) => `<li class="t${who}">${esc(what)}</li>`).join('');
+	},
+	turn(i) { [...$('#threads ol').children].forEach((l, k) => { l.classList.toggle('in', k <= i); l.classList.toggle('now', k === i); }); },
+	rest(text, look) { $('#threads p').textContent = text; $('#threads p').className = `in ${look}`; },
+
 	/** Panels: [name, state, what is said below]. `level` changes one of them: its state, its line, and 'good', 'off' or ''. */
 	levels(rows) { $('#levels').innerHTML = rows.map(([a, b = '', c = '']) => `<div class="level"><span>${esc(a)}</span><b>${esc(b)}</b><small>${esc(c)}</small></div>`).join(''); },
 	level(i, { state, line, look } = {}) {

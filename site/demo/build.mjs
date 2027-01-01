@@ -1,6 +1,8 @@
 // node build.mjs <film> <wide|tall>   ->   out/<film>-<size>/demo.json, the spec agnt's demo engine records.
 // Both sizes say the same lines and use the same scene; only the frame differs, and stage.css lays the picture out for it.
+import { once } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,8 +11,11 @@ const [name, size] = process.argv.slice(2);
 const film = JSON.parse(fs.readFileSync(path.join(here, 'films', `${name}.json`), 'utf8'));
 const viewport = { wide: { width: 1920, height: 1080 }, tall: { width: 1080, height: 1350 } }[size];
 if (!viewport) throw new Error('the size is wide or tall');
-// A port for each film and size: two takes on one machine must not show each other's stage.
-const films = fs.readdirSync(path.join(here, 'films')).sort(), port = 8393 + 2 * films.indexOf(`${name}.json`) + (size === 'tall'), url = `http://127.0.0.1:${port}/`;
+// A port nobody uses now: a take must not show the stage of another one on the same machine.
+const probe = net.createServer().listen(0, '127.0.0.1');
+await once(probe, 'listening');
+const { port } = probe.address(), url = `http://127.0.0.1:${port}/`;
+probe.close();
 
 const spec = {
 	name: `statewalk-${name}-${size}`, viewport, uiZoom: 1.5, fps: 30, captionBand: 100, capture: { scale: 1, slow: 1.5 },

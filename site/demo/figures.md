@@ -31,6 +31,23 @@ Sample `samples/sign-in/sign-in.kdl`, commit `0749f0e`. Only the model is checke
 | if the rule had not noticed, the check would have failed | `docs/cli.md`, "Variants": the exit code is 1 when a rule a variant's `expect` names does not break |
 | with the lock, the third wrong password locks the account | the same run: the model itself passes with the rule `wrong == 3 => lock != none` in every state it reaches |
 
+## One model. Classes, API, page. (`one-model`)
+
+Samples `samples/order` (with `binders.kdl`) and `samples/queues`, commit `0749f0e`. Both faults are built into the samples and switched on for the
+film, which says that they are planted. The order sample's page is a few objects in memory, not a browser. The test names in the first
+scene are made up.
+
+| Figure | Run |
+|---|---|
+| the model is a 57-line text file | `wc -l samples/order/order.kdl` |
+| the state diagram | drawn from the `move` lines of `order.kdl` |
+| 140 tests at the classes, the same 140 at the API, 25 at the page | `statewalk run samples/order/order.kdl --binders samples/order/binders.kdl`, exit code 0: the `scenarios:` line of each level. `docs/cli.md`, "Levels", says what each level is asked for |
+| classes and API pass, only the page still says Submitted | the same with `ORDER_BUG=stale-page`, exit code 1: `level classes PASS`, `level api PASS`, `level ui FAIL ... (the observed state differs from the model after approve on o1 as max)`, and the last line, which the film shows |
+| just the classes, or one page | `docs/cli.md`, "Levels" (`--binder NAME`) and "Pages" (`--page NAME`) |
+| the race: nine steps, a thread sleeps beside a waiting item | `statewalk check samples/queues/mutex.kdl --variants`: the shortest path of `lost-wake-up` to `nobody-sleeps-beside-an-item` |
+| the nine steps fail in real code every time | `statewalk run samples/queues/mutex.kdl samples/queues/faults/lost-wake-up.feature --variant lost-wake-up --driver "dotnet samples/queues/Queues.Race/bin/Release/net10.0/Queues.Race.dll mutex LostWakeUp"`, exit code 1, 20 times out of 20 |
+| with the bug fixed, the queue's tests all pass | `statewalk gen samples/queues/mutex.kdl`, then `statewalk run` on those paths with the same driver without `LostWakeUp`: `199 scenarios: 199 passed`, five times out of five. The nine steps themselves cannot happen in the right code, so the film does not say that they pass |
+
 ## Your first model (`start/first-model`)
 
 Sample `samples/post`, commit `ed04d55`, statewalk 1.10.0, Python 3.

@@ -1,0 +1,128 @@
+{
+	"address": "dev.standardbeagle.com/statewalk/one-model",
+	"figures": {
+		"lines": 57,
+		"actions": 6,
+		"classes": 140,
+		"api": 140,
+		"ui": 25,
+		"turns": 9,
+		"queue": 199
+	},
+	"lines": [
+		{
+			"id": "n1",
+			"text": "Say you're building a purchase order and need to test it. You read the spec and work out the tests by hand: one for the button, a few for the classes, and more for the API."
+		},
+		{
+			"id": "n2",
+			"text": "But your docs often have a state diagram already, and it says what can happen."
+		},
+		{
+			"id": "n3",
+			"text": "So you write those states and arrows down in a short text file, along with who can do what. That 57-line file is the model, <#0.2#> and statewalk works out the tests from it. <#0.3#> One test drafts an order and checks that it's in Draft, submits it and checks for Submitted, and then approves it and checks for Approved."
+		},
+		{
+			"id": "n4",
+			"text": "To connect your app, you write one small program called a driver. <#0.2#> It performs an action, say approve, and tells statewalk what state the order's in now. And statewalk starts that same program, once for each layer: the classes, the API, and the page."
+		},
+		{
+			"id": "n5",
+			"text": "In this sample, one command runs 140 tests on the classes and the very same 140 on the API. <#0.2#> The page only needs 25, because it checks every move once and the refusals a person can see there. <#0.3#> So you know the back end and the front end are checked against the same model."
+		},
+		{
+			"id": "n6",
+			"text": "We planted a bug in the page on purpose: the order gets approved, yet the page still shows Submitted. The classes pass, the API passes, <#0.2#> and statewalk points right at the page. Now you know where to look."
+		},
+		{
+			"id": "n7",
+			"text": "And you don't have to run all three layers every time. <#0.2#> When you're working on the classes, you can run just the classes, and if you're only editing one page, you can run just that page."
+		},
+		{
+			"id": "n8",
+			"text": "Some bugs depend on which of two threads gets there first. We planted one in a queue, which gets a small model of its own. <#0.2#> One thread is about to fall asleep, and just before it does, another puts an item in and wakes whoever's asleep. <#0.2#> Nobody's asleep yet, so that first thread falls asleep with the item sitting right there. <#0.3#> statewalk finds the nine steps that lead there, plays them on the real code, and the queue fails every time. <#0.2#> Then you fix the bug, and the tests statewalk makes from the queue's model all pass."
+		},
+		{
+			"id": "n9",
+			"text": "You don't need to start with a queue race, though. The model and the small program are already in the purchase order sample, so it's ready to run."
+		},
+		{
+			"id": "end",
+			"text": "Start with just its classes and see what it does."
+		}
+	],
+	"screen": {
+		"hook": "One short file *tests your classes, API, and page.*",
+		"file": "You write 57 lines. *statewalk works out the tests.*",
+		"run": "Same tests: *classes 140, API 140, page 25.*",
+		"result": "Planted bug: order approved, *page still says Submitted.*",
+		"part": "Run *just the classes,* or *just one page.*",
+		"race": "Planted queue race: *replaying 9 steps fails every time.*",
+		"tests": [
+			[
+				"button",
+				"test_submit_button_sends_order"
+			],
+			[
+				"button",
+				"test_approve_button_updates_status"
+			],
+			[
+				"class",
+				"test_submit_moves_draft_to_submitted"
+			],
+			[
+				"class",
+				"test_approve_blocks_draft_order"
+			],
+			[
+				"class",
+				"test_revise_reopens_rejected_order"
+			],
+			[
+				"API",
+				"test_post_submit_returns_submitted"
+			],
+			[
+				"API",
+				"test_post_approve_rejects_draft"
+			],
+			[
+				"API",
+				"test_post_cancel_marks_cancelled"
+			]
+		],
+		"driver": "small program you write",
+		"walked": "compared at every step",
+		"sequence": "steps in one test",
+		"classes": "--binders binders.kdl --binder classes",
+		"page": "--binders binders.kdl --page my-order",
+		"threads": [
+			"Waiting thread",
+			"Adding thread"
+		],
+		"turns": {
+			"c lock": "takes the lock",
+			"c look": "finds the queue empty",
+			"c sleep": "releases lock, not sleeping yet",
+			"a lock": "takes the lock",
+			"a look": "finds room in the queue",
+			"a write": "puts the item in",
+			"a release": "releases the lock",
+			"a wake": "wakes the sleepers",
+			"c join": "joins the sleepers, too late"
+		},
+		"rest": "Item waits, and the thread sleeps beside it",
+		"diagram": "The state diagram already shows *what can happen.*",
+		"connect": "One small program *connects statewalk to your app.*",
+		"all": "--binders binders.kdl",
+		"mended": "mutex.kdl",
+		"first": "Try the purchase order *classes first.*",
+		"fixed": "Fix the race, *and all 199 tests pass.*"
+	},
+	"card": {
+		"title": "statewalk checks classes, API, and page against one model",
+		"sub": "Start with just the purchase order classes.",
+		"seconds": 4
+	}
+}

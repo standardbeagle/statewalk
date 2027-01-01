@@ -51,10 +51,36 @@ const runs = {
 		const from = text.findIndex((l) => l.startsWith('variant "never-locks"'));
 		return { figures: { wrong: steps.length, variantLines: text.indexOf('}', from) - from + 1 }, model: text, result: [out[at], out[at + 1].trim()] };
 	},
+	'one-model'() {
+		const model = 'samples/order/order.kdl', args = ['run', model, '--binders', 'samples/order/binders.kdl'];
+		const levels = (o) => Object.fromEntries([...o.matchAll(/^level (\w+) +(\w+) +transitions (\d+)\/(\d+)(?:.*pairs (\d+)\/\d+)?/gm)].map((m) => [m[1], { result: m[2], moves: Number(m[4]), ...(m[5] && { pairs: Number(m[5]) }) }]));
+		const whole = run(args), right = levels(whole), planted = run(args, { exit: 1, env: { ORDER_BUG: 'stale-page' } }), wrong = levels(planted);
+		assert.deepEqual(Object.values(right).map((l) => l.result), ['PASS', 'PASS', 'PASS']);
+		assert.deepEqual(Object.values(wrong).map((l) => l.result), ['PASS', 'PASS', 'FAIL']);
+		const last = planted.trimEnd().split('\n').at(-1);
+		assert.equal(last, 'the product first differs from the model at level ui; it agrees at classes and api');
+		assert(/^level ui +FAIL.*\(the observed state differs from the model after approve on o1 as max\)$/m.test(planted));
+		// The state diagram the film draws: the model's own moves.
+		const text = lines(model), moves = []; let action;
+		for (const l of text) { action = l.match(/^\s+action "(.+?)"/)?.[1] ?? action; const m = l.match(/^\s+move from="(.+?)" to="(.+?)"/); if (m) moves.push({ action, from: m[1], to: m[2] }); }
+		// The race: the way the model finds, and the same steps in the queue's own code.
+		const race = 'samples/queues/mutex.kdl', found = run(['check', race, '--variants', '--out', path.join(out, 'checked')]).split('\n');
+		const at = found.indexOf('variant lost-wake-up: breaks nobody-sleeps-beside-an-item, as expected'); assert(at > 0, 'the lost wake-up no longer breaks its rule');
+		const turns = found[at + 1].trim().replace('shortest path: init → ', '').split(' → ').map((s) => s.split(' on '));
+		const inside = (fault) => `dotnet samples/queues/Queues.Race/bin/Release/net10.0/Queues.Race.dll mutex${fault}`;
+		const real = run(['run', race, 'samples/queues/faults/lost-wake-up.feature', '--variant', 'lost-wake-up', '--driver', inside(' LostWakeUp')], { exit: 1 });
+		assert(real.includes(`smallest path that fails`) && real.includes(turns.map(([a, who]) => `${a} on ${who} as scheduler`).join(' → ')), 'the real queue fails in another way than the model');
+		assert(real.includes("invariant 'nobody-sleeps-beside-an-item'") && real.includes("c=Asleep") && real.includes("a1.place='waiting'"));
+		// The queue without the bug: every way its model gives, in the same code.
+		const ways = path.join(out, 'ways'); fs.rmSync(ways, { recursive: true, force: true }); run(['gen', race, '--out', ways]); fs.rmSync(path.join(ways, 'refusals.feature'));
+		const mended = run(['run', race, ways, '--driver', inside('')]).match(/^(\d+) scenarios: \1 passed.*$/m); assert(mended, 'a test fails in the queue without the bug');
+		const tests = Object.fromEntries([...whole.matchAll(/^(\d+) scenarios: /gm)].map((m, i) => [['classes', 'api', 'ui'][i], Number(m[1])]));
+		return { figures: { lines: text.length, actions: text.filter((l) => /^\s+action "/.test(l)).length, ...tests, turns: turns.length, queue: Number(mended[1]) }, mended: mended[0], model: text, moves, race: lines(race), turns, right, wrong, last };
+	},
 };
 
 const { figures, ...data } = runs[name]();
 assert.deepEqual(figures, film.figures, `${name}: a run gives other figures than the film says`);
 const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
-fs.writeFileSync(path.join(out, 'film.json'), JSON.stringify({ name, commit, figures, screen: film.screen, ...data }));
+fs.writeFileSync(path.join(out, 'film.json'), JSON.stringify({ name, commit, figures, screen: film.screen, say: Object.fromEntries(film.lines.map((l) => [l.id, l.text])), ...data }));
 console.log(`${name} at ${commit}:`, figures);
