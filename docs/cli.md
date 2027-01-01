@@ -760,8 +760,15 @@ the action, each as the text the driver is sent. `expect` is `done`, `refused` o
 failure did not come back (`shortestPath` is then the path the run took), when the scenario is no `fail`, in a run of a page, and with `--no-confirm` or `--shrink-limit 0`.
 
 `reproduced` is `null` when nothing was replayed (`--no-confirm`), else a sentence: whether the path from a fresh reset fails the same way, and
-what ended the search if it was not through. With `--shrink-limit 0` and in a run of a page, `shortestPath` is the model's shortest path to the failing step, or, for a data
-failure, the path the run took (data depends on the values used), and `reproduced` reads `the run took this path`.
+what ended the search if it was not through. With `--shrink-limit 0` and in a run of a page, `shortestPath` is the model's shortest path to the failing step, without
+parameters, when replaying it fails the same way. Otherwise it is the path the run took, with its parameters, and `reproduced` begins with `the run took this path`:
+
+- for a data failure, which is not replayed, since data depends on the values used;
+- when the run already took the shortest steps, so that there is nothing to replay;
+- when the replay passed, failed differently or could not finish, or the attempt is only forbidden for a value the run sent. `reproduced` then goes on with which it was, as in
+  `the run took this path; not reproduced: the model's shortest path passed`.
+
+With `--no-confirm` and a failure that is not about data, it is the model's shortest path, which nobody tried.
 
 #### `coverage` (also written by `--coverage FILE`)
 
