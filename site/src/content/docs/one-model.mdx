@@ -1,0 +1,45 @@
+---
+title: "One model. Classes, API, page."
+description: "When a purchase order shows the wrong status, one statewalk model checks your classes, API, and page and names the layer that differs."
+---
+
+import Teaser from '../../components/Teaser.astro';
+
+Suppose a purchase order shows the wrong status on the page, and you want to know which layer drifted. From one model, a short file of states and actions, statewalk can run paths across your classes, API, and page. Each path is a short list of actions with the state expected after each step. To try it yourself, start with [your first model](/statewalk/start/first-model/).
+
+<Teaser name="one-model" alt="One model is walked through classes, API and page; classes and API agree with it, and the page differs after an order is approved. Then nine steps show a race in a queue." />
+
+With a fault in the page alone, classes pass, the API passes, and the UI fails.
+
+```text
+the product first differs from the model at level ui; it agrees at classes and api
+```
+
+If your docs already have a state diagram of the order, you write its states and arrows down in the model as a 57-line text file. From that model, statewalk makes 140 tests for the classes, the same 140 for the API, and 25 for the page.
+
+In this sample, the page is a small stand-in made of objects, not a browser. [binders.kdl](https://github.com/standardbeagle/statewalk/blob/main/samples/order/binders.kdl) names the driver, the small program reaching each level, and here statewalk starts it once per level.
+
+Run these from the root of a cloned repo once statewalk is installed (see [your first model](/statewalk/start/first-model/)). Building that driver needs the .NET 10 SDK, not just the runtime.
+
+```bash
+dotnet tool install -g Statewalk
+git clone https://github.com/standardbeagle/statewalk
+cd statewalk
+dotnet build samples/order/Order.Driver
+```
+
+Setting `ORDER_BUG=stale-page` puts the fault in the page alone. Then run [order.kdl](https://github.com/standardbeagle/statewalk/blob/main/samples/order/order.kdl) across all three levels so you know where to look.
+
+```bash
+ORDER_BUG=stale-page statewalk run samples/order/order.kdl --binders samples/order/binders.kdl
+```
+
+On the page, statewalk checks each move once and the refusals a person can see. The classes and API get all the pairs of moves too.
+
+## Finding a queue race
+
+A race needs a small model of its own, `mutex.kdl`, of the steps inside a queue used by several threads. Pause points in the code let statewalk decide which thread goes next. In the planted fault, one thread finds the queue empty and releases the lock, another adds an item and wakes sleepers, and only then does the first fall asleep. Running `statewalk check` finds that lost wake-up in nine steps, and the same steps fail in the real code every time. The whole example, with its commands, is in [samples/queues](https://github.com/standardbeagle/statewalk/tree/main/samples/queues).
+
+## Where to go next
+
+Try [your first model](/statewalk/start/first-model/), or watch [a purchase order](/statewalk/every-order/) and [three wrong passwords](/statewalk/would-it-notice/).
