@@ -106,7 +106,8 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
     private Played? Follow(Scenario s, string name, string feature, out string? why)
     {
         why = s.Steps.Any(x => x is ExpectRefusedStep) ? "a step has to be refused, and the player sends only steps the model allows"
-            : s.Steps.Any(x => x is ExpectWaitingStep) ? "a step has to wait, and the player cannot tell a call that waits" : null;
+            : s.Steps.Any(x => x is ExpectWaitingStep) ? "a step has to wait, and the player cannot tell a call that waits"
+            : s.Steps.Any(x => x is DoStep d && model.MachineOf(d.Instance).ActionNamed(d.Action)?.Browser != null) ? "a browser step needs a browser, and a component's test has none" : null;
         if (why != null) return null;
         var walk = new ScenarioWalk(model);
         walk.GoOnFrom(Blank(walk.Data));

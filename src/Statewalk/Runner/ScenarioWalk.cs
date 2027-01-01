@@ -36,7 +36,7 @@ public sealed class ScenarioWalk(Model.Model model)
             case NavigateStep n:
                 return WayTo(n.Instance, n.State, n.Actor);
             case DoStep d:
-                var action = model.MachineOf(d.Instance).Actions.First(a => a.Name == d.Action);
+                var action = model.MachineOf(d.Instance).ActionNamed(d.Action)!;
                 var step = new Step(model.Bind(action, d.Args, d.Actor) ?? action, d.Instance, d.Actor);
                 return [next switch
                 {
@@ -64,4 +64,7 @@ public sealed class ScenarioWalk(Model.Model model)
 
     /// <summary>Goes on from these values in place of the model's own: what was seen, where it agrees with them.</summary>
     public void GoOnFrom(DataValues data) => Data = data;
+
+    /// <summary>Goes on from a world that was seen, where nothing says that the model's own has to hold.</summary>
+    public void GoOnFrom(World world) => World = world;
 }

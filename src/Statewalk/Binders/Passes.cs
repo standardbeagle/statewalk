@@ -24,6 +24,19 @@ public sealed record Pass(IReadOnlyDictionary<string, string> Cast, int Row, Jso
         if (Data == null) return model;
         var problems = new List<string>();
         string Where(string name) => $"row {Row}: '{name}'";
+        // A browser step that sends has its action's parameters and takes their values; what is wrong with one is told for the action.
+        List<ActionDef> Given(MachineDef m, IReadOnlyList<ActionDef> actions) => [.. actions.Select(a => a with
+        {
+            Params = [.. a.Params.Select(p =>
+            {
+                var name = $"{m.Name}.{a.Browser?.Of ?? a.Name}.{p.Name}";
+                if (!Data.TryGetPropertyValue(name, out var node)) return p;
+                var text = node is JsonValue v && v.TryGetValue(out string? s) ? s : node?.ToJsonString();
+                if (text != null && Params.InDomain(p, text)) return p with { Default = text };
+                if (a.Browser == null) problems.Add($"{Where(name)} is {node?.ToJsonString() ?? "null"}, which the param does not take");
+                return p;
+            })],
+        })];
         var machines = model.Machines.Select(m => m with
         {
             Instances = [.. m.Instances.Select(i =>
@@ -37,17 +50,8 @@ public sealed record Pass(IReadOnlyDictionary<string, string> Cast, int Row, Jso
                     }
                 return i with { Initials = starts };
             })],
-            Actions = [.. m.Actions.Select(a => a with
-            {
-                Params = [.. a.Params.Select(p =>
-                {
-                    if (!Data.TryGetPropertyValue($"{m.Name}.{a.Name}.{p.Name}", out var node)) return p;
-                    var text = node is JsonValue v && v.TryGetValue(out string? s) ? s : node?.ToJsonString();
-                    if (text != null && Params.InDomain(p, text)) return p with { Default = text };
-                    problems.Add($"{Where($"{m.Name}.{a.Name}.{p.Name}")} is {node?.ToJsonString() ?? "null"}, which the param does not take");
-                    return p;
-                })],
-            })],
+            Actions = Given(m, m.Actions),
+            BrowserSteps = Given(m, m.BrowserSteps),
         }).ToList();
         // A name with a dot speaks of the model, so one that fits nothing there is a slip and not the driver's.
         foreach (var name in Data.Select(d => d.Key).Where(k => k.Contains('.')))

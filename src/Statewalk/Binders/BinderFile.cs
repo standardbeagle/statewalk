@@ -37,13 +37,14 @@ public sealed record BinderDef(string Name, string Driver, string? Adapter, IRea
 
     /// <summary>The configuration of these parts. Its adapter is its own name: which moves have a surface is each part's to say (<see cref="Narrow"/>).</summary>
     public static BinderDef Of(string name, IReadOnlyList<PartUse> parts, Model.Model model) =>
-        new(name, "", name, [.. model.Actions.Where(a => parts.Any(p => p.Serves(a))).Select(a => $"{a.Machine}.{a.Name}")], [.. model.Machines.Select(m => m.Name).Where(m => parts.Any(p => p.Binder.CanObserve(m)))]) { Parts = parts };
+        new(name, "", name, [.. model.Actions.Concat(model.BrowserSteps).Where(a => parts.Any(p => p.Serves(a))).Select(a => $"{a.Machine}.{a.Name}")], [.. model.Machines.Select(m => m.Name).Where(m => parts.Any(p => p.Binder.CanObserve(m)))]) { Parts = parts };
 
     /// <summary>A driver for it: its own command, or the drivers of its parts as one.</summary>
     public IDriver Start(Model.Model model, Func<string, string, IDriver> command) =>
         IsConfiguration || HasBinds ? new ConfiguredDriver(IsConfiguration ? this : Of(Name, [new PartUse(this, [])], model), model, b => command(b.Driver, b.Name)) : command(Driver, Name);
 
-    public bool CanPerform(ActionDef a) => !a.Follows && Performs.Any(p => Names(p, a));
+    /// <summary>A browser step is for who works the page (<see cref="Model.Level.Ui"/>), whatever the others name.</summary>
+    public bool CanPerform(ActionDef a) => !a.Follows && (a.Browser == null || IsConfiguration || (Level ?? Name) == Statewalk.Model.Level.Ui) && Performs.Any(p => Names(p, a));
 
     public bool CanObserve(string machine) => Observes.Contains(machine);
 
@@ -51,7 +52,7 @@ public sealed record BinderDef(string Name, string Driver, string? Adapter, IRea
     public Model.Model Narrow(Model.Model model) => model with
     {
         Whole = model.Whole,
-        Machines = [.. model.Machines.Select(m => m with { Actions = [.. m.Actions.Where(a => a.Follows || CanPerform(a)).Select(Surfaced)] })],
+        Machines = [.. model.Machines.Select(m => m with { Actions = [.. m.Actions.Where(a => a.Follows || CanPerform(a)).Select(Surfaced)], BrowserSteps = [.. m.BrowserSteps.Where(CanPerform)] })],
     };
 
     /// <summary>In a configuration a move has a surface when the part that serves the action has one for it.</summary>
@@ -241,7 +242,7 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
                     {
                         if (model.Actions.Any(a => a.Follows && p == $"{a.Machine}.{a.Name}"))
                             problem(c, $"binder '{name}' performs '{p}', which nobody does: it follows by itself (follows=#true)");
-                        else if (model.Actions.Any(a => BinderDef.Names(p, a))) performs.Add(p);
+                        else if (model.Actions.Concat(model.BrowserSteps).Any(a => BinderDef.Names(p, a))) performs.Add(p);
                         else problem(c, $"binder '{name}' performs '{p}', which names no action of the model (Machine.action or Machine.*)");
                     }
                     break;
@@ -318,8 +319,8 @@ public sealed record BinderFile(IReadOnlyList<BinderDef> Binders, IReadOnlyList<
             if (c.Name != "use" || args.Count == 0 || c.Props.Count > 0 || c.Children.Count > 0) problem(c, $"configuration '{name}': it holds use \"binder\" and the actions it serves there, if not all, not '{KdlWriter.Line(c)}'");
             else if (binders.FirstOrDefault(b => b.Name == args[0]) is not { } binder) problem(c, $"configuration '{name}' uses '{args[0]}', which is no binder of this file");
             else if (parts.Any(p => p.Binder == binder)) problem(c, $"configuration '{name}' uses '{args[0]}' twice");
-            else if (args.Skip(1).FirstOrDefault(p => !model.Actions.Any(a => BinderDef.Names(p, a) && binder.CanPerform(a))) is { } odd) problem(c, $"configuration '{name}': binder '{args[0]}' performs no '{odd}'");
-            else if (args.Skip(1).FirstOrDefault(p => model.Actions.Where(a => BinderDef.Names(p, a) && binder.CanPerform(a)).All(a => parts.Any(x => x.Serves(a)))) is { } late)
+            else if (args.Skip(1).FirstOrDefault(p => !model.Actions.Concat(model.BrowserSteps).Any(a => BinderDef.Names(p, a) && binder.CanPerform(a))) is { } odd) problem(c, $"configuration '{name}': binder '{args[0]}' performs no '{odd}'");
+            else if (args.Skip(1).FirstOrDefault(p => model.Actions.Concat(model.BrowserSteps).Where(a => BinderDef.Names(p, a) && binder.CanPerform(a)).All(a => parts.Any(x => x.Serves(a)))) is { } late)
                 problem(c, $"configuration '{name}': '{late}' never gets to binder '{args[0]}', since a binder before it serves that; put this use first");
             else parts.Add(new PartUse(binder, [.. args.Skip(1)]));
         }

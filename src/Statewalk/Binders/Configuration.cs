@@ -196,7 +196,7 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
         }
     }
 
-    private ActionDef ActionOf(Request request) => _model.Machine(request.Machine!).Actions.First(a => a.Name == request.Action);
+    private ActionDef ActionOf(Request request) => _model.Machine(request.Machine!).ActionNamed(request.Action!)!;
 
     /// <summary>One part, asked whatever the others serve, with the values all of them gave. What it saves holds those of the records, and what it restores brings them back.</summary>
     public IDriver Through(BinderDef binder) => new OnePart(this, _parts.First(p => p.Use.Binder == binder));

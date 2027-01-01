@@ -43,8 +43,13 @@ public static class ContractView
             var machineInvariants = model.Invariants.Where(i => i.Machine == m.Name).ToList();
             foreach (var inv in machineInvariants) sb.AppendLine($"  rule {inv.Name}: {inv.Text}");
             sb.AppendLine("  actions:");
-            foreach (var a in m.Actions)
+            foreach (var a in m.Actions.Concat(m.BrowserSteps))
             {
+                if (a.Browser is { } b)
+                {
+                    sb.AppendLine($"    {a.Name} [browser step]: {(b.Of == null ? string.Join("; ", a.Moves.Select(mv => $"in {mv.From}{(mv.Keeps.Count > 0 ? $", keeps {string.Join(", ", mv.Keeps)}" : "")}")) : b.Step == BrowserSteps.Twice ? $"{b.Of}, pressed twice before the first is answered: done once" : $"right after {b.Of}, go back and send it again: nothing changes")}");
+                    continue;
+                }
                 var head = $"    {a.Name}";
                 if (a.Roles.Count > 0) head += $" (by {string.Join(", ", a.Roles)})";
                 if (a.Environment) head += " [environment]";
@@ -232,6 +237,12 @@ public static class ContractView
                 })).ToArray()),
                 ["noRoute"] = new JsonArray(NoRoute(m).Select(x => (JsonNode?)new JsonObject { ["role"] = x.Role, ["actions"] = Arr(x.Actions) }).ToArray()),
             });
+            if (m.BrowserSteps.Count > 0)
+                machines[^1]!["browserSteps"] = new JsonArray(m.BrowserSteps.Select(a => (JsonNode?)new JsonObject
+                {
+                    ["name"] = a.Name, ["step"] = a.Browser!.Step, ["of"] = a.Browser.Of,
+                    ["states"] = a.Browser.IsOfState ? new JsonArray(a.Moves.Select(mv => (JsonNode?)new JsonObject { ["state"] = mv.From, ["keeps"] = Arr(mv.Keeps) }).ToArray()) : null,
+                }).ToArray());
         }
         var contract = new JsonObject
         {

@@ -12,6 +12,9 @@ public sealed record StateDef(string Name, bool Terminal, bool Unborn, string Ob
     public Expr? When { get; init; }
 
     public string? WhenText { get; init; }
+
+    /// <summary>It states which browser steps it supports, or that it does not (<see cref="BrowserSteps"/>).</summary>
+    public bool SaysSupport { get; init; }
 }
 
 /// <summary>
@@ -46,6 +49,9 @@ public sealed record Move(string From, string To, IReadOnlyList<DataOp>? Data = 
 
     /// <summary>The adapters with a way to perform the move; null: every adapter.</summary>
     public IReadOnlyList<string>? Surface { get; init; }
+
+    /// <summary>For a <see cref="BrowserStep"/> of a state: the fields that have the value they had before it.</summary>
+    public IReadOnlyList<string> Keeps { get; init; } = [];
 
     /// <summary>False only when the move declares a surface and the adapter is not in it (a null adapter has every surface).</summary>
     public bool HasSurface(string? adapter) => Surface == null || adapter == null || Surface.Contains(adapter);
@@ -282,6 +288,12 @@ public sealed record ActionDef(
     /// <summary>What goes wrong (a lost reply, a crash): an <see cref="EventuallyDef"/> speaks of the time when it no longer happens.</summary>
     public bool Fault { get; init; }
 
+    /// <summary>Whether it sends something, as the model states it; null when the model does not say (<see cref="BrowserSteps"/>).</summary>
+    public bool? Sends { get; init; }
+
+    /// <summary>The browser step it is, written out from what a state or a sending action declares; null for an action of the model's own.</summary>
+    public BrowserStep? Browser { get; init; }
+
     /// <summary>What may be assumed about its turn: its own <c>fair=</c>, else its machine's.</summary>
     public Fairness Fair { get; init; }
 
@@ -331,6 +343,12 @@ public sealed record MachineDef(string Name, IReadOnlyList<StateDef> States, IRe
     public IReadOnlyList<FieldDef> Fields { get; init; } = [];
 
     public IReadOnlyList<LetDef> Lets { get; init; } = [];
+
+    /// <summary>What its states and actions support of the browser, as actions. <see cref="Actions"/> does not hold them: they lead nowhere those do not lead.</summary>
+    public IReadOnlyList<ActionDef> BrowserSteps { get; init; } = [];
+
+    /// <summary>The action of that name a scenario can ask for, a browser step as well.</summary>
+    public ActionDef? ActionNamed(string name) => Actions.FirstOrDefault(a => a.Name == name) ?? BrowserSteps.FirstOrDefault(a => a.Name == name);
 
     /// <summary>Its states are views of its fields: no step sets one, and each instance is in the one whose condition holds.</summary>
     public bool IsView
@@ -495,6 +513,9 @@ public sealed record Model(
     public bool HasData => DataSlots.Count > 0;
 
     public IEnumerable<ActionDef> Actions => Machines.SelectMany(m => m.Actions);
+
+    /// <summary>The browser steps of every machine (<see cref="MachineDef.BrowserSteps"/>).</summary>
+    public IEnumerable<ActionDef> BrowserSteps => Machines.SelectMany(m => m.BrowserSteps);
 
     /// <summary>Whether a step can bring others with it (<see cref="ActionDef.Follows"/>).</summary>
     public bool HasFollows

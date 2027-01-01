@@ -51,11 +51,13 @@ public static class Program
               concept) and the rules that span them, and report by kind. --estimate only says how large each is
               and which kind would fit. --walk N runs that one walk of a seed again.
           statewalk gen <model.kdl> [--variant NAME] [--binders FILE [--binder NAME]] --out DIR
-                        [--combinations N] [--seed N] [--memory SIZE] [--json]
+                        [--combinations N] [--seed N] [--browser-pairs] [--memory SIZE] [--json]
               Write transitions.feature, pairs.feature, refusals.feature and, when an action has
               parameters, params.feature and, when a guard waits, waits.feature; with a binder, binder-NAME.feature: what is placed there.
               combinations.feature has every two values of an action's parameters together, in at most
               --combinations scenarios per action (default 200); --seed (default 1) says which. --memory is as for check.
+              When a state supports a browser step or an action sends something, browser.feature has each such step
+              once; --browser-pairs also writes each with every step before and after it, browser-pairs.feature.
           statewalk plan <model.kdl> [<scenarios.feature|DIR>...] --out FILE [--variant NAME] [--json]
               Write scenarios with what must be seen after every step, for a player that runs them inside a
               component's test (drivers/react-hooks). They are what `gen` writes, ordered so that one goes on
@@ -447,6 +449,13 @@ public static class Program
         }
         if (ModelCheck.Assumed(model) is { } assumed) o.WriteLine($"assumed for {assumed}");
         o.WriteLine($"coverage targets: {t.Count} transitions, {p.Count} transition pairs, {r.Count} refusal probes{(pt.Count > 0 ? $", {pt.Count} parameter values" : "")}");
+        var browser = BrowserSteps.Declares(model) ? (Steps: Coverage.BrowserTargets(space), States: BrowserSteps.SilentStates(model), Actions: BrowserSteps.SilentActions(model)) : default;
+        if (browser.Steps != null)
+        {
+            o.WriteLine($"browser steps: {browser.Steps.Count}");
+            if (browser.States.Count > 0) o.WriteLine($"  states that do not say what they support (supports, unsupported): {string.Join(", ", browser.States)}");
+            if (browser.Actions.Count > 0) o.WriteLine($"  actions that do not say whether they send something (sends=): {string.Join(", ", browser.Actions)}");
+        }
         foreach (var w in warnings) o.WriteLine($"warning: {w}");
         foreach (var v in violations)
         {
@@ -490,6 +499,7 @@ public static class Program
             };
             // Only where it was asked for: the report of a plain check stays as it was.
             if (variants.Json != null) report["variants"] = variants.Json;
+            if (browser.Steps != null) report["browser"] = new JsonObject { ["steps"] = Strings(browser.Steps), ["silentStates"] = Strings(browser.States), ["silentActions"] = Strings(browser.Actions) };
             if (model.Levels.Count > 0) report["levels"] = Strings(model.Levels);
             if (model.InTheEnd.Any()) report["assumed"] = AssumedJson(model);
             Emit(report);
@@ -589,17 +599,20 @@ public static class Program
 
     private static int Gen(string[] argv)
     {
-        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder", "--combinations", "--seed", "--memory"]);
+        var a = Args.Parse(argv, ["--out", "--variant", "--binders", "--binder", "--combinations", "--seed", "--memory"], "--browser-pairs");
         if (a.Positional.Count != 1 || a["--out"] == null) throw new UsageException("gen takes one model file and --out DIR");
+        if ((a.Has("--binders") || a.Has("--binder")) && a.Has("--browser-pairs"))
+            throw new UsageException("--browser-pairs is for a gen without --binders: a binder gets what is placed there, each browser step once");
         if ((a.Has("--binders") || a.Has("--binder")) && (a.Has("--combinations") || a.Has("--seed")))
             throw new UsageException("--combinations and --seed are for a gen without --binders: a binder gets what is placed there, and no combinations");
         var combinations = Number(a, "--combinations", 1, Generator.DefaultCombinations);
         var seed = Number(a, "--seed", 0, Generator.DefaultSeed);
         var bound = Bound(a);
         var model = LoadModel(a.Positional[0], a["--variant"]);
+        if (a.Has("--browser-pairs") && !model.BrowserSteps.Any()) throw new UsageException($"--browser-pairs: model '{model.Name}' declares no browser step (supports in a state, sends=#true on an action)");
         Directory.CreateDirectory(a["--out"]!);
         var written = new JsonArray();
-        foreach (var g in PlacementsFor(a, model, bound) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model, combinations, seed, bound))
+        foreach (var g in PlacementsFor(a, model, bound) is { } at ? [.. at.Select(p => Generator.ForBinder(p.Placement, p.Binder))] : Generator.Generate(model, combinations, seed, bound, a.Has("--browser-pairs")))
         {
             var path = Path.Combine(a["--out"]!, g.FileName);
             File.WriteAllText(path, g.Text);
