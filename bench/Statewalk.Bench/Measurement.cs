@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 
 namespace Statewalk.Bench;
 
@@ -43,6 +44,7 @@ internal sealed class Measurement
             if (_only is null or "check") Check();
             if (_only is null or "gen") Gen();
             if (_only is null or "run") RunAll();
+            if (_only is null or "batch") Batch();
             return 0;
         }
         finally
@@ -103,6 +105,37 @@ internal sealed class Measurement
             if (code != 0) throw new InvalidOperationException(said);
             Row($"run {File.ReadLines(sent).Count()} requests{(us > 0 ? $" of {us / 1000} ms" : "")}{(all ? ", observe-all" : "")}", _tool, Of([]), ["bare-run", sent, _self, .. driver]);
         }
+    }
+
+    /// <summary>The same small checks by one `statewalk batch`, which gets each when it has answered the one before, and by a process each. Its limit is one check by itself.</summary>
+    private void Batch()
+    {
+        const int Checks = 20;
+        string[][] checks = [.. Enumerable.Range(0, Checks).Select(_ => (string[])["check", Path.Combine(_root, "samples", "timer", "timer.kdl"), "--json", "--out", Dir()])];
+        var (apart, together, one) = (double.MaxValue, double.MaxValue, double.MaxValue);
+        for (var i = 0; i < _runs; i++)
+        {
+            one = Math.Min(one, Time(_tool, checks[0]).Ms);
+            apart = Math.Min(apart, checks.Sum(c => Time(_tool, c).Ms));
+            together = Math.Min(together, InOneProcess(checks));
+        }
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{Checks} checks of timer.kdl, one after another: {apart:0} ms in {Checks} processes, {together:0} ms in one; one check by itself {one:0} ms"));
+    }
+
+    private double InOneProcess(string[][] commands)
+    {
+        var since = Stopwatch.GetTimestamp();
+        using var p = Process.Start(new ProcessStartInfo(_tool, ["batch"]) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        foreach (var command in commands)
+        {
+            p.StandardInput.WriteLine(JsonSerializer.Serialize(new { args = command }));
+            p.StandardInput.Flush();
+            var answer = p.StandardOutput.ReadLine() ?? throw new InvalidOperationException("batch ended without an answer");
+            if (!answer.Contains("\"exitCode\":0,")) throw new InvalidOperationException(answer);
+        }
+        p.StandardInput.Close();
+        p.WaitForExit();
+        return Stopwatch.GetElapsedTime(since).TotalMilliseconds;
     }
 
     private string Grid(int n)
