@@ -18,6 +18,9 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
     private readonly CancellationToken _stop;
     private readonly Task _stderrPump;
 
+    /// <summary>The reply to the first <c>bye</c>: whoever says it again finds a driver that is leaving.</summary>
+    private Reply? _bye;
+
     /// <summary>
     /// The requests for the one thread that talks to the driver. It writes, waits for the answer, and goes on with whoever asked: that one's next request
     /// is there by the time it looks. A run makes a request at a time, and handing each to another thread and back took longer than the pipe does.
@@ -51,6 +54,8 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
 
     /// <summary>The exit code once <see cref="HasExited"/>, else null.</summary>
     public int? ExitCode => _process.HasExited ? _process.ExitCode : null;
+
+    public string? EndFault { get; private set; }
 
     /// <param name="command">A command line for the system's shell: <c>/bin/sh</c>, and <c>cmd.exe</c> on Windows.</param>
     /// <param name="name">Prefixes each line the driver writes to stderr (<c>[driver]</c> by default; <c>run --jobs</c> numbers them).</param>
@@ -89,7 +94,9 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
         _asked.Add(exchange, ct);
         try
         {
-            return await exchange.Task.WaitAsync(_deadline, ct);
+            var reply = await exchange.Task.WaitAsync(_deadline, ct);
+            if (request.Op == "bye") _bye ??= reply;
+            return reply;
         }
         catch (OperationCanceledException)
         {
@@ -161,19 +168,30 @@ public sealed class ProcessDriver : IDriver, IDriverLifetime
 
     public async ValueTask DisposeAsync()
     {
+        var left = true;
         if (!_process.HasExited)
         {
             // On a stop the driver may leave at once and forget what it started, which nobody would find afterwards.
             var started = ProcessTree.Of(_process);
-            var left = await LeavesAsync();
+            left = await LeavesAsync();
             if (!left || _stop.IsCancellationRequested)
                 await ProcessTree.EndAsync([.. started.Union(ProcessTree.Of(_process))], _process, TimeSpan.FromSeconds(_stop.IsCancellationRequested ? 2 : 5));
             // Said afterwards: a log nobody reads must not keep the driver alive.
             if (!left) _log?.WriteLine("statewalk: the driver did not exit after bye; it was ended");
         }
+        if (left && !_stop.IsCancellationRequested) EndFault = FaultAtEnd(_process.ExitCode);
         _asked.CompleteAdding();
         await _stderrPump.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { });
         _process.Dispose();
+    }
+
+    /// <summary>What is wrong with how a driver left by itself; null when nothing is.</summary>
+    private string? FaultAtEnd(int code)
+    {
+        // Only a reply the driver wrote has the id of its request. That it gave none is no fault of its own: then the code says how it ended.
+        var said = _bye is { Id: > 0 } reply && reply.Is("fault") ? $"the driver answered 'bye' with a fault: {reply.Message ?? "it did not say which"}" : null;
+        if (code == 0) return said;
+        return said == null ? $"the driver exited with code {code} {(_bye == null ? "before" : "after")} 'bye'" : $"{said}; it exited with code {code}";
     }
 
     /// <summary>

@@ -139,6 +139,9 @@ public sealed class ConfiguredDriver : IDriver, IDriverLifetime
 
     public bool HasExited => _parts.Any(p => p.Driver is IDriverLifetime { HasExited: true });
 
+    public string? EndFault =>
+        string.Join("; ", _parts.Select(p => p.Driver is IDriverLifetime { EndFault: { } fault } ? $"binder '{p.Use.Binder.Name}': {fault}" : null).OfType<string>()) is { Length: > 0 } all ? all : null;
+
     public async Task<Reply> SendAsync(Request request, CancellationToken ct = default)
     {
         switch (request.Op)

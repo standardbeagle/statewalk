@@ -942,6 +942,9 @@ public static class Program
         /// <summary>The scenarios a spent budget kept from starting.</summary>
         public IReadOnlyList<string> NotRun { get; init; } = [];
 
+        /// <summary>What went wrong when its drivers ended, after the last scenario.</summary>
+        public IReadOnlyList<string> EndFaults { get; init; } = [];
+
         /// <summary>What ran at the level it is a run of, and what did not.</summary>
         public LevelReport? Level { get; } = Plan.Level == null ? null
             : (Results.FirstOrDefault(r => r.Outcome == Outcome.Failed) ?? Results.FirstOrDefault(r => r.Outcome == Outcome.Error)) is { } bad
@@ -949,7 +952,7 @@ public static class Program
                 : LevelReport.Of(Plan.Placed!.Value.Placement, Evidence, partial: Plan.Partial);
 
         /// <summary>A level the model names and that was not run through has failed, though nothing disagreed there.</summary>
-        public int Exit => ExitOf(Results) is var exit && exit == ExitPass && Level?.Outcome == LevelReport.Incomplete ? ExitFailures : exit;
+        public int Exit => WithEnds(ExitOf(Results) is var exit && exit == ExitPass && Level?.Outcome == LevelReport.Incomplete ? ExitFailures : exit, EndFaults);
 
         public JsonObject CoverageJson()
         {
@@ -1043,7 +1046,7 @@ public static class Program
         var evidence = binder == null ? null
             : rounds.Count == 1 ? Evidence.Of(binder, plan.Digest, coverage, plan.Placed!.Value.Placement.File.DigestOf(binder))
             : Evidence.Of(binder, plan.Digest, plan.Placed!.Value.Placement.File.DigestOf(binder), [.. rounds.Select(r => (r.Pass, r.At!.Value.Placement, r.At.Value.Binder, r.Seen))]);
-        return new FinishedRun(plan, driverName, adapter, workers, results, coverage, plan.Placed?.Binder.Space ?? StateSpace.Explore(model), evidence) { NotRun = notRun };
+        return new FinishedRun(plan, driverName, adapter, workers, results, coverage, plan.Placed?.Binder.Space ?? StateSpace.Explore(model), evidence) { NotRun = notRun, EndFaults = EndFaultsOf(drivers) };
     }
 
     private static void WriteRun(TextWriter o, FinishedRun run)
@@ -1058,6 +1061,7 @@ public static class Program
         SayKind(model, "what passed says as much about the application as the driver runs of its real code");
         if (results.Sum(r => r.Disagreements.Count) is > 0 and var differ)
             o.WriteLine($"{differ} finding{(differ == 1 ? "" : "s")} ({Disagreement.Kind}) in {results.Count(r => r.Disagreements.Count > 0)} scenarios: what the product shows is not what it holds inside. No verdict changes by it.");
+        WriteEnds(o, run.EndFaults);
         o.WriteLine(run.Coverage.Summary(run.Space));
         if (binder == null && model.Levels.Count > 0) o.WriteLine($"the model has to run at the levels {string.Join(", ", model.Levels)}, and this run counts for none of them: name their binders with --binders FILE");
         if (run.Evidence is not { } evidence) return;
@@ -1110,7 +1114,7 @@ public static class Program
         var exit = exits.Contains(ExitFailures) ? ExitFailures : exits.Max();
         if (_json)
         {
-            var report = RunJson(model, null, null, runs.Max(r => r.Workers), results, exit);
+            var report = RunJson(model, null, null, runs.Max(r => r.Workers), results, exit, [.. runs.SelectMany(r => r.EndFaults.Select(f => $"level {r.Plan.Level}: {f}"))]);
             report["scenarios"] = new JsonArray(runs.SelectMany(r => r.Results.Select(x =>
             {
                 var s = ScenarioJson(x);
@@ -1131,7 +1135,7 @@ public static class Program
             Emit(report);
         }
         if (LevelReport.FirstFailed(levels) is { } first) _status.Done($"{model.Name}: the product first differs at level {first.Level}");
-        else Ended(model.Name, results, "scenarios");
+        else Ended(model.Name, results, "scenarios", runs.Any(r => r.EndFaults.Count > 0));
         return exit;
     }
 
@@ -1179,7 +1183,7 @@ public static class Program
         var exit = run.Exit;
         if (_json)
         {
-            var report = RunJson(plan.Model, run.Driver, run.Adapter, run.Workers, run.Results, exit);
+            var report = RunJson(plan.Model, run.Driver, run.Adapter, run.Workers, run.Results, exit, run.EndFaults);
             report["coverage"] = run.CoverageJson();
             if (budget != null) report["notRun"] = Strings(run.NotRun);
             // Only in a binder's run: the report of any other stays as it was.
@@ -1193,7 +1197,7 @@ public static class Program
             }
             Emit(report);
         }
-        Ended(plan.Model.Name, run.Results, "scenarios");
+        Ended(plan.Model.Name, run.Results, "scenarios", run.EndFaults.Count > 0);
         return exit;
     }
 
@@ -1229,7 +1233,8 @@ public static class Program
         var o = Out;
         PageResult result;
         _status = ProgramStatus.Begin($"{model.Name}: starting the drivers");
-        await using (var drivers = new ConfiguredDriver(page.Both, model, b => ProcessDriver.Start(b.Driver, deadline, Console.Error, name: b.Name, stop: stop.Token)))
+        var drivers = new ConfiguredDriver(page.Both, model, b => ProcessDriver.Start(b.Driver, deadline, Console.Error, name: b.Name, stop: stop.Token));
+        await using (drivers)
         {
             var api = await GreetAsync([drivers.Through(page.Api)], model.Name, page.Api.Adapter, ct: stop.Token);
             var ui = await GreetAsync([drivers.Through(page.Ui)], model.Name, page.Ui.Adapter, ct: stop.Token);
@@ -1251,17 +1256,19 @@ public static class Program
         }
         var (report, results) = (result.Report, result.Results);
         var ways = page.Starts.Sum(s => s.Way.Count * s.Scenarios.Count);
-        var exit = ExitOf(results) is var code && code == ExitPass && report.Outcome == LevelReport.Incomplete ? ExitFailures : code;
+        var endFaults = EndFaultsOf([drivers]);
+        var exit = WithEnds(ExitOf(results) is var code && code == ExitPass && report.Outcome == LevelReport.Incomplete ? ExitFailures : code, endFaults);
         o.WriteLine();
         o.WriteLine($"page {page.Page.Name}: {report.Outcome.ToUpperInvariant()}{(report.Message == null ? "" : $" ({report.Message})")}, {results.Count} scenarios from {page.Starts.Count} states");
         report.Write(o);
+        WriteEnds(o, endFaults);
         o.WriteLine(string.Create(CultureInfo.InvariantCulture, $"getting there {result.Arriving.TotalSeconds:0.000} s, on the page {result.OnPage.TotalSeconds:0.000} s; {ways} steps before the page did not go through the UI"));
         if (saving) o.WriteLine(result.Saved == null ? $"no checkpoint written: the run did not get to every state the page starts from" : $"checkpoint written: {path}");
         SayKind(model, "what passed says as much about the application as the driver runs of its real code");
         WriteJUnit(a, [(model, page.Ui, Level.Ui, results)]);
         if (_json)
         {
-            var json = RunJson(model, null, page.Ui.Adapter, 1, results, exit);
+            var json = RunJson(model, null, page.Ui.Adapter, 1, results, exit, endFaults);
             json["coverage"] = null;
             var told = report.ToJson();
             told["name"] = page.Page.Name;
@@ -1274,7 +1281,7 @@ public static class Program
             json["page"] = told;
             Emit(json);
         }
-        Ended(model.Name, results, $"scenarios of page {page.Page.Name}");
+        Ended(model.Name, results, $"scenarios of page {page.Page.Name}", endFaults.Count > 0);
         return exit;
     }
 
@@ -1282,13 +1289,26 @@ public static class Program
         build.Select(p => File.Exists(p) || Directory.Exists(p) ? ServedModel.DigestOfPath(p) : throw new FaultException($"--build names '{p}', which does not exist: is the driver built?"));
 
     /// <summary>Tells the terminal how a run ended. Failed scenarios are its result; a driver that could not be judged is not one.</summary>
-    private static void Ended(string model, IReadOnlyList<ScenarioResult> results, string what)
+    private static void Ended(string model, IReadOnlyList<ScenarioResult> results, string what, bool endFault)
     {
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
         if (Count(Outcome.Failed) is > 0 and var failed) _status.Done($"{model}: {failed} of {results.Count} {what} failed");
         else if (Count(Outcome.Error) is > 0 and var errors) _status.Failed($"{model}: the driver failed in {errors} of {results.Count} {what}");
+        else if (endFault) _status.Failed($"{model}: the driver failed after its last of {results.Count} {what}");
         else _status.Done($"{model}: {Count(Outcome.Passed)} of {results.Count} {what} passed");
     }
+
+    /// <summary>What went wrong when these drivers, which are disposed, ended.</summary>
+    private static IReadOnlyList<string> EndFaultsOf(IReadOnlyList<IDriver> drivers) =>
+        [.. drivers.Select((d, k) => d is IDriverLifetime { EndFault: { } fault } ? drivers.Count == 1 ? fault : $"driver {k + 1}: {fault}" : null).OfType<string>()];
+
+    private static void WriteEnds(TextWriter o, IReadOnlyList<string> endFaults)
+    {
+        foreach (var fault in endFaults) o.WriteLine($"driver fault: {fault}. What the scenarios showed stands");
+    }
+
+    /// <summary>A driver that failed at its end makes a run that is otherwise good a driver fault; a disagreement outweighs it.</summary>
+    private static int WithEnds(int exit, IReadOnlyList<string> endFaults) => exit == ExitPass && endFaults.Count > 0 ? ExitFault : exit;
 
     /// <summary>Tests the driver itself: on the path where each variant breaks its rule, it must tell the variant from the product.</summary>
     private static async Task<int> RunVariantsAsync(Args a, StopSignal stop)
@@ -1315,12 +1335,13 @@ public static class Program
         var test = new VariantTest(model, binder, adapter, name => LoadModel(a.Positional[0], name));
         var results = new List<ScenarioResult>();
         string? driverName = null;
+        IDriver? tested = null;
         if (test.Cases.Count == 0) o.WriteLine($"model {model.Name} declares no variants: nothing to test the driver with");
         else
         {
             _status = ProgramStatus.Begin($"{model.Name}: testing the driver with {test.Cases.Count} broken rules");
             IDriver Start(string line, string name) => ProcessDriver.Start(line, deadline, Console.Error, name: name, stop: stop.Token);
-            await using var driver = binder is { IsConfiguration: true } or { HasBinds: true } ? binder.Start(model, Start) : Start(command, "driver");
+            await using var driver = tested = binder is { IsConfiguration: true } or { HasBinds: true } ? binder.Start(model, Start) : Start(command, "driver");
             // Somebody has to play each actor here too: the first who is cast.
             var played = new Pass(cast, 0, null).On(driver);
             var hello = await GreetAsync([driver], model.Name, adapter, ct: stop.Token);
@@ -1340,10 +1361,12 @@ public static class Program
         }
         SayKind(model, "this tests the driver");
         stop.Over();
+        var endFaults = EndFaultsOf(tested == null ? [] : [tested]);
+        WriteEnds(o, endFaults);
         WriteJUnit(a, [(model, binder, null, results)]);
-        var exit = ExitOf(results);
-        if (_json) Emit(RunJson(model, driverName, adapter, 1, results, exit));
-        Ended(model.Name, results, "broken rules");
+        var exit = WithEnds(ExitOf(results), endFaults);
+        if (_json) Emit(RunJson(model, driverName, adapter, 1, results, exit, endFaults));
+        Ended(model.Name, results, "broken rules", endFaults.Count > 0);
         return exit;
     }
 
@@ -1408,10 +1431,11 @@ public static class Program
         }
         if (server.Find(only) is not { } one) throw new UsageException($"no scenario '{only}' (an id is <model>/<file>/<scenario>)");
         var (result, text) = await server.RunOneAsync(one.Model, one.Scenario, stop.Token);
-        await server.DisposeAsync();
+        var endFault = await server.EndAsync();
         stop.Over();
         Console.Write(text);
-        return ExitOf([result]);
+        var exit = ExitOf([result]);
+        return exit == ExitPass && endFault ? ExitFault : exit;
     }
 
     /// <summary>The files named, and those in the folders named.</summary>
@@ -1477,10 +1501,10 @@ public static class Program
     private static int ExitOf(IReadOnlyList<ScenarioResult> results) =>
         results.Any(r => r.Outcome == Outcome.Failed) ? ExitFailures : results.Any(r => r.Outcome == Outcome.Error) ? ExitFault : ExitPass;
 
-    private static JsonObject RunJson(Model.Model model, string? driver, string? adapter, int jobs, IReadOnlyList<ScenarioResult> results, int exit)
+    private static JsonObject RunJson(Model.Model model, string? driver, string? adapter, int jobs, IReadOnlyList<ScenarioResult> results, int exit, IReadOnlyList<string> endFaults)
     {
         int Count(Outcome x) => results.Count(r => r.Outcome == x);
-        return new JsonObject
+        var report = new JsonObject
         {
             ["schema"] = "statewalk.run/1",
             ["ok"] = exit == ExitPass,
@@ -1501,6 +1525,9 @@ public static class Program
             },
             ["scenarios"] = new JsonArray(results.Select(r => (JsonNode?)ScenarioJson(r)).ToArray()),
         };
+        // Only then: the report of any other run stays as it was.
+        if (endFaults.Count > 0) report["endFaults"] = Strings(endFaults);
+        return report;
     }
 
     private static JsonObject ScenarioJson(ScenarioResult r) => new()

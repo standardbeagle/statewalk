@@ -243,18 +243,22 @@ public sealed class SpaceJudge(SpaceFile file, string outDir, Func<string, IDriv
         else parts.Add((Walking(), 1));
 
         var budget = new RunBudget(requests, def.Minutes);
-        await using var driver = start(def.Driver!);
-        try
+        var driver = start(def.Driver!);
+        await using (driver)
         {
-            s.Run = await RunAsync(s, driver, budget, parts, chosen, ct);
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
-        {
-            s.Fault = $"the driver could not run: {e.Message}";
-            return;
+            try
+            {
+                s.Run = await RunAsync(s, driver, budget, parts, chosen, ct);
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+            {
+                s.Fault = $"the driver could not run: {e.Message}";
+                return;
+            }
         }
         s.Walked = walks.Violations;
         Say(s, chosen);
+        s.Fault ??= (driver as IDriverLifetime)?.EndFault;
     }
 
     private async Task<DrivenRun> RunAsync(SpaceResult s, IDriver driver, RunBudget budget, IReadOnlyList<(IEnumerable<(Scenario, string?)> Scenarios, double Share)> parts, IReadOnlyList<Scenario> chosen, CancellationToken ct)

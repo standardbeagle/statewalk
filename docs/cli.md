@@ -481,6 +481,8 @@ tier "orders" {
   With `--refusals`, an attempt of its own that the driver cannot make is named on stderr. When the driver fails, the scenario is a `fail` whose message begins with
   `not judged, the driver failed`, because the protocol has no word for it. A driver that does not start or refuses `hello` is an `error`.
 - **One driver process is up at a time.** It is kept for the scenarios of one model, and replaced for the next model or after a fault.
+- **How a driver ends counts here too** ("Driver protocol"). When it was replaced during a `run` request, the `done` of that request has `exitCode` 3, unless a scenario failed. When it ends with
+  `serve` itself, no reply is left to say so, and `serve` exits 3. Both are written to stderr, and no scenario's outcome changes. `--only` exits 3.
 - It writes no coverage: a run may be cut into several processes, or leave out what has passed. Use `run --coverage` for `place`.
 
 ### Explaining a trace
@@ -586,7 +588,7 @@ both also have a bound in bytes, which the search looks at after every step.
 | 0 | Pass: no violation, every scenario passed or was not checked, TLC found nothing. |
 | 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a level nothing ran at or that was not run through, a TLC finding. A run with failures and driver faults together exits 1. |
 | 2 | Input error: the model does not load or validate, a scenario is invalid (`run` validates every scenario before it starts the driver), a missing file, a bad option. |
-| 3 | Fault: the driver could not start, refused `hello` or faulted on a scenario; TLC or docker could not run or did not complete; a file or folder could not be read or written (a full disk, an unwritable `--out`, `--junit` or `--coverage`), also when scenarios failed before it. Never a verdict on the product. |
+| 3 | Fault: the driver could not start, refused `hello`, faulted on a scenario, answered `bye` with a fault or exited with a code other than 0; TLC or docker could not run or did not complete; a file or folder could not be read or written (a full disk, an unwritable `--out`, `--junit` or `--coverage`), also when scenarios failed before it. Never a verdict on the product. |
 | 4 | The search of `check` or `gen` needs more memory than its bound (`--memory`). Never a verdict on the model. |
 | 130, 143 | Stopped by SIGINT or SIGTERM before it finished. With `--json` no object is printed. |
 
@@ -726,6 +728,9 @@ The fields after `scenarios` are on `combinations.feature` only. `combinations` 
 ```
 
 With a budget (`--requests`, `--minutes`) `notRun` lists the names of the scenarios that did not start; without one there is no such field.
+
+`endFaults` lists what went wrong when a driver ended (`"the driver exited with code 4 after 'bye'"`), with the level, the binder or the number of the driver where there are several.
+Without such a fault there is no such field. It changes no `outcome` and no `summary`; `exitCode` is 3 unless it would be 1.
 
 `jobs` is the number of drivers the run used: `--jobs`, or the number of scenarios when that is smaller.
 `scenarios` is in scenario order whatever `jobs` is.
@@ -973,6 +978,10 @@ JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it
 `observe {machine, instance}` or `observe {all}`, `ready`, `save`, `restore {checkpoint, given}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
 `refused` (`code`, `uncoded`), `waiting`, `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
+
+- **bye** is the last request: the driver answers it, shuts its product down and exits. **Its exit code counts.** A driver that answers `bye` with a fault, or exits with a code other than 0,
+  after `bye` or before it, has failed: a run that would have exited 0 exits 3 and names the code, and the results of the scenarios stay as they are. So let a clean-up that fails end the
+  driver with such a code. A driver that statewalk had to end is not judged by its code: one that was stopped with statewalk, or that did not exit after `bye`.
 
 - **given** and **gives** carry what a binder's `bind` declares. `perform` and `observe` have `given`, by the declared names
   (`{"actor.session": "..."}`). A `done`, and the `ok` to a reset, answer with `gives`; at a reset the names are the records' and actors' own
