@@ -1,0 +1,86 @@
+---
+title: "Run your first statewalk model"
+description: "Clone a Python blog post sample, write 11 paths from an 18-line statewalk model, catch a deleted post getting published, and fix it."
+---
+
+import { Code } from '@astrojs/starlight/components';
+import post from '../../../../../samples/post/post.kdl?raw';
+import driver from '../../../../../samples/post/driver.py?raw';
+import blog from '../../../../../samples/post/blog.py?raw';
+
+You'll run statewalk on a tiny Python blog post where a deleted post can be published again. The sample's code has that one fault on purpose for this walkthrough. You need the .NET 10 runtime for statewalk, git to clone the sample, and Python 3 to run it.
+
+## Install and run your first check
+
+statewalk is a free, open-source command line tool (MIT or Apache-2.0) that tests code in any language. Install it, clone [the statewalk repository](https://github.com/standardbeagle/statewalk), and check `post.kdl` before running any Python.
+
+```bash
+dotnet tool install -g Statewalk
+git clone https://github.com/standardbeagle/statewalk
+cd statewalk/samples/post
+statewalk check post.kdl
+```
+
+```text
+explored 3 reachable states, 4 steps
+```
+
+No Python runs yet, because `check` explores the model on its own. That output tells you `post.kdl` is a valid model with 3 reachable states and 4 steps.
+
+## Read the model and write the paths
+
+That 18-line file is the model, a short text description of what can happen to a post. It lists states `Draft`, `Published`, and `Deleted`, actions `publish`, `unpublish`, and `delete`, and who may do them.
+
+<Code code={post} lang="kdl" title="post.kdl" />
+
+From those 18 lines, statewalk writes paths, which are short lists of actions with the state expected after each one. This command puts the paths worth trying into a `paths` folder.
+
+```bash
+statewalk gen post.kdl --out paths
+```
+
+You get 11 paths: 4 moves, 4 pairs that can follow each other, and 3 actions that should be refused.
+
+## Run the paths against Python
+
+Next, you need a driver, a small program in any language that reads JSON lines, calls your code, and reports its state. Here, `driver.py` is 32 lines of Python wrapping `blog.py`.
+
+<Code code={driver} lang="python" title="driver.py" />
+
+Now statewalk can walk all 11 paths through it, including the refusals, and compare after every step.
+
+```bash
+statewalk run post.kdl paths --driver "python3 driver.py" --refusals
+```
+
+```text
+smallest path that fails (1 attempts): reset → delete on p1 as ann → publish on p1 as ann (expect refused)  [reproduced by replaying this path]
+```
+
+```text
+11 scenarios: 9 passed, 2 failed, 0 errors, 0 not checked
+```
+
+Those two failures are one fault met on two paths: draft, delete, publish; and publish, delete, publish. For both failures, statewalk names the same shortest path it found and replays it: delete the post, then publish it.
+
+## Fix one line and run again
+
+With that path in hand, the 25-line `blog.py` shows the reason right away.
+
+<Code code={blog} lang="python" title="blog.py" />
+
+`publish` checks `if self.status == "published"` instead of requiring a draft, so change it to `if self.status != "draft"`. Run the same command again to check the fix.
+
+```bash
+statewalk run post.kdl paths --driver "python3 driver.py" --refusals
+```
+
+```text
+11 scenarios: 11 passed, 0 failed, 0 errors, 0 not checked
+```
+
+All 11 pass, and statewalk exits 0, so it sits right beside the tests you already keep. It only knows what's in the model, so rules you don't write aren't tested, and it isn't for calculations or layout.
+
+## Where to go next
+
+See [a 57-line purchase order write 165 paths](/statewalk/every-order/), check [three wrong passwords](/statewalk/would-it-notice/), or watch [one model check classes, API, and page](/statewalk/one-model/).

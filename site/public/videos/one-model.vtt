@@ -1,0 +1,206 @@
+WEBVTT
+
+00:00:00.014 --> 00:00:01.883
+Say you're building a purchase order
+
+00:00:01.883 --> 00:00:03.857
+and need to test it. You read the spec
+
+00:00:03.857 --> 00:00:05.467
+and work out the tests by hand:
+
+00:00:05.467 --> 00:00:06.765
+one for the button, a few
+
+00:00:06.765 --> 00:00:08.738
+for the classes, and more for the API.
+
+00:00:09.257 --> 00:00:11.437
+But your docs often have a state diagram
+
+00:00:11.437 --> 00:00:13.453
+already, and it says what can happen.
+
+00:00:13.965 --> 00:00:16.004
+So you write those states and arrows
+
+00:00:16.004 --> 00:00:17.476
+down in a short text file,
+
+00:00:17.476 --> 00:00:19.005
+along with who can do what.
+
+00:00:19.005 --> 00:00:20.761
+That 57-line file is the model,
+
+00:00:21.061 --> 00:00:22.096
+and statewalk works
+
+00:00:22.096 --> 00:00:23.295
+out the tests from it.
+
+00:00:23.733 --> 00:00:25.438
+One test drafts an order and checks
+
+00:00:25.438 --> 00:00:26.753
+that it's in Draft, submits
+
+00:00:26.753 --> 00:00:28.555
+it and checks for Submitted, and then
+
+00:00:28.555 --> 00:00:30.309
+approves it and checks for Approved.
+
+00:00:30.808 --> 00:00:32.552
+To connect your app, you write
+
+00:00:32.552 --> 00:00:34.528
+one small program called a driver.
+
+00:00:34.828 --> 00:00:35.975
+It performs an action,
+
+00:00:35.975 --> 00:00:37.644
+say approve, and tells statewalk
+
+00:00:37.644 --> 00:00:39.209
+what state the order's in now.
+
+00:00:39.376 --> 00:00:41.887
+And statewalk starts that same program,
+
+00:00:41.887 --> 00:00:44.012
+once for each layer: the classes,
+
+00:00:44.012 --> 00:00:45.429
+the API, and the page.
+
+00:00:45.919 --> 00:00:48.115
+In this sample, one command
+
+00:00:48.115 --> 00:00:50.473
+runs 140 tests on the classes
+
+00:00:50.473 --> 00:00:53.157
+and the very same 140 on the API.
+
+00:00:53.457 --> 00:00:54.802
+The page only needs 25,
+
+00:00:54.802 --> 00:00:56.731
+because it checks every move once
+
+00:00:56.731 --> 00:00:59.069
+and the refusals a person can see there.
+
+00:00:59.539 --> 00:01:01.209
+So you know the back end and the front
+
+00:01:01.209 --> 00:01:02.922
+end are checked against the same model.
+
+00:01:03.449 --> 00:01:05.969
+We planted a bug in the page on purpose:
+
+00:01:05.969 --> 00:01:07.481
+the order gets approved,
+
+00:01:07.481 --> 00:01:09.687
+yet the page still shows Submitted.
+
+00:01:09.687 --> 00:01:11.766
+The classes pass, the API passes,
+
+00:01:12.066 --> 00:01:14.196
+and statewalk points right at the page.
+
+00:01:14.196 --> 00:01:15.670
+Now you know where to look.
+
+00:01:16.185 --> 00:01:17.502
+And you don't have to run
+
+00:01:17.502 --> 00:01:18.976
+all three layers every time.
+
+00:01:19.276 --> 00:01:21.130
+When you're working on the classes,
+
+00:01:21.130 --> 00:01:22.666
+you can run just the classes,
+
+00:01:22.666 --> 00:01:24.573
+and if you're only editing one page,
+
+00:01:24.573 --> 00:01:26.003
+you can run just that page.
+
+00:01:26.511 --> 00:01:27.797
+Some bugs depend on which
+
+00:01:27.797 --> 00:01:29.444
+of two threads gets there first.
+
+00:01:29.444 --> 00:01:30.782
+We planted one in a queue,
+
+00:01:30.782 --> 00:01:32.634
+which gets a small model of its own.
+
+00:01:32.934 --> 00:01:34.790
+One thread is about to fall asleep,
+
+00:01:34.790 --> 00:01:36.752
+and just before it does, another puts
+
+00:01:36.752 --> 00:01:38.767
+an item in and wakes whoever's asleep.
+
+00:01:39.131 --> 00:01:40.114
+Nobody's asleep yet,
+
+00:01:40.114 --> 00:01:41.737
+so that first thread falls asleep
+
+00:01:41.737 --> 00:01:43.408
+with the item sitting right there.
+
+00:01:43.808 --> 00:01:46.035
+statewalk finds the nine steps that lead
+
+00:01:46.035 --> 00:01:47.984
+there, plays them on the real code,
+
+00:01:47.984 --> 00:01:49.710
+and the queue fails every time.
+
+00:01:50.075 --> 00:01:51.227
+Then you fix the bug,
+
+00:01:51.227 --> 00:01:52.818
+and the tests statewalk makes
+
+00:01:52.818 --> 00:01:54.573
+from the queue's model all pass.
+
+00:01:55.088 --> 00:01:56.266
+You don't need to start
+
+00:01:56.266 --> 00:01:57.597
+with a queue race, though.
+
+00:01:57.597 --> 00:01:59.185
+The model and the small program
+
+00:01:59.185 --> 00:02:00.875
+are already in the purchase order
+
+00:02:00.875 --> 00:02:02.360
+sample, so it's ready to run.
+
+00:02:03.416 --> 00:02:04.862
+Start with just its classes
+
+00:02:04.862 --> 00:02:05.986
+and see what it does.
+

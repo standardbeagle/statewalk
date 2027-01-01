@@ -1,0 +1,50 @@
+WEBVTT
+
+00:00:00.004 --> 00:00:01.632
+This 57-line file lists
+
+00:00:01.632 --> 00:00:03.473
+a purchase order's states,
+
+00:00:03.473 --> 00:00:05.384
+actions, and who's allowed.
+
+00:00:05.936 --> 00:00:08.054
+With one command, statewalk writes
+
+00:00:08.354 --> 00:00:10.506
+165 paths.
+
+00:00:11.040 --> 00:00:13.268
+Here's one: draft, submit,
+
+00:00:13.268 --> 00:00:16.095
+reject, revise, and submit again.
+
+00:00:16.650 --> 00:00:18.518
+Here's another: a customer tries
+
+00:00:18.518 --> 00:00:20.211
+cancelling a submitted order,
+
+00:00:20.211 --> 00:00:21.554
+and it must be refused.
+
+00:00:22.077 --> 00:00:24.334
+You write a small program, the driver,
+
+00:00:24.334 --> 00:00:26.651
+to connect your code. After every step,
+
+00:00:26.651 --> 00:00:28.434
+statewalk compares your code's
+
+00:00:28.434 --> 00:00:30.394
+state with the state in the file.
+
+00:00:31.483 --> 00:00:33.029
+Start with one feature,
+
+00:00:33.029 --> 00:00:34.239
+beside your tests.
+

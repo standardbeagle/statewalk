@@ -1,0 +1,15 @@
+---
+// The usual head, and the picture a shared link shows: public/og/<page>.png when the page has one of its own, else public/og/index.png.
+import fs from 'node:fs';
+import Default from '@astrojs/starlight/components/Head.astro';
+
+const { id } = Astro.locals.starlightRoute;
+const own = `og/${(id || 'index').replaceAll('/', '-')}.png`;
+const picture = new URL(`${import.meta.env.BASE_URL.replace(/\/$/, '')}/${fs.existsSync(`public/${own}`) ? own : 'og/index.png'}`, Astro.site);
+---
+
+<Default />
+<meta property="og:image" content={picture} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:image" content={picture} />

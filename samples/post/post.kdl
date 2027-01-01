@@ -1,0 +1,18 @@
+model "post"
+actor "ann" role="author"
+
+machine "Post" {
+    state "Draft" initial=#true
+    state "Published"
+    state "Deleted" terminal=#true
+
+    instance "p1"
+
+    action "publish" { move from="Draft" to="Published"; roles "author"; }
+    action "unpublish" { move from="Published" to="Draft"; roles "author"; }
+    action "delete" {
+        move from="Draft" to="Deleted"
+        move from="Published" to="Deleted"
+        roles "author"
+    }
+}

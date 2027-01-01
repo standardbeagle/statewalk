@@ -1,0 +1,47 @@
+WEBVTT
+
+00:00:00.006 --> 00:00:01.881
+Three wrong passwords lock accounts.
+
+00:00:01.881 --> 00:00:03.444
+You write that rule in a short
+
+00:00:03.444 --> 00:00:04.538
+text file, the model.
+
+00:00:05.074 --> 00:00:07.356
+Three lines remove the lock on purpose.
+
+00:00:07.356 --> 00:00:08.643
+Would the rule notice?
+
+00:00:09.170 --> 00:00:10.829
+statewalk tries sign-ins itself
+
+00:00:10.829 --> 00:00:12.808
+and finds the shortest way it breaks.
+
+00:00:13.337 --> 00:00:14.572
+Three wrong passwords,
+
+00:00:14.872 --> 00:00:16.142
+and the account's still open.
+
+00:00:16.679 --> 00:00:17.918
+Good, the rule noticed.
+
+00:00:17.918 --> 00:00:19.911
+Otherwise, the check would've failed.
+
+00:00:20.211 --> 00:00:21.209
+With the lock back,
+
+00:00:21.209 --> 00:00:23.257
+three wrong passwords lock the account.
+
+00:00:24.350 --> 00:00:26.496
+Write a short text file and three lines,
+
+00:00:26.496 --> 00:00:27.837
+without application code.
+

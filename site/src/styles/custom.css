@@ -1,0 +1,31 @@
+/* statewalk docs: dark-first, the same look as testwalk's, the icon's palette (green states, amber path, red bug). */
+:root {
+	--sw-bg: #0f1117;
+	--sw-bg-raised: #1a1d27;
+	--sw-line: #2e3140;
+	--sw-text: #e8e6e3;
+	--sw-muted: #9ca3af;
+	--sw-green: #6bcb77;
+	--sw-amber: #ffd166;
+	--sw-red: #ff5d5d;
+	--sl-font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', monospace;
+	--sl-content-width: 50rem;
+}
+:root[data-theme='dark'] {
+	--sl-color-black: var(--sw-bg);
+	--sl-color-bg: var(--sw-bg);
+	--sl-color-bg-nav: var(--sw-bg-raised);
+	--sl-color-bg-sidebar: var(--sw-bg-raised);
+	--sl-color-hairline: var(--sw-line);
+	--sl-color-white: var(--sw-text);
+	--sl-color-gray-2: var(--sw-muted);
+	--sl-color-accent-low: #2b2410;
+	--sl-color-accent: var(--sw-amber);
+	--sl-color-accent-high: #ffe7a6;
+}
+:root[data-theme='light'] {
+	--sl-color-accent-low: #fff3cf;
+	--sl-color-accent: #a86a00;
+	--sl-color-accent-high: #4a2f00;
+}
+.hero .tagline { max-width: 40rem; }
