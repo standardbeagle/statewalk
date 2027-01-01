@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -29,4 +30,18 @@ it('says at once when it cannot listen', async () => {
   const work = folder();
   writeFileSync(join(work, 's'), '');
   await expect(listenForDriver(work, () => undefined)).rejects.toThrow('the driver could not listen on');
+});
+
+it('runs the driver command under a TMPDIR longer than a socket path', async () => {
+  const deep = folder('d'.repeat(100), 'e'.repeat(100));
+  const child = spawn(process.execPath, ['cli/statewalk-react-driver.mjs', 'sample/use-search.model.test.ts'], { env: { ...process.env, TMPDIR: deep } });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (err += d));
+  child.stdin.end('{"id":1,"op":"hello"}\n{"id":2,"op":"bye"}\n');
+  const code = await new Promise((done) => child.on('close', done));
+  expect(out.trim().split('\n').map((line) => JSON.parse(line)), err).toMatchObject([{ id: 1, result: 'ok' }, { id: 2, result: 'ok' }]);
+  expect(code, err).toBe(0);
+  expect(readdirSync(deep).filter((name) => name.startsWith('swrd-'))).toEqual([]);
 });

@@ -32,6 +32,8 @@
 - `run --requests N` and `--minutes N` are a budget. What it left out is named, in `--json` as `notRun`.
 - `samples/spaces`: a shop with a space of every kind, a scout, a spanning rule, and twelve faults to put back.
 - **The React hooks kit's caches no longer grow without end.** Each keeps the 100 results used last.
+- **The React hooks kit's driver command works under any `TMPDIR`**, as `hookModel` does since 1.11.0, and ends with the path and its length when it cannot bind its socket. It now needs
+  Node 22.18 or later.
 
 ## 1.11.0 (2026-12-30)
 
