@@ -380,7 +380,8 @@ tier "models" {
 ```
 
 `--model <file.kdl>` and `--test <name>` pick one `hookModel` when a file declares several (the first,
-otherwise). Vitest's output goes to stderr; stdout carries only the protocol.
+otherwise). Vitest's output goes to stderr; stdout carries only the protocol. The command needs Node 22.18 or
+later, which reads TypeScript.
 
 ## What a model can and cannot say
 

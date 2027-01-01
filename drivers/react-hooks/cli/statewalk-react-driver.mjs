@@ -10,13 +10,13 @@
 // between its own stdin/stdout and the socket. Vitest's own output goes to stderr, never stdout.
 //
 // Options: --model <file.kdl> and --test <test name> pick one hookModel when the file declares several
-// (default: the first); --config <vitest config>; --project <name>.
-import { createServer } from 'node:net';
+// (default: the first); --config <vitest config>; --project <name>. Needs Node 22.18 or later, which reads TypeScript.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { listenForDriver } from '../src/socket.ts';
 
 const argv = process.argv.slice(2);
 const opt = (name) => {
@@ -37,17 +37,23 @@ if (!file) {
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'swrd-'));
-const sock = join(dir, 'driver.sock');
-const cleanup = () => rmSync(dir, { recursive: true, force: true });
-
-const server = createServer((conn) => {
-  process.stdin.pipe(conn);
-  conn.pipe(process.stdout);
-  conn.on('close', () => server.close());
+let socket;
+process.on('exit', () => {
+  socket?.close();
+  rmSync(dir, { recursive: true, force: true });
 });
-await new Promise((ok) => server.listen(sock, ok));
+try {
+  socket = await listenForDriver(dir, (conn) => {
+    process.stdin.pipe(conn);
+    conn.pipe(process.stdout);
+    conn.on('close', () => socket.close());
+  });
+} catch (e) {
+  process.stderr.write(`statewalk-react-driver: ${e.message}\n`);
+  process.exit(3);
+}
 
-process.env.STATEWALK_DRIVER_SOCKET = sock;
+process.env.STATEWALK_DRIVER_SOCKET = socket.path;
 if (model) process.env.STATEWALK_DRIVER_MODEL = model;
 if (testName) process.env.STATEWALK_DRIVER_TEST = testName;
 
@@ -66,11 +72,8 @@ try {
   );
 } catch (e) {
   process.stderr.write(`statewalk-react-driver: vitest did not start: ${e?.stack ?? e}\n`);
-  cleanup();
   process.exit(3);
 }
 await vitest?.close();
-server.close();
-cleanup();
 const failed = vitest?.state.getCountOfFailedTests?.() ?? 0;
 process.exit(failed ? 3 : 0);
