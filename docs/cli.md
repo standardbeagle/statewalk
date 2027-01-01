@@ -581,7 +581,8 @@ and is answered with one line on stdout:
 {"schema":"statewalk.batch/1","exitCode":0,"stdout":"…","stderr":"…"}
 ```
 
-- `args` is what follows `statewalk` on a command line. `exitCode`, `stdout` and `stderr` are what that command gives as a process of its own. Both directions are UTF-8.
+- `args` is what follows `statewalk` on a command line. `exitCode`, `stdout` and `stderr` are what that command gives as a process of its own. Both directions are UTF-8, also on Windows, where a command by itself writes in the
+  code page of the console.
 - The next line is read only when the one before it is answered, and no command affects the next. At the end of stdin it exits 0.
 - A usage, model or fault error is an answer with its exit code, and the process goes on. So is a line that is not such an object: exit 2.
 - `run`, `tlc`, `serve`, `spaces` and `batch` itself are answered with exit 2 and a message that names `batch`. Run them as processes of their own.

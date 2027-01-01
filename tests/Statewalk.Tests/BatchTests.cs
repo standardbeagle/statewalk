@@ -20,20 +20,22 @@ public sealed class BatchTests : IDisposable
         return path;
     }
 
-    private static Process Start(params string[] args)
+    /// <summary>What a command by itself writes in: on Windows the console's code page, which has no dash as long as the one in the usage text.</summary>
+    private static readonly Encoding Alones = Console.OutputEncoding;
+
+    private static Process Start(Encoding output, params string[] args)
     {
         var tool = Path.Combine(Models.RepoRoot, "src", "Statewalk", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Statewalk.dll");
-        var utf8 = new UTF8Encoding(false);
         return Process.Start(new ProcessStartInfo("dotnet", [tool, .. args])
         {
             WorkingDirectory = Models.RepoRoot, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardInputEncoding = utf8, StandardOutputEncoding = utf8, StandardErrorEncoding = utf8,
+            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = output, StandardErrorEncoding = output,
         })!;
     }
 
     private static async Task<Answer> Alone(params string[] args)
     {
-        using var p = Start(args);
+        using var p = Start(Alones, args);
         p.StandardInput.Close();
         var (o, e) = (p.StandardOutput.ReadToEndAsync(), p.StandardError.ReadToEndAsync());
         await p.WaitForExitAsync();
@@ -45,7 +47,7 @@ public sealed class BatchTests : IDisposable
     /// <summary>Sends each line only when the one before it is answered, so an answer that is held back fails the test.</summary>
     private static async Task<List<Answer>> Batch(params string[] lines)
     {
-        using var p = Start("batch");
+        using var p = Start(Encoding.UTF8, "batch");
         try
         {
             var errors = p.StandardError.ReadToEndAsync();
@@ -110,9 +112,11 @@ public sealed class BatchTests : IDisposable
         Directory.Delete(made, true);
         Directory.Delete(features, true);
 
-        Assert.Equal(alone, await Batch([.. commands.Select(c => Line(c.Args))]));
+        var together = await Batch([.. commands.Select(c => Line(c.Args))]);
+        Assert.Equal(alone, together.Select(a => new Answer(a.Exit, AsAlone(a.Out), AsAlone(a.Err))));
         Assert.Equal(files, Files());
 
+        static string AsAlone(string text) => Alones.GetString(Alones.GetBytes(text));
         List<(string, string)> Files() => [.. new[] { made, features }.SelectMany(d => Directory.GetFiles(d)).Order(StringComparer.Ordinal).Select(f => (f, File.ReadAllText(f)))];
     }
 
