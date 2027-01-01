@@ -61,27 +61,28 @@ portable package of commit `7c22be1`) and after (`Statewalk.linux-x64`), timed w
 
 | | Before | Ratio | After | Ratio | Less time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `check`, 13 samples | 217–556 | 7–17% | 102–329 | 12–35% | 29–60% |
-| `check`, 4,096 states | 197 | 28% | 142 | 39% | 28% |
-| `check`, 65,536 states | 815 | 11% | 748 | 12% | 8% |
-| `gen`, 13 samples | 181–405 | 8–18% | 86–256 | 13–37% | 37–71% |
-| `gen`, 4,096 states | 310 | 23% | 181 | 40% | 42% |
-| `gen`, 65,536 states | 2210 | 14% | 1697 | 18% | 23% |
+| `check`, 13 samples | 70–183 | 9–23% | 45–120 | 13–36% | 34–46% |
+| `check`, 4,096 states | 96 | 27% | 63 | 41% | 34% |
+| `check`, 65,536 states | 469 | 11% | 388 | 13% | 17% |
+| `gen`, 13 samples | 67–190 | 11–27% | 42–133 | 15–43% | 27–47% |
+| `gen`, 4,096 states | 143 | 29% | 94 | 45% | 34% |
+| `gen`, 65,536 states | 1056 | 16% | 973 | 18% | 8% |
 
-Measured 2027-01-01 on an Intel Core i7-11390H (4 cores), Linux, .NET 10.0.16, in ms. Each build was timed in two series in turn of 7 runs, and the shortest time of both counts. Ratios are to the shortest limit
-of all four series. The machine was shared, and single rows differed between series by up to a factor of two, so read the 65,536 states as little or no change. All samples together took about half the time.
+Measured 2027-01-01 on an AMD Ryzen 9 9955HX (4 cores booked of a shared machine, which was busy), Linux, .NET 10.0.16, in ms. Each build was timed in two series in turn, of 7 runs each, and the
+shortest time of both counts. Ratios are to the shortest limit of all four series. All samples together took 39% less time in `check` and 35% less in `gen`. The machine is faster than the one of the results
+above, so compare the ratios and not the times. For 65,536 states the series of one build differ by up to 15%, so the 8% of `gen` is within the noise.
 
 The packages, as version 1.11.0 would be:
 
 | Package | Size in KB |
 | --- | ---: |
 | `Statewalk` before, for every platform | 763 |
-| `Statewalk` now, which only names the others | 27 |
-| `Statewalk.any` | 763 |
-| `Statewalk.linux-x64`, `.linux-musl-x64`, `.win-x64` | 2,082, 2,082, 2,090 |
-| `Statewalk.linux-arm64`, `.linux-musl-arm64`, `.win-arm64`, `.osx-arm64` | 1,937, 1,938, 1,966, 1,935 |
+| `Statewalk` now, which only names the others | 28 |
+| `Statewalk.any` | 783 |
+| `Statewalk.linux-x64`, `.linux-musl-x64`, `.win-x64` | 2,137, 2,137, 2,142 |
+| `Statewalk.linux-arm64`, `.linux-musl-arm64`, `.win-arm64`, `.osx-arm64` | 1,992, 1,993, 2,019, 1,990 |
 
-An install downloads `Statewalk` and one of the others: about 2.1 MB instead of 0.8.
+An install downloads `Statewalk` and one of the others: up to 2.2 MB instead of 0.8. `Statewalk.any` is larger than the old package because statewalk itself grew in between.
 
 ## Profiles
 
@@ -116,7 +117,7 @@ A trial on 2026-12-30, on the machine of the results above, gave:
 | `check`, 4,096 states | 156 ms, 27% | 91 ms, 49% |
 | `gen`, 4,096 states | 213 ms, 27% | 127 ms, 42% |
 
-So it takes a third to two thirds off the samples, and still does not reach 50%. The installed tool [does the same](#compiled-ahead-of-time).
+So it takes a third to two thirds off the samples, and still does not reach 50%. The installed tool [gains a third or more on most](#compiled-ahead-of-time).
 
 **Large models: a state is general.** The limit packs a state into two bits an instance because it knows the model. statewalk keeps a state as names and values that guards, views and invariants
 read, and keeps every step for the coverage targets. For 65,536 states that allocates 119 MB. Repeated in one process, so that compiling no longer counts, `check` of that model still took about
