@@ -27,17 +27,30 @@ The shop:
 
 ```kdl
 machine "Order" {
-    state "Empty" initial=#true { unsupported "reload" "back" "forward" "second-tab" reason="there is nothing to come back to"; }
+    state "Empty" initial=#true { unsupported "reload" "back" "forward" "second-tab" "idle" "click-away" reason="there is nothing to come back to"; }
     state "InCart" { supports "reload" "second-tab"; }
     state "Addressed" { supports "reload" "back" "forward" "second-tab" "idle" "click-away" keeps="address"; }
-    state "Ordered" terminal=#true { supports "reload" keeps="orders"; }
-    ...
+    state "Ordered" terminal=#true { supports "reload" keeps="orders address"; }
+    instance "order"
+    field "address" one-of="none mill-lane high-street"
+    field "orders" type="int" initial=0 bound=2
     action "add" sends=#true {
-        unsupported "twice" "again-after-back" reason="each press adds one more"
-        ...
+        unsupported "twice" "again-after-back" reason="a second press puts a second one in, which this model does not count"
+        roles "buyer"
+        move from="Empty" to="InCart"
     }
-    action "address" sends=#false { ... }
-    action "place" sends=#true { ... }
+    action "address" sends=#false {
+        roles "buyer"
+        param "street" one-of="mill-lane high-street"
+        move from="InCart" to="Addressed"
+        move from="Addressed" to="Addressed"
+        set "address" "street"
+    }
+    action "place" sends=#true {
+        roles "buyer"
+        move from="Addressed" to="Ordered"
+        add "orders" 1
+    }
 }
 ```
 
@@ -46,13 +59,32 @@ A list with a filter:
 ```kdl
 machine "List" {
     state "Shown" initial=#true {
-        supports "reload" "back" "forward" keeps="filter page selected"
-        unsupported "second-tab" reason="a second tab starts with the whole list"
+        supports "reload" "back" "forward" keeps="filter position"
+        unsupported "second-tab" reason="a second tab may start with the whole list"
     }
-    state "Open"
-    ...
+    state "Open" description="one entry of the list, which states nothing: check lists it"
+    instance "list"
+    field "filter" one-of="all open done"
+    field "position" type="int" initial=1 min=1 max=3
+    action "filter" sends=#false {
+        roles "reader"
+        param "by" one-of="all open done"
+        move from="Shown" to="Shown"
+        set "filter" "by"
+        set "position" 1
+    }
+    action "next" sends=#false {
+        roles "reader"
+        move from="Shown" to="Shown"
+        requires "position < 3"
+        add "position" 1
+    }
+    action "open" sends=#false { roles "reader"; move from="Shown" to="Open"; }
+    action "close" sends=#false { roles "reader"; move from="Open" to="Shown"; }
 }
 ```
+
+Both are in `samples/browser`.
 
 - **`supports "step" ... keeps="field ..."`** in a state: after each of these steps the record is in the same state, and the fields named have
   the values they had. Several `supports` in a state can keep different fields for different steps.
@@ -91,6 +123,7 @@ The loader writes the declarations out as ordinary actions, after a variant's ed
 action "reload" browser="reload" {
     move from="InCart" to="InCart"
     move from="Addressed" to="Addressed" keeps="address"
+    move from="Ordered" to="Ordered" keeps="orders address"
 }
 action "place-twice" browser="twice" of="place" { ... }              // place, word for word
 action "place-again-after-back" browser="again-after-back" of="place" { // stays in the states place leads to
@@ -99,7 +132,7 @@ action "place-again-after-back" browser="again-after-back" of="place" { // stays
 }
 ```
 
-`supports` and `sends=#true` are gone from that text, `unsupported` and `sends=#false` stay. The protocol with the driver is as it was.
+The declarations stay in that text, and what is written out already is not written out again. The protocol with the driver is as it was.
 
 `browser=` marks the step, and the mark does this:
 
