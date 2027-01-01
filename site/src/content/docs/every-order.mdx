@@ -1,0 +1,29 @@
+---
+title: "Write down what can happen"
+description: "A 57-line purchase order model with 6 actions writes 165 paths in statewalk, covering moves, pairs of moves, and forbidden actions."
+---
+
+import Teaser from '../../components/Teaser.astro';
+
+Your purchase order handles the steps in the order you tried them. Then somebody else submits, gets rejected, revises, and cancels. From a 57-line file, statewalk writes 165 paths, which are short lists of actions with expected states. To try it yourself, start with [your first model](/statewalk/start/first-model/).
+
+<Teaser name="every-order" alt="A 57-line text file becomes 165 paths, which are then walked through the sample code." />
+
+That file, [samples/order/order.kdl](https://github.com/standardbeagle/statewalk/blob/main/samples/order/order.kdl), is a model listing the order's states, its 6 actions, and who may do them.
+
+statewalk needs the .NET 10 runtime. To generate those paths yourself, install it, clone the repo, and run the command from the repository root.
+
+```bash
+dotnet tool install -g Statewalk
+git clone https://github.com/standardbeagle/statewalk
+cd statewalk
+statewalk gen samples/order/order.kdl --out paths
+```
+
+That command writes 165 paths: 14 single moves, 114 pairs of moves, 36 for what's forbidden, and 1 for a parameter value. It doesn't try every possible sequence, because it sticks to the paths worth trying.
+
+A small program you write, the driver, runs each action on your code and reports the order's state. statewalk walks every path through it and compares after each step. Where your code and the model differ, statewalk names the shortest path it found and replays it. Running those paths against real code is shown in [your first model](/statewalk/start/first-model/).
+
+## Where to go next
+
+Try [your first model](/statewalk/start/first-model/) on Python code, or watch [three wrong passwords](/statewalk/would-it-notice/) and [classes, API, and page](/statewalk/one-model/).
