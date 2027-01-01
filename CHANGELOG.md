@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`statewalk batch` runs many commands in one process.** It reads `{"args":["check","model.kdl","--json"]}` from stdin, one a line, and answers each with its exit code, stdout and stderr before it reads the
+  next. 20 small checks take 98 ms instead of 1450 ([docs/performance.md](docs/performance.md)). `run`, `tlc`, `serve` and `spaces` are refused there ([docs/cli.md](docs/cli.md), "Several commands in one process").
 - **A model can say what its screens support in a browser.** `supports "reload" "back" "forward" "second-tab" "idle" "click-away" keeps="filter page"` in a state, and `sends=#true` on an action, which is then
   pressed twice and sent again after going back. `gen` writes each once in `browser.feature` (`--browser-pairs` adds them to pairs), with fixed step names, so one UI driver can perform
   them for every app. Nothing is assumed: what is not declared is not tried, and `check` lists the states and actions that say nothing, without failing. What a model without any of it
