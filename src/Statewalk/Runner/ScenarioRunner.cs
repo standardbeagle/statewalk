@@ -798,29 +798,32 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             var small = await new Shrinker(model, options.ShrinkLimit, ReplayAsync, options.SearchLimit).ShrinkAsync([.. ctx.Sent], Same(ctx, stop), ct);
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [.. small.Path.Select(s => s.ToString())], small.Reproduced, ctx.Artifacts.ToList()) { Action = Failing(stop), Shrunk = small.Shrunk };
         }
-        var expected = ctx.Waiting ? " (expect waiting)" : " (expect refused)";
+        var expected = stop.FailingIsProbe ? ctx.Waiting ? " (expect waiting)" : " (expect refused)" : "";
+        // A step the product did not perform is not in the path: an attempt the model forbids or has wait, and an allowed step that was refused.
+        var unperformed = stop.Failing != null && (stop.FailingIsProbe || ctx.Sent.Count(s => s.Expect == Expected.Done) > ctx.Path.Count) ? stop.Failing : null;
+        var taken = ctx.Path.Select((p, i) => p + ArgsText(p, ctx.PathArgs[i])).ToList();
+        if (unperformed != null) taken.Add(unperformed + ArgsText(unperformed, NotDefault(ctx.Sent[^1])) + expected);
+        const string tookThis = "the run took this path";
         if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData || stop.Kind is ReadBack.NotReached or ReadBack.SavedWrong or ExtraStep.Kind || ctx.Sent.Any(s => s.Action.Browser != null))
         {
             // Data depends on the parameters each step took, which the model's shortest control path does not
             // carry: the path the run took, with its parameters, is the reproduction. What was read back is about the whole path too,
             // and so is what the product does next of itself. No search of the model takes a browser step.
-            var taken = ctx.Path.Select((p, i) => p + ArgsText(p, ctx.PathArgs[i])).ToList();
-            if (stop.Failing != null && stop.FailingIsProbe) taken.Add(stop.Failing + expected);
-            else if (stop.Failing != null && stop.Kind is "refused-allowed" or "waited") taken.Add(stop.Failing.ToString());
-            return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, taken, "the run took this path", ctx.Artifacts.ToList()) { Action = Failing(stop) };
+            return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, taken, tookThis, ctx.Artifacts.ToList()) { Action = Failing(stop) };
         }
-        var prefix = Planner.ToWorld(model, model.Initial, stop.Before, options.SearchLimit) ?? ctx.Path;
-        var shortest = prefix.ToList();
-        if (stop.Failing != null) shortest.Add(stop.Failing);
-        var shortestText = shortest.Select(p => p.ToString() + (stop.FailingIsProbe && ReferenceEquals(p, stop.Failing) ? expected : "")).ToList();
+        var wayThere = stop.Failing != null && unperformed == null ? ctx.Path.SkipLast(1).ToList() : ctx.Path;
+        var prefix = Planner.ToWorld(model, model.Initial, stop.Before, options.SearchLimit) ?? wayThere;
+        var shortestText = prefix.Select(p => p.ToString()).ToList();
+        if (stop.Failing != null) shortestText.Add(stop.Failing + expected);
         string? reproduced = null;
-        var performedCount = ctx.Path.Count + (stop.Failing != null && stop.FailingIsProbe ? 1 : 0);
         if (options.ConfirmRepro && !ctx.Replaying)
         {
-            if (shortest.Count >= performedCount && prefix.SequenceEqual(ctx.Path.Take(prefix.Count)))
-                reproduced = "the run took this path";
+            if (prefix.SequenceEqual(wayThere))
+                (shortestText, reproduced) = (taken, tookThis);
+            else if (await ReplayShortestAsync(prefix, stop, ctx.Waiting, ct) is { } why)
+                (shortestText, reproduced) = (taken, $"{tookThis}; {why}");
             else
-                reproduced = await ReplayShortestAsync(prefix, stop, ctx.Waiting, ct);
+                reproduced = "reproduced by replaying this path";
         }
         return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, shortestText, reproduced, ctx.Artifacts.ToList()) { Action = Failing(stop) };
     }
@@ -857,28 +860,35 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         return left.Count == 0 ? "" : $"{(step.Action.Params.Any(p => step.Action.Bound?[p.Name] != null) ? ", " : " with ")}{string.Join(", ", left)}";
     }
 
-    /// <summary>Replays the shortest path from a reset and says whether the same kind of failure happens at its last step.</summary>
-    private async Task<string> ReplayShortestAsync(IReadOnlyList<Step> prefix, Stop original, bool waits, CancellationToken ct)
+    /// <summary>The values a step was sent that are not their parameter's default.</summary>
+    private static Dictionary<string, string> NotDefault(PathStep sent) =>
+        sent.Action.Params.Where(p => sent.Args[p.Name] != p.Default).ToDictionary(p => p.Name, p => sent.Args[p.Name]);
+
+    /// <summary>Replays the model's shortest path from a reset: null when the same kind of failure happens at its last step, else what happened instead.</summary>
+    private async Task<string?> ReplayShortestAsync(IReadOnlyList<Step> prefix, Stop original, bool waits, CancellationToken ct)
     {
+        // The path has no parameters. An attempt that is forbidden for a value it was sent is an allowed step without it: a product that performs that is right.
+        if (original.Failing is { } failing && original.FailingIsProbe && Refusals.ReasonFor(model, original.Before, failing, new Dictionary<string, string>()) == null)
+            return $"not reproduced: the model allows {failing} without the values the run sent";
         var ctx = new Ctx { Replaying = true };
         try
         {
             await ResetAsync(ctx, ct);
             foreach (var step in prefix) await PerformAsync(ctx, step, new Dictionary<string, string>(), ct);
-            if (original.Failing == null) return "not reproduced: the shortest path passed";
+            if (original.Failing == null) return "not reproduced: the model's shortest path passed";
             if (waits) await WaitAsync(ctx, original.Failing, new Dictionary<string, string>(), ct);
             else if (original.FailingIsProbe)
                 await ProbeAsync(ctx, new Probe(original.Failing, "replay", ctx.World[model.IndexOf(original.Failing.Instance)], model.Actor(original.Failing.Actor!)!.Role), new Dictionary<string, string>(), null, ct);
             else await PerformAsync(ctx, original.Failing, new Dictionary<string, string>(), ct);
-            return "not reproduced: the shortest path passed";
+            return "not reproduced: the model's shortest path passed";
         }
         catch (Stop again)
         {
-            if (again.Outcome != Outcome.Failed) return $"replay could not finish: {again.Message}";
+            if (again.Outcome != Outcome.Failed) return $"not reproduced: the replay of the model's shortest path could not finish: {again.Message}";
             var atEnd = again.Failing == original.Failing || again.Failing != null && original.Failing != null && again.Failing.ToString() == original.Failing.ToString();
             return atEnd && again.Kind == original.Kind
-                ? "reproduced by replaying this path"
-                : $"the shortest path failed differently: {again.Kind} at {again.Failing?.ToString() ?? "reset"}";
+                ? null
+                : $"not reproduced: the model's shortest path failed differently: {again.Kind} at {again.Failing?.ToString() ?? "reset"}";
         }
     }
 }
