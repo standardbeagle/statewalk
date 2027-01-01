@@ -1,0 +1,33 @@
+---
+title: "Would your test notice?"
+description: "Take the lockout step out of a sign-in model and see whether statewalk catches three wrong passwords breaking your rule."
+---
+
+import Teaser from '../../components/Teaser.astro';
+
+Suppose an account locks after three wrong passwords in a row, and your model file has a rule saying so. If you take that lock out, would your rule even notice? statewalk checks whether your rule catches it before any code runs. To try it yourself, start with [your first model](/statewalk/start/first-model/).
+
+<Teaser name="would-it-notice" alt="Three added lines take the lock out of a sign-in model, and statewalk finds the three wrong passwords that leave the account open." />
+
+[samples/sign-in/sign-in.kdl](https://github.com/standardbeagle/statewalk/blob/main/samples/sign-in/sign-in.kdl) is a model, a short file of states and actions, holding the rule `three-wrong-lock-it` alongside two variants. A variant is a few lines in that file that remove one protection, here the lockout step.
+
+Run this from the root of a cloned repo once statewalk is installed (see [your first model](/statewalk/start/first-model/)).
+
+```bash
+dotnet tool install -g Statewalk
+git clone https://github.com/standardbeagle/statewalk
+cd statewalk
+statewalk check samples/sign-in/sign-in.kdl --variants
+```
+
+```text
+variant never-locks: breaks three-wrong-lock-it, as expected
+```
+
+statewalk catches the break and prints the shortest path it found, a short list of actions with expected states. Here, that's three sign-ins with a wrong password. If a variant breaks nothing, the check fails and tells you that rule wasn't guarding anything. Only the model runs, so no application code runs.
+
+With `statewalk run ... --variants`, you ask the same of your driver, the small program calling your code. It has to report that something differs; if it doesn't, it isn't looking. See [the reference](/statewalk/reference/cli/) for details.
+
+## Where to go next
+
+Try [your first model](/statewalk/start/first-model/), or watch [a purchase order](/statewalk/every-order/) and [classes, API, and page](/statewalk/one-model/).
