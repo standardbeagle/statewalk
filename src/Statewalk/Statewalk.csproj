@@ -27,7 +27,8 @@
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
     <SelfContained>false</SelfContained>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != 'any'">
+  <!-- Also set when no platform is, which is the restore: it is what fetches the compiler. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != 'any'">
     <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
   <ItemGroup>
