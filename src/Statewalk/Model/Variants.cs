@@ -204,6 +204,7 @@ public static class Variants
                 if (edit.Children.Count == 0) throw new EditException("add takes a block with what it adds");
                 if (direct && edit.Props.Keys.Any(k => k != "kind")) throw new EditException("add takes no from= or to=");
                 if (node.Name is not ("machine" or "record" or "state" or "action" or "move" or "param" or "case" or "else" or "instance")) throw new EditException($"add: a {node.Name} holds no nodes");
+                if (node.Name == "state" && edit.Children.FirstOrDefault(c => c.Name is not ("supports" or "unsupported")) is { } foreign) throw new EditException($"add: a state holds only supports and unsupported, not '{foreign.Name}'");
                 if (node.Name == "param" && edit.Children.FirstOrDefault(c => c.Name != "choice") is { } other) throw new EditException($"add: a param holds only choice, not '{other.Name}'");
                 return node with { Children = Added(node.Children, edit.Children, $"{node.Name} '{edit.Arg(0)}'") };
             default:
