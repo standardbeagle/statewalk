@@ -10,7 +10,8 @@ dotnet run --project bench/Statewalk.Bench -c Release
 ```
 
 It prints the time achieved, the limit, and the limit divided by the time achieved. `--only check|gen|run` measures one command, `--runs N` sets how often each is
-timed (5), `--large N` the size of the large model (8 instances, 4^8 states), and `--tool PATH` times another build, such as an older one. Without `--tool` it publishes this checkout's.
+timed (5), `--large N` the size of the large model (8 instances, 4^8 states), and `--tool PATH` times another build, such as an older one or an installed one. Without `--tool` it publishes this checkout's, which is compiled ahead
+of time as the packages for most platforms are ([below](#compiled-ahead-of-time)).
 
 The benchmark is not in `Statewalk.slnx`, so neither CI nor `dotnet test` runs it. Each limit is a program that is timed in turn with the tool, on the same machine, so load falls on both.
 The shortest time of each counts. Measure on a machine with little else to do: at a load of 3 to 5 on 8 cores, the same build still differed by up to about 110 ms on small models, and by a quarter on large ones, between two series.
@@ -51,6 +52,37 @@ The two fast runs send 249,026 requests, and 83,010 with `observe-all`. The two 
 
 The samples that gained are the larger ones: `check` of `mutex.kdl` went from 1520 to 395 ms and of `messages.kdl` from 653 to 293. The smallest are start-up and did not change by more than the noise.
 
+These are of a portable build, which every platform got then and those without a package of their own still get.
+
+## Compiled ahead of time
+
+statewalk has a package for each common platform with code compiled ahead of time (ReadyToRun), and a portable one for the others ([cli.md](cli.md), "Install"). This is the installed tool, before (the one
+portable package of commit `7c22be1`) and after (`Statewalk.linux-x64`), timed with `--tool`:
+
+| | Before | Ratio | After | Ratio | Less time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `check`, 13 samples | 217–556 | 7–17% | 102–329 | 12–35% | 29–60% |
+| `check`, 4,096 states | 197 | 28% | 142 | 39% | 28% |
+| `check`, 65,536 states | 815 | 11% | 748 | 12% | 8% |
+| `gen`, 13 samples | 181–405 | 8–18% | 86–256 | 13–37% | 37–71% |
+| `gen`, 4,096 states | 310 | 23% | 181 | 40% | 42% |
+| `gen`, 65,536 states | 2210 | 14% | 1697 | 18% | 23% |
+
+Measured 2027-01-01 on an Intel Core i7-11390H (4 cores), Linux, .NET 10.0.16, in ms. Each build was timed in two series in turn of 7 runs, and the shortest time of both counts. Ratios are to the shortest limit
+of all four series. The machine was shared, and single rows differed between series by up to a factor of two, so read the 65,536 states as little or no change. All samples together took about half the time.
+
+The packages, as version 1.11.0 would be:
+
+| Package | Size in KB |
+| --- | ---: |
+| `Statewalk` before, for every platform | 763 |
+| `Statewalk` now, which only names the others | 27 |
+| `Statewalk.any` | 763 |
+| `Statewalk.linux-x64`, `.linux-musl-x64`, `.win-x64` | 2,082, 2,082, 2,090 |
+| `Statewalk.linux-arm64`, `.linux-musl-arm64`, `.win-arm64`, `.osx-arm64` | 1,937, 1,938, 1,966, 1,935 |
+
+An install downloads `Statewalk` and one of the others: about 2.1 MB instead of 0.8.
+
 ## Profiles
 
 Sampled with `dotnet-trace` on a shared build machine. The totals include the tracing and, for `run`, add up all threads, so compare them with each other and not with the table above.
@@ -74,17 +106,17 @@ What went:
 
 ## Why `check` and `gen` stay under half
 
-**Small models: compiling at start.** The limit is a program with next to no code. statewalk has a parser, a search and exports, and .NET compiles each method the first time it runs. Compiled ahead
-(ReadyToRun), the same code gave:
+**Small models: starting a larger program.** The limit is a program with next to no code. statewalk has a parser, a search and exports, and .NET compiles each method of a portable build the first time it runs.
+A trial on 2026-12-30, on the machine of the results above, gave:
 
-| | As shipped | Compiled ahead |
+| | Portable | Compiled ahead |
 | --- | ---: | ---: |
 | `check`, 12 samples | 147–395 ms, 7–20% | 70–190 ms, 12–35% |
 | `gen`, 12 samples | 116–282 ms, 9–21% | 70–185 ms, 14–39% |
 | `check`, 4,096 states | 156 ms, 27% | 91 ms, 49% |
 | `gen`, 4,096 states | 213 ms, 27% | 127 ms, 42% |
 
-So it takes a third to two thirds off the samples, and still does not reach 50%. It needs a tool package for each platform, which changes how statewalk is released, and is not done here.
+So it takes a third to two thirds off the samples, and still does not reach 50%. The installed tool [does the same](#compiled-ahead-of-time).
 
 **Large models: a state is general.** The limit packs a state into two bits an instance because it knows the model. statewalk keeps a state as names and values that guards, views and invariants
 read, and keeps every step for the coverage targets. For 65,536 states that allocates 119 MB. Repeated in one process, so that compiling no longer counts, `check` of that model still took about

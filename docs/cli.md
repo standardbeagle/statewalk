@@ -19,7 +19,12 @@ statewalk --version
 
 From source: `dotnet pack src/Statewalk -c Release -o ./nupkg`, then
 `dotnet tool install -g Statewalk --add-source ./nupkg`.
-Runtime: .NET 10. `tlc` also needs docker (it runs TLC in a container, never on the host JVM).
+Installing takes the .NET 10 SDK or later: an older one says that the package's format version is higher than it supports. Running takes the .NET 10
+runtime or later. `tlc` also needs docker (it runs TLC in a container, never on the host JVM).
+
+`Statewalk` only names the package to install, and `dotnet tool install` picks it. `Statewalk.<platform>` has code compiled ahead of time, for `win-x64`, `win-arm64`,
+`linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64` (Alpine) and `osx-arm64`. Every other platform gets `Statewalk.any`, which .NET compiles as it runs. They do and print
+the same. A feed of your own that mirrors statewalk needs these packages too.
 
 ## Commands
 
