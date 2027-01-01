@@ -28,6 +28,14 @@ public interface IDriverHandler
     }
 
     /// <summary>
+    /// Says which of its own steps the product is about to take now: answer <c>ok</c> with <see cref="Reply.Ready"/>, empty when there is none. A run
+    /// reports one that the model does not have there. Name what the product shows (the pause point a thread stands at), not what the model would
+    /// expect. A driver that implements it lists <c>ready</c> in its hello capabilities, and in <see cref="Reply.ReadyActions"/> the actions it never leaves out.
+    /// </summary>
+    Task<Reply> ReadyAsync(Request request, CancellationToken ct) =>
+        Task.FromResult(DriverHost.Unsupported("this driver cannot say which steps are ready"));
+
+    /// <summary>
     /// Time passing (an environment action with a <c>clock</c>): move the system's clock by
     /// <see cref="Request.ClockBy"/> or to <see cref="Request.ClockTo"/> and answer <c>done</c> once the product
     /// has acted on it. A driver that implements it lists <c>clock</c> in its hello capabilities; one whose build
@@ -92,6 +100,7 @@ public static class DriverHost
                         "advance" => await handler.AdvanceAsync(request, ct),
                         "observe" when request.All != null => await handler.ObserveAllAsync(request, ct),
                         "observe" => await handler.ObserveAsync(request, ct),
+                        "ready" => await handler.ReadyAsync(request, ct),
                         "save" => await handler.SaveAsync(request, ct),
                         "restore" => await handler.RestoreAsync(request, ct),
                         "bye" => new Reply { Result = "ok" },

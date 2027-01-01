@@ -3,9 +3,12 @@
 ## Unreleased
 
 - **statewalk comes compiled ahead of time** on Windows and Linux (x64 and arm64, Alpine included) and on Macs with Apple silicon, so `check` and `gen` of a small model take about half
-  the time ([docs/performance.md](docs/performance.md)). Other
-  platforms get a portable build, as before. The command to install it is the same. Installing takes the .NET 10 SDK or later, as before, and a mirrored feed needs the new packages
+  the time ([docs/performance.md](docs/performance.md)). Other platforms get a portable build, as before. The command to install it is the same. Installing takes the .NET 10 SDK or later, as before, and a mirrored feed needs the new packages
   `Statewalk.<platform>` and `Statewalk.any` ([docs/cli.md](docs/cli.md), "Install").
+- **A run notices a step that the product is ready to take and the model does not have.** A driver that lists `ready` in its hello capabilities is asked after every step what the
+  product is about to do by itself, and a step the model does not have there fails with the new kind `extra-step`. With it, `run --variants` can also test a variant that differs in
+  an environment step. A DriverKit handler overrides `ReadyAsync`. A driver that does not list it runs as before, and `run` says in one line what would go unseen. In `samples/queues` the
+  queue that delivers twice now fails the right model without a machine made for that fault.
 - **`check` and `gen` end with a message when a model needs too much memory**, where they aborted with a core dump. The search is bounded by half of the free memory, or by `--memory SIZE`;
   past it the message names the model, the bound and the states reached, and the exit code is 4, with `--json` a `statewalk.error/1` of kind `memory`.
 - **`check` and `gen` of a large model are much faster**, and print and write the same. The search keeps what every step came to, and the coverage targets, the diagram and the scenarios

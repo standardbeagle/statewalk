@@ -25,6 +25,27 @@ sealed class MessageSteps(Fault fault) : Steps
 
     protected override string[] Points => ["messages.send", "messages.no-room", "messages.read", "messages.deliver", "messages.ask", "messages.asked", "consumer.works", "consumer.dead"];
 
+    // What the queue does twice has a name of its own, as in the variant `delivered-twice`. That a consumer dies is the driver's doing, so it is never ready.
+    protected override string[] ReadyActions => ["Consumer.ask", "Consumer.deliver", "Consumer.deliverAgain", "Consumer.receive", "Consumer.acknowledge", "Consumer.returns"];
+
+    protected override IEnumerable<ReadyStep> Ready()
+    {
+        if (_queue.NextDelivery is var (item, to))
+            yield return new("Consumer", _queue.Look().OnTheirWay.Contains(item) ? "deliverAgain" : "deliver", _consumers.Single(c => c.Value.End == to).Key, new() { ["item"] = item.ToString() });
+        foreach (var (name, party) in _consumers)
+        {
+            var next = Seams.ParkedAt(name) switch
+            {
+                "messages.ask" => "ask",
+                "messages.asked" when party.End.Delivered != null => "receive",
+                "consumer.works" => "acknowledge",
+                "consumer.dead" => "returns",
+                _ => null,
+            };
+            if (next != null) yield return new("Consumer", next, name);
+        }
+    }
+
     protected override async Task StartAsync(CancellationToken stop)
     {
         var queue = _queue = new MessageQueue(capacity: 2, fault);
@@ -79,7 +100,6 @@ sealed class MessageSteps(Fault fault) : Steps
     {
         if (r.Machine == "Item") return Task.FromResult(Items.Look(r.Instance!, _queue.Look(), Put, Taken));
         if (r.Machine == "Producer") return Task.FromResult(DriverHost.Ok(HasEnded(r.Instance!) ? "Done" : "Sending"));
-        if (r.Machine == "Queue") return Task.FromResult(DriverHost.Ok(Seams.ParkedAt(QueueItself) == "messages.deliver" ? "Delivering" : "Resting"));
         var party = _consumers[r.Instance!];
         var state = Seams.ParkedAt(r.Instance!) switch
         {

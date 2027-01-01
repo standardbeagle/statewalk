@@ -7,7 +7,10 @@ using Statewalk.Scenarios;
 
 namespace Statewalk.Binders;
 
-/// <summary>One rule a variant breaks, and how a driver is asked about it; <see cref="Untestable"/> says why it cannot be.</summary>
+/// <summary>
+/// One rule a variant breaks, and how a driver is asked about it; <see cref="Untestable"/> says why it cannot be, unless it says itself
+/// that the product is not ready for <see cref="NotReady"/>.
+/// </summary>
 public sealed record VariantCase(string Name, string? Untestable)
 {
     /// <summary>The path up to the first step where the model and the variant part, as the model has it: it must pass.</summary>
@@ -17,6 +20,12 @@ public sealed record VariantCase(string Name, string? Untestable)
     public Scenario? Wrong { get; init; }
 
     public Model.Model? WrongModel { get; init; }
+
+    /// <summary>
+    /// The step at which they part, when it is the product's own and the model does not have it there: nobody can ask for it. A driver that
+    /// reports that action (<see cref="RunOptions.Ready"/>) tells the variant from the product by not reporting it after <see cref="Control"/>.
+    /// </summary>
+    public ReadyStep? NotReady { get; init; }
 
     /// <summary>Where they part.</summary>
     public string At { get; init; } = "";
@@ -139,20 +148,31 @@ public sealed class VariantTest
             return No("the variant differs from the start, and a reset tells the driver nothing of what is expected that it could repeat");
         foreach (var (step, args, reports) in path)
         {
+            // Written out, so that both runs send the same: a default may differ.
+            var texts = Params.Full(step.Action, args.ToDictionary(kv => kv.Key, kv => Text(kv.Value), StringComparer.Ordinal));
+            VariantCase OfItself(string why) => new(name, why)
+            {
+                Control = new Scenario(name, "variants", 1, control),
+                NotReady = new ReadyStep(step.Action.Machine, step.Action.Name, step.Instance, texts),
+                At = step.ToString(),
+            };
             if (_model.Machine(step.Action.Machine).Actions.FirstOrDefault(a => a.Name == step.Action.Name) is not { } action)
-                return No($"the model has no action {step.Action.Machine}.{step.Action.Name}: the variant adds it");
+            {
+                var added = $"the model has no action {step.Action.Machine}.{step.Action.Name}: the variant adds it";
+                return step.Action.Environment ? OfItself(added) : No(added);
+            }
             if (action.Follows) return No($"{step.Action.Machine}.{step.Action.Name} follows by itself in the model: nobody performs it there");
             var actors = Semantics.ActorsFor(variant, step.Action).Where(a => _model.Actor(a.Name)?.Role == a.Role).ToList();
             if (actors.Count == 0) return No($"the model has no actor for {step}: the variant adds one");
             var actor = actors.FirstOrDefault(a => action.AllowsRole(a.Role)) ?? actors[0];
             if (!SameParams(action, step.Action)) return No($"the variant gives {step.Action.Machine}.{step.Action.Name} other parameters than the model, which the product does not take");
-            // Written out, so that both runs send the same: a default may differ.
-            var texts = Params.Full(step.Action, args.ToDictionary(kv => kv.Key, kv => Text(kv.Value), StringComparer.Ordinal));
             var asked = new Step(_model.Bind(action, texts, actor.Name) ?? action, step.Instance, actor.Name);
+            var forbidden = Refusals.ReasonFor(_model, world, asked, texts);
+            if (action.Environment && forbidden is "state" or "guard") return OfItself($"the model forbids {asked} there, and what the world does cannot be refused");
             reported |= reports.Count > 0;
             control.Add(Do(control, asked, texts));
             wrong.Add(Do(wrong, step with { Actor = actor.Name }, texts));
-            if (Refusals.ReasonFor(_model, world, asked, texts) is { } reason)
+            if (forbidden is { } reason)
             {
                 if (CannotRefuse(action, actor.Role, reason, world[_model.IndexOf(step.Instance)], texts) is { } why) return No($"the model forbids {asked} there, and {why}");
                 control.Add(Expected(control, reason));
@@ -270,6 +290,11 @@ public sealed class VariantTest
     private static DoStep Do(List<ScenarioStep> before, Step s, IReadOnlyDictionary<string, string> args) =>
         new(before.Count + 1, $"Do {s.Action.Name} on {s.Instance} as {s.Actor}{(args.Count == 0 ? "" : " with " + string.Join(", ", args.Select(kv => $"{kv.Key}={kv.Value}")))}", s.Action.Name, s.Instance, s.Actor!, args);
 
+    /// <summary>Whether a step the driver reported can be this one: nothing it says of it differs.</summary>
+    private static bool MayBe(ReadyStep reported, ReadyStep step) =>
+        (reported.Machine, reported.Action) == (step.Machine, step.Action) && (reported.Instance ?? step.Instance) == step.Instance
+        && (reported.Args ?? []).All(a => step.Args!.GetValueOrDefault(a.Key) == a.Value);
+
     /// <summary>
     /// Passed: the binder told the variant from the product. Failed: it did not, or it does not show the model itself on this
     /// path. Not checked: it cannot be asked. Error: the driver failed.
@@ -282,7 +307,9 @@ public sealed class VariantTest
         Failure Because(string kind, string message) => new(kind, message, c.At, [], [], [], null, []);
         ScenarioResult NotChecked(string why, IEnumerable<string> performed) => Result(Outcome.NotChecked, Because("not-testable", why), performed);
 
-        if (c.Untestable != null) return NotChecked(c.Untestable, []);
+        if (c.Untestable != null && c.NotReady == null) return NotChecked(c.Untestable, []);
+        if (c.NotReady is { } own && options.Ready?.Contains($"{own.Machine}.{own.Action}") != true)
+            return NotChecked($"{c.Untestable}; only a driver that reports when {own.Machine}.{own.Action} is ready (capability 'ready') can show that it is not", []);
         options = options with { Binder = _binder, Adapter = _adapter, ConfirmRepro = false, Refusals = false };
         var control = await new ScenarioRunner(_model, driver, options, new Coverage()).RunAsync(c.Control!, ct);
         disagreements.AddRange(control.Disagreements);
@@ -290,6 +317,16 @@ public sealed class VariantTest
         if (control.Outcome != Outcome.Passed)
             return Result(control.Outcome, control.Failure! with { Message = $"the path does not even run as the model has it, so it says nothing of the variant: {control.Failure!.Message}" }, performed);
         if (control.NotChecked is { Count: > 0 } left) return NotChecked(left[0], performed);
+
+        if (c.NotReady is { } extra)
+        {
+            // The control passed, so every step the driver named is one the model has. What is left is a step it named without saying all of it.
+            var reply = await driver.SendAsync(new Request { Op = "ready" }, ct);
+            if (!reply.Is("ok") || reply.Ready == null) return Result(Outcome.Error, Because("driver-fault", $"ready: {reply.Message ?? reply.Result}"), performed);
+            if (reply.Ready.FirstOrDefault(r => MayBe(r, extra)) is { } open) return NotChecked($"the driver reports {open}, and not whether that is {extra}", performed);
+            performed.Add($"seen: the product is not about to take {extra}, which the variant has there");
+            return Result(Outcome.Passed, null, performed);
+        }
 
         var wrong = await new ScenarioRunner(c.WrongModel!, driver, options with { Product = _model }, new Coverage()).RunAsync(c.Wrong!, ct);
         disagreements.AddRange(wrong.Disagreements.Except(control.Disagreements));

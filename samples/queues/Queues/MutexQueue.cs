@@ -56,14 +56,14 @@ public sealed class MutexQueue(int capacity, Fault fault = Fault.None) : IQueue
         return saw;
     }
 
-    /// <summary>The fault: what it saw may be over by the time it has the lock.</summary>
+    /// <summary>The fault: what it saw may be over by the time it has the lock. Its points have names of their own, since other steps come after them.</summary>
     private bool LookThenLock()
     {
-        Point("mutex.outside");
+        Point("mutex.early.outside");
         var saw = HasRoom;
-        Point("mutex.looked");
+        Point("mutex.early.looked");
         _lock.Enter();
-        Point("mutex.locked");
+        Point("mutex.early.locked");
         return saw;
     }
 

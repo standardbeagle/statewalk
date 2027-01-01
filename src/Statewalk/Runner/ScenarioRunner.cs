@@ -38,6 +38,18 @@ public sealed record RunOptions
     public bool ObserveAll { get; init; }
 
     /// <summary>
+    /// The actions the driver names whenever the product is about to take them (<see cref="Reply.ReadyActions"/>), when its hello lists the <c>ready</c>
+    /// capability: it is then asked after every step which are ready. Null when it cannot say.
+    /// </summary>
+    public IReadOnlyList<string>? Ready { get; init; }
+
+    /// <summary>The options for a driver that said this hello.</summary>
+    public RunOptions For(Reply hello) => this with { Clock = hello.Can("clock"), ObserveAll = hello.Can("observe-all"), Ready = ReadyOf(hello) };
+
+    /// <summary>See <see cref="Ready"/>.</summary>
+    public static IReadOnlyList<string>? ReadyOf(Reply hello) => hello.Can("ready") ? hello.ReadyActions ?? [] : null;
+
+    /// <summary>
     /// The binder the driver is run as. It is asked to observe only the machines it declares, and <c>unsupported</c> to a
     /// step it declares it performs is a driver fault: its declaration is wrong.
     /// </summary>
@@ -64,7 +76,8 @@ public sealed record ReadBack(BinderDef Binder, IDriver Driver)
 /// Runs scenarios against a driver. Deterministic: the model decides every path, the driver's waits are
 /// its own (event-driven), and the runner never sleeps. After every step it observes every instance,
 /// compares each state and each data field the driver returns with the model, and checks the invariants
-/// over what it observed. An int field that agrees within its tolerance re-anchors the model's value to the
+/// over what it observed. A driver that can say which steps the product is about to take by itself is asked that too, and one the
+/// model does not have there is a failure (<see cref="ExtraStep"/>). An int field that agrees within its tolerance re-anchors the model's value to the
 /// observed one, so real-time noise never accumulates across steps.
 /// </summary>
 /// <remarks>
@@ -110,7 +123,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public Step? Failing { get; } = failing;
         public bool FailingIsProbe { get; } = failingIsProbe;
         public IReadOnlyList<Mismatch> Mismatches { get; } = mismatches ?? [];
-        /// <summary>The refusal code, or the invariant, the failure is about.</summary>
+        /// <summary>The refusal code, the invariant or the extra step the failure is about.</summary>
         public string? Detail { get; init; }
     }
 
@@ -144,7 +157,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         }
         catch (Stop stop)
         {
-            if (stop.Outcome == Outcome.Failed && stop.Kind != "invariant") coverage.Disagreed.UnionWith(ctx.Attempting);
+            if (stop.Outcome == Outcome.Failed && stop.Kind is not ("invariant" or ExtraStep.Kind)) coverage.Disagreed.UnionWith(ctx.Attempting);
             var failure = await DescribeAsync(ctx, stop, at, ct);
             return new ScenarioResult(s.Name, s.File, stop.Outcome, failure, ctx.Performed, clock.Elapsed, ctx.NotChecked) { Disagreements = ctx.Disagreements };
         }
@@ -418,15 +431,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
     private static IEnumerable<string> ParamIds(Step step, IReadOnlyDictionary<string, string> args, Func<ParamDef, bool>? which = null) =>
         step.Action.Params.Where(p => which?.Invoke(p) != false).Select(p => Obligation.IdOf(ObligationKind.Param, Coverage.ParamKey(step.Action, p, Params.TextOf(step.Action, p, args))));
 
-    private string Why(Probe probe, World world) => probe.Reason switch
-    {
-        "state" when probe.Step.Action.Cases.Count > 0 => $"no case of {probe.Step.Action.Name} holds in {world.Describe(model)}",
-        "state" => $"{probe.Step.Instance} is {probe.InstanceState} and {probe.Step.Action.Name} has no move from it",
-        "guard" => $"requires '{probe.Step.Action.RequiresText}' does not hold in {world.Describe(model)}",
-        "role" => $"role '{probe.Role}' may not {probe.Step.Action.Name}",
-        "param" => $"'{Params.FirstOutOfDomain(probe.Step.Action, null)?.Name}' is outside its domain",
-        _ => "the scenario expects a refusal",
-    };
+    private string Why(Probe probe, World world) => Refusals.Explain(model, world, probe);
 
     /// <summary>Observes every instance, compares it with the model and checks the invariants; then probes refusals.</summary>
     private async Task CheckAsync(Ctx ctx, World before, Step? step, CancellationToken ct, bool probeCheck = false)
@@ -476,7 +481,21 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             var over = model.HasData ? $"{resolved.Describe(model)}; {seen.Describe(model)}" : resolved.Describe(model);
             throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck) { Detail = inv.Name };
         }
+        await CheckReadyAsync(ctx, before, step, What, ct, probeCheck);
         if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
+    }
+
+    /// <summary>Asks a driver that can say so which steps the product is about to take, and fails at the first the model does not have there.</summary>
+    private async Task CheckReadyAsync(Ctx ctx, World before, Step? step, Func<string> what, CancellationToken ct, bool probeCheck)
+    {
+        if (options.Ready == null) return;
+        var reply = await driver.SendAsync(new Request { Op = "ready" }, ct);
+        Collect(ctx, reply);
+        if (!reply.Is("ok") || reply.Ready == null)
+            throw new Stop(Outcome.Error, "driver-fault", $"ready: {reply.Message ?? (reply.Is("ok") ? "the answer has no list of steps" : reply.Result)}", before, step, probeCheck);
+        foreach (var ready in reply.Ready)
+            if (ExtraStep.Why(model, ctx.World, ready) is { } why)
+                throw new Stop(Outcome.Failed, ExtraStep.Kind, $"the product is about to take {ready}, which the model does not have {what()}: {why}", before, step, probeCheck) { Detail = ready.ToString() };
     }
 
     /// <summary>What a look at every instance showed, and where it differs from the model. <see cref="Data"/> is the model's own, with each value that agrees as it was seen.</summary>
@@ -684,11 +703,12 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, [.. small.Path.Select(s => s.ToString())], small.Reproduced, ctx.Artifacts.ToList()) { Action = Failing(stop), Shrunk = small.Shrunk };
         }
         var expected = ctx.Waiting ? " (expect waiting)" : " (expect refused)";
-        if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData || stop.Kind is ReadBack.NotReached or ReadBack.SavedWrong)
+        if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData || stop.Kind is ReadBack.NotReached or ReadBack.SavedWrong or ExtraStep.Kind)
         {
             // Data depends on the parameters each step took, which the model's shortest control path does not
-            // carry: the path the run took, with its parameters, is the reproduction. What was read back is about the whole path too.
-            var taken = ctx.Path.Select((p, i) => p + ArgsText(ctx.PathArgs[i])).ToList();
+            // carry: the path the run took, with its parameters, is the reproduction. What was read back is about the whole path too,
+            // and so is what the product does next of itself.
+            var taken = ctx.Path.Select((p, i) => p + ArgsText(p, ctx.PathArgs[i])).ToList();
             if (stop.Failing != null && stop.FailingIsProbe) taken.Add(stop.Failing + expected);
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, taken, "the run took this path", ctx.Artifacts.ToList()) { Action = Failing(stop) };
         }
@@ -733,8 +753,12 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         : new FailingStep(f.Action.Machine, f.Action.Name, f.Instance, f.Actor, f.Actor == null ? null : model.Actor(f.Actor)?.Role,
             stop.Before[model.IndexOf(f.Instance)], stop.FailingIsProbe);
 
-    private static string ArgsText(IReadOnlyDictionary<string, string> args) =>
-        args.Count == 0 ? "" : " with " + string.Join(", ", args.Select(kv => $"{kv.Key}={kv.Value}"));
+    /// <summary>The arguments of a step that its own text does not have: one bound to the values that decide names those itself.</summary>
+    private static string ArgsText(Step step, IReadOnlyDictionary<string, string> args)
+    {
+        var left = args.Where(kv => step.Action.Bound?[kv.Key] == null).Select(kv => $"{kv.Key}={kv.Value}").ToList();
+        return left.Count == 0 ? "" : $"{(step.Action.Params.Any(p => step.Action.Bound?[p.Name] != null) ? ", " : " with ")}{string.Join(", ", left)}";
+    }
 
     /// <summary>Replays the shortest path from a reset and says whether the same kind of failure happens at its last step.</summary>
     private async Task<string> ReplayShortestAsync(IReadOnlyList<Step> prefix, Stop original, bool waits, CancellationToken ct)

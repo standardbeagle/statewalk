@@ -991,7 +991,9 @@ public static class Program
             Progress(0);
             driverName = hello.Driver;
             if (workers > 1) o.WriteLine($"{workers} drivers, one scenario each at a time; reported in scenario order");
-            options = options with { Adapter = adapter, Clock = hello.Can("clock"), ObserveAll = hello.Can("observe-all") };
+            options = options.For(hello) with { Adapter = adapter };
+            if (options.Ready == null && model.Actions.Any(x => x.Environment))
+                o.WriteLine("the driver does not say which steps the product is about to take (capability 'ready'): one that the model does not have would go unseen");
             foreach (var r in rounds)
             {
                 if (rounds.Count > 1) o.WriteLine($"pass: {r.Pass}{(r.Scenarios.Count == 0 ? ": no scenario runs with it, so nothing was checked" : "")}");
@@ -1293,7 +1295,7 @@ public static class Program
             var played = new Pass(cast, 0, null).On(driver);
             var hello = await GreetAsync([driver], model.Name, adapter, ct: stop.Token);
             driverName = hello.Driver;
-            var options = new RunOptions { Clock = hello.Can("clock"), ObserveAll = hello.Can("observe-all") };
+            var options = new RunOptions().For(hello);
             foreach (var c in test.Cases)
             {
                 var r = await test.RunAsync(c, played, options, stop.Token);
@@ -1356,7 +1358,7 @@ public static class Program
             try
             {
                 var hello = await GreetAsync([driver], m.Model.Name, m.Adapter, Console.Error, stop.Token);
-                return new StartedDriver(driver, hello.Can("clock"), hello.Can("observe-all"));
+                return new StartedDriver(driver, hello.Can("clock"), hello.Can("observe-all"), RunOptions.ReadyOf(hello));
             }
             catch
             {

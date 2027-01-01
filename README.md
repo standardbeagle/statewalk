@@ -301,7 +301,7 @@ model before running it.
 A driver is any program that speaks JSON lines on stdin and stdout. It handles these operations:
 
 - `hello`, which reports its adapters and its `capabilities` (`clock` when it can move the system's clock,
-  `observe-all` when it can look at every instance in one request);
+  `observe-all` when it can look at every instance in one request, `ready` when it can say what the product does next of itself);
 - `reset {fixture}`, which answers `unsupported` when the build cannot set up the fixture: the scenario is
   then NOT CHECKED (`fixture-unsupported`), with the reset named;
 - `perform {machine, action, instance, actor, role, args, expect}`;
@@ -312,7 +312,9 @@ A driver is any program that speaks JSON lines on stdin and stdout. It handles t
   left out is not checked; every one returned is compared after every step. It may add `probe`, the same instance
   read inside the product: where the two differ, that is a finding of its own, and the verdict stays. A driver that
   lists `observe-all` gets `observe {all}` instead, with every instance to look at, and answers for each of them at
-  once ([docs/cli.md](docs/cli.md), "Driver protocol"): that is most of a run's requests.
+  once ([docs/cli.md](docs/cli.md), "Driver protocol"): that is most of a run's requests;
+- `ready`, sent only to a driver that lists it, which answers with the steps the product is about to take by itself. One that the model
+  does not have there fails the scenario (`extra-step`). No scenario asks for such a step, so without this it goes unseen.
 
 A perform answers in one of five ways:
 

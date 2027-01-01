@@ -378,11 +378,15 @@ shortest path to where it breaks, up to the first step where the variant and the
 | `error` | the driver failed |
 
 Not testable is, for example, a step the binder never gets to, a difference only in a machine it does not observe, an action or instance the
-variant adds, an action it gives other parameters, a guard marked `bound=#true`, an environment action, a difference that is there from the
+variant adds, an action it gives other parameters, a guard marked `bound=#true`, a difference that is there from the
 start, and a variant that changes only the rule. For `deadlock`, when nothing differs on the way, the difference is the step out that the
 model has and the variant lacks. A difference in data that what the product reports, or the field's tolerance, can hide is not checked when it was not seen. It takes `--junit`, `--deadline` and `--json` (`statewalk.run/1` without
 `coverage`; a scenario is named `variant NAME: rule`). The driver is always asked for the model, never for a variant's name. A model
 without variants starts no driver and exits 0.
+
+Where the two part at an environment step that only the variant has there, nobody can ask the product to refuse it. A driver with the `ready` capability can show the
+difference all the same. The path runs as the model has it, and the variant counts as seen when the driver lists that action in its `readyActions` and does not report it as
+ready at the end of the path. Any other driver gets `not_checked`.
 
 ### `run --jobs N`
 
@@ -726,8 +730,11 @@ JUnit has a `<property name="level" value="ui"/>` in each suite.
 The outer `coverage` is null. A scenario's name ends with the start it ran from.
 
 `failure.kind` is one of `page-not-reached` and `page-saved-wrong` (only in a run of a page), `state-mismatch`, `data-mismatch`, `refusal-changed-state`,
-`refusal-changed-data`, `wait-changed-state`, `wait-changed-data`, `did-not-wait`, `waited`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`,
+`refusal-changed-data`, `wait-changed-state`, `wait-changed-data`, `did-not-wait`, `waited`, `accepted-forbidden`, `refused-allowed`, `wrong-refusal`, `invariant`, `extra-step`,
 `unsupported`, `fixture-unsupported`, `no-surface`, `driver-fault`, `invalid-scenario`.
+
+`extra-step`: the driver reported a step that the product is about to take by itself, and the model does not have it there (`ready` in "Driver protocol").
+`message` names that step; `failure.action` is the step before it, after which it was ready.
 
 `did-not-wait`: the product performed or refused what the model has it hold (`waits=#true`). `waited`: it held a step the model
 allows or has it refuse.
@@ -904,7 +911,7 @@ The text form marks anything the model does not state as `(not stated in the mod
 JSON lines on the driver's stdin and stdout; `Statewalk.DriverKit` implements it. Requests: `hello`,
 `reset {fixture}`, `perform {machine, action, instance, actor, role, args, expect}`,
 `advance {machine, action, instance, actor, role, args, expect, clockBy, clockTo}`,
-`observe {machine, instance}` or `observe {all}`, `save`, `restore {checkpoint, given}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
+`observe {machine, instance}` or `observe {all}`, `ready`, `save`, `restore {checkpoint, given}`, `bye`. Replies: `ok`, `done` (optional `fields` with reported values),
 `refused` (`code`, `uncoded`), `waiting`, `unsupported`, `fault`; an observe reply carries `state` and `fields`, and may carry `probe`. The
 README's "A driver" section has the semantics.
 
@@ -936,6 +943,20 @@ README's "A driver" section has the semantics.
   `observe` of it alone would be answered (`{"result": "ok", "state": "Paid", "fields": {...}, "probe": {...}}`). Another number of answers is a fault. A run looks at every instance after every
   step and attempt, so this is most of its requests. A DriverKit handler that lists the capability needs nothing more, since `ObserveAllAsync` calls `ObserveAsync` for each; one that can read
   them with one question to its product overrides it. In a configuration each part is asked as it can be. A driver that does not list it is asked as before.
+- **ready** asks which steps the product is about to take by itself, and is sent only to a driver whose hello lists `ready` in `capabilities`. A run asks only for steps
+  the model has, so without it a step too many goes unseen: a queue that stands ready to deliver an item a second time passes every scenario. The answer is `ok` with
+  `ready`, a list that is empty when there is none: `{"result": "ok", "ready": [{"machine": "Consumer", "action": "deliver", "instance": "c", "args": {"item": "a1"}}]}`.
+  - It is asked after the reset and after every step and attempt. Each step named must be one the model allows in that state, or has wait. Any other fails the scenario with
+    the kind `extra-step`, and so does an action the model does not know. What the driver leaves out, `instance` or one of the `args`, may be anything: it is enough that the
+    model has the step for one of them. No answer, or one without the list, is a driver fault.
+  - Report what the product shows, such as the pause point a thread stands at or the job at the head of a queue, not what the model would expect. Give a step the model has no name
+    for a name of your own. What the driver itself makes happen, such as a crash it plays, is not the product's step.
+  - `readyActions` in the hello lists the actions (`"Consumer.deliver"`) that the driver always reports when they are ready, so that leaving one out means that it is not. It may
+    list actions the model does not have. `run --variants` needs it ("Testing a driver by variants"). statewalk takes the list at its word.
+  - In a configuration, the parts that list the capability are asked and their answers put together. A step of an action that another binder performs is held against the whole model.
+  - A DriverKit handler overrides `ReadyAsync` and lists the capability. Without it nothing changes, except that a `run` of a model with environment steps says in one line that
+    a step too many would go unseen. A run of one page (`--page`) and `spaces` do not ask.
+  - A step that nothing shows before it is taken stays unseen.
 - **no surface**: a move marked `surface="api"` is never sent on another adapter (see the README's
   model reference).
 

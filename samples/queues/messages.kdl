@@ -70,15 +70,6 @@ machine "Consumer" {
     invariant "one-consumer-has-an-item" "has != none => count(Consumer where has == self.has) == 1"
 }
 
-// What the queue itself is about to do. Its steps are nobody's to ask for, so one it should not take can only be seen this way.
-machine "Queue" {
-    state "Resting" initial=#true observe="its thread waits for post"
-    state "Delivering" observe="its thread is about to deliver an item"
-    instance "queue"
-    action "hasWork" follows=#true { move from="Resting" to="Delivering"; requires "any(Item where mayGo) and any(Consumer where state is Asking)"; }
-    action "hasNone" follows=#true { move from="Delivering" to="Resting"; requires "not (any(Item where mayGo) and any(Consumer where state is Asking))"; }
-}
-
 eventually "every-item-is-consumed-in-the-end" "count(Item where place == consumed) == 3" within=60
 
 variant "delivered-twice" expect="nothing-is-consumed-twice" description="no acknowledgement yet: the queue takes the item for undelivered and gives it out again" {
@@ -91,8 +82,6 @@ variant "delivered-twice" expect="nothing-is-consumed-twice" description="no ack
             change "Consumer" where="state is Asking and turn > 0" { set "turn" 0; }
         }
     }
-    change "Queue.hasWork" "requires" from="any(Item where mayGo) and any(Consumer where state is Asking)" to="any(Item where mayGo or place == onItsWay) and any(Consumer where state is Asking)"
-    change "Queue.hasNone" "requires" from="not (any(Item where mayGo) and any(Consumer where state is Asking))" to="not (any(Item where mayGo or place == onItsWay) and any(Consumer where state is Asking))"
     // Nobody dies here, so that the second delivery is the fault alone.
     remove "Consumer.dies"
     remove "Consumer.returns"
@@ -108,8 +97,6 @@ variant "lost-with-its-consumer" expect="nothing-is-lost" description="the queue
 
 variant "two-of-one-producer-at-once" expect="a-producers-items-keep-their-order" description="the queue does not wait for the acknowledgement of the item before" {
     change "Consumer.deliver" "requires" from="turn == 0 and item.mayGo" to="turn == 0 and item.place == waiting and item.ahead == 0"
-    change "Queue.hasWork" "requires" from="any(Item where mayGo) and any(Consumer where state is Asking)" to="any(Item where place == waiting) and any(Consumer where state is Asking)"
-    change "Queue.hasNone" "requires" from="not (any(Item where mayGo) and any(Consumer where state is Asking))" to="not (any(Item where place == waiting) and any(Consumer where state is Asking))"
 }
 
 // No fault of the queue: a rule that is wrong. It forgets the items on their way, and the first delivery breaks it.

@@ -144,7 +144,9 @@ $ statewalk run $q/messages.kdl $q/faults/lost-with-its-consumer.feature --drive
 1 scenarios: 1 passed, 0 failed, 0 errors, 0 not checked
 ```
 
-In that failing run I used a model that knows about the fault. In your own project you would only have the model of the correct queue. `statewalk gen` writes scenarios from that model, enough to cover each step and each pair of steps that can follow one another. The correct message queue passes all 230 of them. The queue that loses items fails 82.
+In that failing run I used a model that knows about the fault. In your own project you would only have the model of the correct queue. `statewalk gen` writes scenarios from that model, enough to cover each step and each pair of steps that can follow one another. The correct message queue passes all 228 of them. The queue that loses items fails 82.
+
+One kind of fault needs more than that. A queue that delivers an item twice stands ready for a step the model does not have, and a run asks only for steps the model has. So the driver also reports, after each step, what the queue and its threads are about to do. A step the model lacks there fails the run, and the queue that delivers twice fails 61 of the 228.
 
 ## What this does not show
 
@@ -173,7 +175,7 @@ inside="dotnet $q/Queues.Race/bin/Release/net10.0/Queues.Race.dll"
 statewalk gen $q/queue.kdl --out out/queues/queue
 statewalk run $q/queue.kdl out/queues/queue --driver "$outside messages LostWithItsConsumer"
 
-# the 230 scenarios: first the correct queue, then the one that loses items
+# the 228 scenarios: first the correct queue, then the one that loses items
 statewalk gen $q/messages.kdl --out out/queues/messages
 rm out/queues/messages/refusals.feature
 statewalk run $q/messages.kdl out/queues/messages --driver "$inside messages"
@@ -182,6 +184,6 @@ statewalk run $q/messages.kdl out/queues/messages --driver "$inside messages Los
 
 The other commands are quoted in full above. `gen` also writes `refusals.feature`, with attempts at steps that are not allowed at that moment. Nobody can ask a queue for its inner steps, so the sample deletes that file.
 
-In the output above, `...` marks what I left out. On an Intel i7-11390H with 3 cores for the run, .NET SDK 10.0.405 and Ubuntu 24.04, `check` took 4.1 s for the mutex model and 3.5 s for the message model, each with its variants, and the 230 scenarios took 10.2 s on the correct queue.
+In the output above, `...` marks what I left out. On an Intel i7-11390H with 3 cores for the run, .NET SDK 10.0.405 and Ubuntu 24.04, `check` took 4.1 s for the mutex model and 3.5 s for the message model, each with its variants, and the scenarios of the message model took 10.2 s on the correct queue.
 
 To try this on a queue of your own, start with the five rules and check each one against your design before you write any steps. Ask where an item can be at every moment. In the sample, that question is what separated the right version of "nothing is lost" from the wrong one.
