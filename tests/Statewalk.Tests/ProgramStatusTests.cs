@@ -252,8 +252,8 @@ public sealed class ProgramStatusTests : IDisposable
     [InlineData("sleep 300 & wait", null, "-TERM")]
     // Will not hear of SIGTERM.
     [InlineData("trap '' TERM; sleep 300 & while :; do sleep 1; done", null, "-TERM")]
-    // Leaves at once and forgets what it started.
-    [InlineData("sleep 300 > /dev/null 2>&1 & exec cat > /dev/null", null, "-TERM")]
+    // Leaves at once and forgets what it started. Until then it holds its output open (3>&1): a driver that closes it has failed, and the run would end before the signal.
+    [InlineData("sleep 300 > /dev/null 2>&1 & exec cat 3>&1 > /dev/null", null, "-TERM")]
     public async Task A_stopped_run_ends_its_driver_and_what_that_started(string driver, string? left, string signal)
     {
         if (!OperatingSystem.IsLinux()) return;
