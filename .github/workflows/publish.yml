@@ -1,6 +1,7 @@
 name: release
 
-# Publishes Statewalk and Statewalk.DriverKit to nuget.org for a v* tag pushed to this repository.
+# Publishes Statewalk (with its package for each platform), Statewalk.DriverKit and Statewalk.Seams to nuget.org for a v* tag pushed to
+# this repository, once the tests have passed and Statewalk has been installed from the packages on every platform.
 # It uses nuget.org trusted publishing: no API key is stored anywhere. NuGet/login trades this job's GitHub OIDC
 # token for a one-hour key, which nuget.org grants only to this repository, this workflow file and the `production`
 # environment. That environment is limited to v* tags.
@@ -13,20 +14,11 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  test:
     if: github.repository == 'standardbeagle/statewalk'
     runs-on: ubuntu-latest
-    environment: production
-    permissions:
-      contents: read
-      id-token: write   # the OIDC token NuGet/login exchanges for a short-lived key
     timeout-minutes: 20
     steps:
-      - name: Only on GitHub's machines
-        if: runner.environment != 'github-hosted'
-        run: |
-          echo "::error::A job that can publish runs on GitHub's machines only."
-          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -36,20 +28,56 @@ jobs:
           v=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME does not match Version $v"; exit 1; }
       - run: dotnet test Statewalk.slnx -c Release
-      - run: |
-          dotnet pack src/Statewalk -c Release -o nupkg
-          dotnet pack src/Statewalk.DriverKit -c Release -o nupkg
-          dotnet pack src/Statewalk.Seams -c Release -o nupkg
-      - uses: actions/upload-artifact@v4
+
+  packages:
+    if: github.repository == 'standardbeagle/statewalk'
+    uses: ./.github/workflows/packages.yml
+
+  publish:
+    needs: [test, packages]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write   # the OIDC token NuGet/login exchanges for a short-lived key
+    timeout-minutes: 50
+    steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can publish runs on GitHub's machines only."
+          exit 1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@v4
         with:
           name: nupkg
-          path: nupkg/*.nupkg
+          path: nupkg
       - name: nuget.org login (trusted publishing)
         id: nuget
         uses: NuGet/login@v1
         with:
           user: ${{ vars.NUGET_USER }}
+      # Statewalk names the package of each platform. Until nuget.org serves those, installing Statewalk fails, so it goes last.
       - name: push to nuget.org
-        run: dotnet nuget push "nupkg/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
         env:
           NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          push() { dotnet nuget push "$1" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate; }
+          last=nupkg/Statewalk.$version.nupkg
+          [ -f "$last" ] || { echo "::error::$last is missing"; exit 1; }
+          for package in nupkg/*.nupkg; do
+            [ "$package" = "$last" ] || push "$package"
+          done
+          for package in nupkg/Statewalk.*.nupkg; do
+            [ "$package" != "$last" ] || continue
+            id=$(basename "$package" ".$version.nupkg" | tr '[:upper:]' '[:lower:]')
+            url=https://api.nuget.org/v3-flatcontainer/$id/$version/$id.$version.nupkg
+            until curl -sfIo /dev/null "$url"; do
+              [ $SECONDS -lt 2400 ] || { echo "::error::nuget.org does not serve $id $version yet. Run this job again: it pushes what is missing."; exit 1; }
+              sleep 20
+            done
+          done
+          push "$last"

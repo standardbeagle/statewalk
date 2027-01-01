@@ -39,11 +39,9 @@ jobs:
           npm run typecheck
           npx playwright install --with-deps --only-shell chromium
           npx vitest run
-      - name: pack
-        run: |
-          dotnet pack src/Statewalk -c Release --no-build -o nupkg
-          dotnet pack src/Statewalk.DriverKit -c Release --no-build -o nupkg
-          dotnet pack src/Statewalk.Seams -c Release --no-build -o nupkg
+
+  packages:
+    uses: ./.github/workflows/packages.yml
 
   platforms:
     # Seams talks across processes through files, and Windows has rules of its own for a file somebody else has open.

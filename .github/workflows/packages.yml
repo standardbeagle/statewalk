@@ -1,0 +1,70 @@
+name: packages
+
+# Packs Statewalk, Statewalk.DriverKit and Statewalk.Seams once, and installs Statewalk from those packages on every platform that has
+# its own package and on one that has none. ci.yml and publish.yml call it, so what a release pushes is checked the way a pull request is.
+# The packages are the artifact `nupkg` of the run.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      # No --no-build: each platform's package is compiled on its own.
+      - run: |
+          dotnet pack src/Statewalk -c Release -o nupkg
+          dotnet pack src/Statewalk.DriverKit -c Release -o nupkg
+          dotnet pack src/Statewalk.Seams -c Release -o nupkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nupkg
+          path: nupkg/*.nupkg
+
+  install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-latest, gets: compiled }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm, gets: compiled }
+          - { platform: linux-musl-x64, os: ubuntu-latest, gets: compiled, image: 'mcr.microsoft.com/dotnet/sdk:10.0-alpine' }
+          - { platform: linux-musl-arm64, os: ubuntu-24.04-arm, gets: compiled, image: 'mcr.microsoft.com/dotnet/sdk:10.0-alpine' }
+          - { platform: win-x64, os: windows-latest, gets: compiled }
+          - { platform: win-arm64, os: windows-11-arm, gets: compiled }
+          - { platform: osx-arm64, os: macos-latest, gets: compiled }
+          # It has no package of its own, so it gets the one for any platform.
+          - { platform: osx-x64, os: macos-15-intel, gets: portable }
+    name: install (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        if: '!matrix.image'
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nupkg
+          path: nupkg
+      - name: install and compare with a portable build
+        if: '!matrix.image'
+        shell: bash
+        run: |
+          dotnet build src/Statewalk -c Release
+          .github/scripts/check-tool.sh nupkg src/Statewalk/bin/Release/net10.0/Statewalk.dll ${{ matrix.gets }}
+      - name: install and compare with a portable build, in a container
+        if: matrix.image
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo ${{ matrix.image }} sh -c '
+            dotnet build src/Statewalk -c Release &&
+            .github/scripts/check-tool.sh nupkg src/Statewalk/bin/Release/net10.0/Statewalk.dll ${{ matrix.gets }}'

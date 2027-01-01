@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **statewalk comes compiled ahead of time** on Windows and Linux (x64 and arm64, Alpine included) and on Macs with Apple silicon, so `check` and `gen` of a small model take about a
+  third less time ([docs/performance.md](docs/performance.md)). Other platforms get a portable build, as before. The command to install it is the same. Installing takes the .NET 10 SDK or later, as before, and a mirrored feed needs the new packages
+  `Statewalk.<platform>` and `Statewalk.any` ([docs/cli.md](docs/cli.md), "Install").
 - **A model can declare fairness: `fair="weak"` or `fair="strong"`, on an action or a whole machine.** `within=` on an `eventually` is now optional. Without it the rule has to come true in the end on
   every way that is fair, so a consumer that polls no longer breaks it. Weak: a step that stays possible is taken in the end. Strong: so is one that is possible again and again, which a thread waiting for
   a contended lock needs. It is off by default, and `check` and `contract` print what a result assumes. A rule with `within=` is judged as before.

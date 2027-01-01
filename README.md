@@ -8,7 +8,7 @@ Here's what statewalk printed for a small Python blog where a deleted post could
 smallest path that fails (1 attempts): reset → delete on p1 as ann → publish on p1 as ann (expect refused)  [reproduced by replaying this path]
 ```
 
-It's a free, open-source command line tool (MIT or Apache-2.0) needing the .NET 10 runtime.
+It's a free, open-source command line tool (MIT or Apache-2.0) that you install with the .NET 10 SDK.
 
 ```bash
 dotnet tool install -g Statewalk
@@ -70,12 +70,15 @@ reference, including every JSON shape.
 
 ## Install
 
-statewalk is a .NET global tool (it needs the .NET 10 runtime or later; `tlc` also needs docker):
+statewalk is a .NET global tool. Installing it takes the .NET 10 SDK or later, running it the .NET 10 runtime or later, and `tlc` also docker:
 
 ```
 dotnet tool install -g Statewalk
 statewalk --version
 ```
+
+On Windows and Linux (x64 and arm64, Alpine included) and on Macs with Apple silicon it comes compiled ahead of time, so it starts faster.
+Elsewhere the same command installs a portable build.
 
 A .NET driver references the driver kit: `dotnet add package Statewalk.DriverKit`. A driver in any other
 language needs nothing from statewalk but the JSON-lines protocol below.

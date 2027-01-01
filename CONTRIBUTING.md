@@ -40,6 +40,20 @@ limited to v* tags. Publishing uses nuget.org trusted publishing: no API key is
 stored. The job trades its GitHub OIDC token for a one-hour key that nuget.org grants only to this repository's
 `publish.yml` in the `production` environment.
 
+Statewalk is packed as one package per platform, listed in `src/Statewalk/Statewalk.csproj`, and the package `Statewalk` that names them. `packages.yml` packs them, installs them on each
+platform and compares what `check` and `gen` say and write with a portable build (`.github/scripts/check-tool.sh`). CI and the release both run it. A platform added to the project file is
+added to its matrix too. The release pushes `Statewalk` last, once nuget.org serves the others, since installing it fails until then.
+
+What a maintainer does by hand for a release:
+
+1. Before the first release with a package per platform, look at the trusted publishing policy on nuget.org, which only its owner can see. It has to be active, belong to the profile in the
+   repository variable `NUGET_USER`, and its scope has to allow **new packages** with a pattern that matches `Statewalk.*`. A policy limited to the ids that exist would refuse
+   `Statewalk.any`, `Statewalk.linux-x64` and the others. Reserving the prefix `Statewalk.` is optional; it keeps others from taking such ids.
+2. Set `Version` in `Directory.Build.props`, date the entry in `CHANGELOG.md`, and merge.
+3. Push the tag `v<Version>`. That publishes: `production` asks nobody for approval.
+
+If the push stops halfway, run the job again: it skips what nuget.org already has.
+
 ## Licence
 
 statewalk is dual-licensed under MIT or Apache-2.0, at your option. Unless you say otherwise, a contribution you
