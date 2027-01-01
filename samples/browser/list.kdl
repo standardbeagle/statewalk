@@ -1,0 +1,28 @@
+// A list with a filter. It comes back to where it was on a reload and on back and forward.
+model "list"
+actor "reader" role="reader"
+machine "List" {
+    state "Shown" initial=#true {
+        supports "reload" "back" "forward" keeps="filter position"
+        unsupported "second-tab" reason="a second tab may start with the whole list"
+    }
+    state "Open" description="one entry of the list, which states nothing: check lists it"
+    instance "list"
+    field "filter" one-of="all open done"
+    field "position" type="int" initial=1 min=1 max=3
+    action "filter" sends=#false {
+        roles "reader"
+        param "by" one-of="all open done"
+        move from="Shown" to="Shown"
+        set "filter" "by"
+        set "position" 1
+    }
+    action "next" sends=#false {
+        roles "reader"
+        move from="Shown" to="Shown"
+        requires "position < 3"
+        add "position" 1
+    }
+    action "open" sends=#false { roles "reader"; move from="Shown" to="Open"; }
+    action "close" sends=#false { roles "reader"; move from="Open" to="Shown"; }
+}

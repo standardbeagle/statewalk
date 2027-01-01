@@ -1,0 +1,29 @@
+// A small shop. Its states and actions say nothing of a browser; `supports` and `sends` say what the screens promise in one.
+model "shop"
+actor "buyer" role="buyer"
+machine "Order" {
+    state "Empty" initial=#true { unsupported "reload" "back" "forward" "second-tab" "idle" "click-away" reason="there is nothing to come back to"; }
+    state "InCart" { supports "reload" "second-tab"; }
+    state "Addressed" { supports "reload" "back" "forward" "second-tab" "idle" "click-away" keeps="address"; }
+    state "Ordered" terminal=#true { supports "reload" keeps="orders address"; }
+    instance "order"
+    field "address" one-of="none mill-lane high-street"
+    field "orders" type="int" initial=0 bound=2
+    action "add" sends=#true {
+        unsupported "twice" "again-after-back" reason="a second press puts a second one in, which this model does not count"
+        roles "buyer"
+        move from="Empty" to="InCart"
+    }
+    action "address" sends=#false {
+        roles "buyer"
+        param "street" one-of="mill-lane high-street"
+        move from="InCart" to="Addressed"
+        move from="Addressed" to="Addressed"
+        set "address" "street"
+    }
+    action "place" sends=#true {
+        roles "buyer"
+        move from="Addressed" to="Ordered"
+        add "orders" 1
+    }
+}

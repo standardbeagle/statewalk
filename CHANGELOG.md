@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A model can say what its screens support in a browser.** `supports "reload" "back" "forward" "second-tab" "idle" "click-away" keeps="filter page"` in a state, and `sends=#true` on an action, which is then
+  pressed twice and sent again after going back. `gen` writes each once in `browser.feature` (`--browser-pairs` adds them to pairs), with fixed step names, so one UI driver can perform
+  them for every app. Nothing is assumed: what is not declared is not tried, and `check` lists the states and actions that say nothing, without failing. What a model without any of it
+  generates is unchanged. `samples/browser` has a shop and a list with the faults this finds ([docs/cli.md](docs/cli.md), "Browser steps"; [docs/design/browser-steps.md](docs/design/browser-steps.md)).
 - **statewalk comes compiled ahead of time** on Windows and Linux (x64 and arm64, Alpine included) and on Macs with Apple silicon, so `check` and `gen` of a small model take about a
   third less time ([docs/performance.md](docs/performance.md)). Other platforms get a portable build, as before. The command to install it is the same. Installing takes the .NET 10 SDK or later, as before, and a mirrored feed needs the new packages
   `Statewalk.<platform>` and `Statewalk.any` ([docs/cli.md](docs/cli.md), "Install").

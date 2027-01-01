@@ -27,6 +27,7 @@ internal sealed class Resolver(Model model, List<string> problems)
         {
             States = [.. m.States.Select(s => s.When == null ? s : s with { When = Condition(s.When, new Scope(m, null, $"{file}: state '{m.Name}.{s.Name}'")) })],
             Actions = [.. m.Actions.Select(a => Resolved(m, a, new Scope(m, a, $"{file}: action '{m.Name}.{a.Name}'")))],
+            BrowserSteps = [.. m.BrowserSteps.Select(a => Resolved(m, a, new Scope(m, a, $"{file}: action '{m.Name}.{a.Name}'")))],
         }).ToList();
         var invariants = model.Invariants.Select(i => i with { Expr = Condition(i.Expr, new Scope(i.Machine == null ? null : model.Machine(i.Machine), null, $"{file}: invariant '{i.Name}'")) }).ToList();
         var eventually = model.Eventually.Select(e => e with { Expr = Condition(e.Expr, new Scope(null, null, $"{file}: eventually '{e.Name}'")) }).ToList();

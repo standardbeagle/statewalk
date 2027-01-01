@@ -111,6 +111,10 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         public List<string> Attempting = [];
         /// <summary>The data as the last look saw it; <see cref="Unknown"/> where the driver left a field out.</summary>
         public DataValues? Seen;
+        /// <summary>What a browser step changed that the model promises nothing of, so that the run went on from what was seen; null while it is where the scenario has it.</summary>
+        public string? Adrift;
+        /// <summary>A field that decides what is allowed and that nobody saw after such a step: nothing after it can be judged.</summary>
+        public string? Unseen;
     }
 
     /// <summary>Stops a scenario: a failure (the product disagreed), an error (nothing could be concluded) or not checked (the driver cannot do a step).</summary>
@@ -147,9 +151,10 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
                 // Part of the Do before it, which its attempt says.
                 if (step is ExpectRefusedStep or ExpectWaitingStep) continue;
                 at = $"{Path.GetFileName(s.File)}:{step.Line}: {step.Text}";
+                if (ctx.Adrift != null && step is ExpectStateStep e) ExpectAfterBrowserStep(ctx, e);
                 // An Expect of a state asks for nothing: validation proved the model agrees, and the observation after the last step checked the product.
                 var attempts = ctx.Walk.AttemptsOf(step, k + 1 < s.Steps.Count ? s.Steps[k + 1] : null)
-                               ?? throw new Stop(Outcome.Error, "invalid-scenario", $"the model has no path to {(step is GivenStep g ? $"{g.Instance} {g.State}" : step is NavigateStep n ? $"{n.Instance} {n.State}" : step.Text)}", ctx.World, null, false);
+                               ?? throw new Stop(ctx.Adrift == null ? Outcome.Error : Outcome.NotChecked, ctx.Adrift == null ? "invalid-scenario" : "browser-step", $"the model has no path to {(step is GivenStep g ? $"{g.Instance} {g.State}" : step is NavigateStep n ? $"{n.Instance} {n.State}" : step.Text)}{(ctx.Adrift == null ? "" : $" from where the browser step left it: {ctx.Adrift}")}", ctx.World, null, false);
                 foreach (var a in attempts) await AttemptAsync(ctx, a, ct, fromScenario: true);
             }
             await ReadBackAsync(ctx, ReadBack.SavedWrong, "after the last step", ct);
@@ -193,12 +198,28 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
 
     private string ResetLabel => model.Fixture == null ? "reset" : $"reset (fixture {model.Fixture})";
 
-    private Task AttemptAsync(Ctx ctx, Attempt a, CancellationToken ct, bool fromScenario = false) => a.Expect switch
+    private Task AttemptAsync(Ctx ctx, Attempt a, CancellationToken ct, bool fromScenario = false)
     {
-        Expected.Done => PerformAsync(ctx, a.Step, a.Args, ct),
-        Expected.Waiting => WaitAsync(ctx, a.Step, a.Args, ct),
-        _ => ProbeAsync(ctx, ProbeOf(ctx.World, a.Step, a.Args), a.Args, a.Code, ct, fromScenario),
-    };
+        if (ctx.Unseen is { } unseen)
+            throw new Stop(Outcome.NotChecked, "browser-step", $"nothing tells whether the model allows {a.Step}: {unseen}", ctx.World, a.Step, false);
+        if (ctx.Adrift is { } left && PathStep.Forbids(model, ctx.World, a.Step.Action, a.Step.Instance, a.Step.Actor, a.Args) != null != (a.Expect != Expected.Done))
+            throw new Stop(Outcome.NotChecked, "browser-step", $"the model {(a.Expect == Expected.Done ? "has no" : "allows")} {a.Step} from where the browser step left it: {left}", ctx.World, a.Step, false);
+        return a.Expect switch
+        {
+            Expected.Done => PerformAsync(ctx, a.Step, a.Args, ct),
+            Expected.Waiting => WaitAsync(ctx, a.Step, a.Args, ct),
+            _ => ProbeAsync(ctx, ProbeOf(ctx.World, a.Step, a.Args), a.Args, a.Code, ct, fromScenario),
+        };
+    }
+
+    /// <summary>Validation compared an Expect with the model's own way. After a browser step that left something else, it is what was seen that has to agree.</summary>
+    private void ExpectAfterBrowserStep(Ctx ctx, ExpectStateStep e)
+    {
+        var machine = model.MachineOf(e.Instance);
+        var (expected, seen) = (machine.State(e.State).ObserveAs, machine.State(ctx.World[model.IndexOf(e.Instance)]).ObserveAs);
+        if (expected != seen)
+            throw new Stop(Outcome.Failed, "state-mismatch", $"the observed state differs from what the scenario expects: {ctx.Adrift}", ctx.World, null, false, [new Mismatch(e.Instance, expected, seen)]);
+    }
 
     /// <summary>What a driver is asked for a step: the call, and what the model expects it to change.</summary>
     internal static Request PerformRequest(Model.Model model, World world, Step step, IReadOnlyDictionary<string, string> args)
@@ -252,10 +273,12 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             if (!ctx.Replaying) coverage.UnsupportedSteps.Add($"{step.Action.Machine}.{step.Action.Name}@{before[model.IndexOf(step.Instance)]}");
             throw new Stop(Outcome.NotChecked, "unsupported", $"the driver cannot move the system's clock for {step} (its hello lists no 'clock' capability)", before, step, false);
         }
-        ctx.Transitions = LocalTransition.All(model, before, step);
-        ctx.Attempting = [.. ctx.Transitions.Select(x => Obligation.IdOf(ObligationKind.Transition, x.ToString())), .. ParamIds(step, args)];
+        // A browser step is no transition of the model: it is counted by itself.
+        var browser = step.Action.Browser == null ? null : BrowserSteps.KeyOf(step.Action, move.From);
+        ctx.Transitions = browser == null ? LocalTransition.All(model, before, step) : [];
+        ctx.Attempting = browser != null ? [Obligation.IdOf(ObligationKind.Browser, browser)] : [.. ctx.Transitions.Select(x => Obligation.IdOf(ObligationKind.Transition, x.ToString())), .. ParamIds(step, args)];
         // Two steps in a row are asked for only at the levels a model names.
-        if (model.Levels.Count > 0 && ctx.LastTransition is { } last) ctx.Attempting.Add(Obligation.IdOf(ObligationKind.Pair, BinderSpace.PairKey(last, ctx.Transitions[0])));
+        if (browser == null && model.Levels.Count > 0 && ctx.LastTransition is { } last) ctx.Attempting.Add(Obligation.IdOf(ObligationKind.Pair, BinderSpace.PairKey(last, ctx.Transitions[0])));
         var reply = await driver.SendAsync(PerformRequest(model, before, step, args), ct);
         Collect(ctx, reply);
         var line = $"{step} → {reply.Result}{(reply.Code == null ? "" : $" {reply.Code}")}";
@@ -284,6 +307,13 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         ctx.Walk.Take(step, args, Reported(step.Action, reply.Fields));
         ctx.Path.Add(step);
         ctx.PathArgs.Add(args);
+        if (browser != null)
+        {
+            if (!ctx.Replaying) coverage.Browser.Add(browser);
+            ctx.LastTransition = null;
+            await CheckAsync(ctx, before, step, ct);
+            return;
+        }
         if (!ctx.Replaying) RecordParams(step, args);
         var t = ctx.Transitions[0];
         if (!ctx.Replaying)
@@ -443,13 +473,17 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             var followed = taken.Count < 2 ? "" : $", which {string.Join(" and ", taken.Skip(1).Select(x => x.Step))} follow{(taken.Count == 2 ? "s" : "")}";
             return step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}{followed}";
         }
-        var (observed, observedData, data, mismatches, dataMismatches) = await ReadAsync(ctx, before, step, What, ct, probeCheck);
+        var read = await ReadAsync(ctx, before, step, What, ct, probeCheck);
+        var ofState = !probeCheck && step?.Action.Browser is { IsOfState: true };
+        if (ofState) read = Promised(ctx, step!, read);
+        var (observed, observedData, data, mismatches, dataMismatches) = read;
         if (mismatches.Count > 0)
             throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-state" : probeCheck ? "refusal-changed-state" : "state-mismatch",
                 $"the observed state differs from the model {What()}", before, step, probeCheck, mismatches.Concat(dataMismatches).ToList());
         if (dataMismatches.Count > 0)
             throw new Stop(Outcome.Failed, ctx.Waiting ? "wait-changed-data" : probeCheck ? "refusal-changed-data" : "data-mismatch",
-                $"the observed data differs from the model {What()}{(ctx.Waiting ? " (a call that waits changes no data)" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
+                $"the observed data differs from the model {What()}{(ctx.Waiting ? " (a call that waits changes no data)" : ofState ? $" (the state keeps {string.Join(", ", KeptBy(ctx, step!))})" : DataWhy(taken, step, probeCheck))}", before, step, probeCheck, dataMismatches);
+        if (ofState) GoOnFromSeen(ctx, step!, observed, data);
         ctx.Walk.GoOnFrom(data);
         var performed = step != null && !probeCheck && !ctx.Replaying;
         var silent = new HashSet<string>(StringComparer.Ordinal);
@@ -458,10 +492,10 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         if (performed)
         {
             // The driver's `done` speaks for the action performed. For what follows it there is only what was seen afterwards.
-            for (var at = 1; at < taken.Count; at++)
+            for (var at = 1; at < taken.Count && step!.Action.Browser == null; at++)
                 if (!Semantics.Shows(model, taken, at, ctx.Walk.Moved, i => Observes(model.Instances[i].Machine), i => seen[i] is not Unknown))
                     silent.Add(ctx.Attempting[at]);
-            Hold(ctx, taken.Select(x =>
+            Hold(ctx, step!.Action.Browser != null ? UnseenOf(ctx, step) : taken.Select(x =>
             {
                 var from = x.Before[model.IndexOf(x.Step.Instance)];
                 return Unseen(ctx, x.Step, Semantics.Touches(model, x.Step.Action, from), x.Step.Action.DataOpsFrom(from));
@@ -472,7 +506,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             if (options.Binder != null && !inv.Reads(model).All(Observes)) continue;
             if (Semantics.BrokenFor(model, inv, resolved, model.HasData ? seen : null) is not { } at)
             {
-                if (!performed || !Semantics.Judged(model, inv, resolved, model.HasData ? seen : null)) continue;
+                if (!performed || ctx.Transitions.Count == 0 || !Semantics.Judged(model, inv, resolved, model.HasData ? seen : null)) continue;
                 if (!coverage.Judged.TryGetValue(inv.Name, out var after)) coverage.Judged[inv.Name] = after = [];
                 after.UnionWith(ctx.Transitions.Select(x => x.ToString()));
                 continue;
@@ -481,8 +515,70 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             var over = model.HasData ? $"{resolved.Describe(model)}; {seen.Describe(model)}" : resolved.Describe(model);
             throw new Stop(Outcome.Failed, "invariant", $"invariant '{inv.Name}' ({inv.Text}) does not hold{(at.Length > 0 ? $" for {at}" : "")} over the observed {over}", before, step, probeCheck) { Detail = inv.Name };
         }
+        if (ctx.Unseen != null) return;
         await CheckReadyAsync(ctx, before, step, What, ct, probeCheck);
         if (options.Refusals && !ctx.Replaying && !probeCheck) await ProbeAllAsync(ctx, ct);
+    }
+
+    private IReadOnlyList<string> KeptBy(Ctx ctx, Step step) => step.Action.Moves.First(m => m.From == ctx.World[model.IndexOf(step.Instance)]).Keeps;
+
+    /// <summary>
+    /// What a browser step of a state is held to: that state and the fields it keeps. Of the rest, a state the model does not have is still
+    /// wrong, and every other value is taken as it was seen.
+    /// </summary>
+    private Reading Promised(Ctx ctx, Step step, Reading read)
+    {
+        var kept = KeptBy(ctx, step).Select(f => model.SlotOf(step.Instance, f)).ToHashSet();
+        var names = kept.Select(k => $"{step.Instance}.{model.DataSlots[k].Field.Name}").ToHashSet();
+        bool Known(string instance, string state) => model.MachineOf(instance).States.Any(s => s.ObserveAs == state);
+        var data = read.Data;
+        for (var i = 0; i < model.DataSlots.Count; i++)
+        {
+            var instance = model.DataSlots[i].Instance;
+            if (kept.Contains(i) || !Observes(instance.Machine) || model.MachineOf(instance.Name).State(ctx.World[model.IndexOf(instance.Name)]).Unborn) continue;
+            data = data.With(i, read.ObservedData[i]);
+        }
+        return read with
+        {
+            Data = data,
+            Mismatches = [.. read.Mismatches.Where(m => m.Instance == step.Instance || !Known(m.Instance, m.Observed))],
+            DataMismatches = [.. read.DataMismatches.Where(m => names.Contains(m.Instance))],
+        };
+    }
+
+    /// <summary>The model goes on from what the product shows after a browser step, since it promised only a part of it.</summary>
+    private void GoOnFromSeen(Ctx ctx, Step step, string[] observed, DataValues data)
+    {
+        var (was, seen) = (ctx.World, Resolve(ctx.World, observed));
+        var changes = Enumerable.Range(0, seen.Count).Where(i => seen[i] != was[i]).Select(i => $"{model.Instances[i].Name} is {seen[i]}, not {was[i]}").ToList();
+        if (was.Facts is { } facts)
+        {
+            for (var i = 0; i < facts.Count; i++)
+            {
+                if (facts[i] is Unknown) continue;
+                var slot = $"{model.DataSlots[i].Instance.Name}.{model.DataSlots[i].Field.Name}";
+                if (data[i] is Unknown) ctx.Unseen ??= $"after {step} the driver left out {slot}, which the model does not say is kept";
+                // Within its tolerance the model's own value stays, as after any step.
+                if (Values.Agree(model.DataSlots[i].Field, facts[i], data[i])) continue;
+                changes.Add($"{slot} is {Values.Format(data[i])}, not {Values.Format(facts[i])}");
+                facts = facts.With(i, data[i]);
+            }
+            seen = seen.With(facts);
+        }
+        ctx.Walk.GoOnFrom(seen);
+        if (changes.Count > 0) ctx.Adrift = $"after {step} {string.Join(", ", changes)}";
+    }
+
+    /// <summary>What the last look left out of what a browser step promises; null when it saw it all.</summary>
+    private string? UnseenOf(Ctx ctx, Step step)
+    {
+        if (step.Action.Browser!.Of is { } of)
+        {
+            var sent = model.MachineOf(step.Instance).ActionNamed(of)!;
+            return Unseen(ctx, step, Semantics.Touches(model, sent), sent.AllDataOps);
+        }
+        return !Observes(step.Action.Machine) ? $"{step.Action.Machine} is not observed"
+            : KeptBy(ctx, step).FirstOrDefault(f => ctx.Seen![model.SlotOf(step.Instance, f)] is Unknown) is { } field ? $"the driver left out {step.Action.Machine}.{field}" : null;
     }
 
     /// <summary>Asks a driver that can say so which steps the product is about to take, and fails at the first the model does not have there.</summary>
@@ -708,11 +804,11 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
         var taken = ctx.Path.Select((p, i) => p + ArgsText(p, ctx.PathArgs[i])).ToList();
         if (unperformed != null) taken.Add(unperformed + ArgsText(unperformed, NotDefault(ctx.Sent[^1])) + expected);
         const string tookThis = "the run took this path";
-        if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData || stop.Kind is ReadBack.NotReached or ReadBack.SavedWrong or ExtraStep.Kind)
+        if (stop.Kind is "data-mismatch" or "refusal-changed-data" or "wait-changed-data" || stop.Kind == "invariant" && model.HasData || stop.Kind is ReadBack.NotReached or ReadBack.SavedWrong or ExtraStep.Kind || ctx.Sent.Any(s => s.Action.Browser != null))
         {
             // Data depends on the parameters each step took, which the model's shortest control path does not
             // carry: the path the run took, with its parameters, is the reproduction. What was read back is about the whole path too,
-            // and so is what the product does next of itself.
+            // and so is what the product does next of itself. No search of the model takes a browser step.
             return new Failure(stop.Kind, stop.Message, at, stop.Mismatches, performedPath, taken, tookThis, ctx.Artifacts.ToList()) { Action = Failing(stop) };
         }
         var wayThere = stop.Failing != null && unperformed == null ? ctx.Path.SkipLast(1).ToList() : ctx.Path;

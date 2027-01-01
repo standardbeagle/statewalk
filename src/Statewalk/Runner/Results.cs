@@ -96,6 +96,8 @@ public sealed class Coverage
     public HashSet<string> CodesUnchecked { get; } = [];
     /// <summary>Parameter values performed or attempted, as <see cref="ParamKey"/>.</summary>
     public HashSet<string> Params { get; } = [];
+    /// <summary>Browser steps performed, as <see cref="Model.BrowserSteps.KeyOf"/>.</summary>
+    public HashSet<string> Browser { get; } = [];
     /// <summary>Per machine.field: how many observations compared it with the model.</summary>
     public Dictionary<string, int> DataCompared { get; } = new(StringComparer.Ordinal);
     /// <summary>Per machine.field: how many observations of an existing instance left it out.</summary>
@@ -120,7 +122,7 @@ public sealed class Coverage
 
     /// <summary>True when the model declares the transition's move has no surface on <see cref="Adapter"/>.</summary>
     public bool NoSurface(Model.Model model, LocalTransition t) =>
-        Adapter != null && model.Machine(t.Machine).Actions.FirstOrDefault(a => a.Name == t.Action) is { } a &&
+        Adapter != null && model.Machine(t.Machine).ActionNamed(t.Action) is { } a &&
         !Semantics.HasSurface(a, t.From, Adapter);
 
     /// <summary>
@@ -161,6 +163,9 @@ public sealed class Coverage
         return (space.LocalTransitions(), pairs, RefusalProbes(space).Select(p => p.Key).ToHashSet());
     }
 
+    /// <summary>The browser steps the model declares and a run can get to; none for a model that declares none.</summary>
+    public static IReadOnlyList<string> BrowserTargets(StateSpace space) => space.Model.BrowserSteps.Any() ? Gen.BrowserPaths.Targets(space) : [];
+
     public string Summary(StateSpace space)
     {
         var (t, p, r) = Targets(space);
@@ -172,7 +177,8 @@ public sealed class Coverage
         var noSurface = t.Count(x => !Transitions.Contains(x) && none.Contains(x));
         sb.AppendLine($"coverage: transitions {t.Count(x => Satisfied(none, x))}/{t.Count}{(noSurface > 0 ? $" ({noSurface} with no surface on adapter {Adapter})" : "")}, transition pairs {p.Count(x => Satisfied(none, x))}/{p.Count}, refusals {Refusals.Count(r.Contains)}/{r.Count}" +
                       (pt.Count > 0 ? $", parameter values {Params.Count(pt.Contains)}/{pt.Count}" : "") +
-                      (waits.Count > 0 ? $", waits {waits.Count(Waits.Contains)}/{waits.Count}" : ""));
+                      (waits.Count > 0 ? $", waits {waits.Count(Waits.Contains)}/{waits.Count}" : "") +
+                      (BrowserTargets(space) is { Count: > 0 } browser ? $", browser steps {browser.Count(Browser.Contains)}/{browser.Count}" : ""));
         var notChecked = new List<string>();
         if (Unsupported.Count > 0) notChecked.Add($"{Unsupported.Count} refusal probes the driver cannot attempt");
         if (WaitsUnsupported.Count > 0) notChecked.Add($"{WaitsUnsupported.Count} waits the driver cannot attempt");
@@ -211,7 +217,7 @@ public sealed class Coverage
             var key = $"{m.Name}.{f.Name}";
             data[key] = new System.Text.Json.Nodes.JsonObject { ["compared"] = DataCompared.GetValueOrDefault(key), ["notObserved"] = DataNotObserved.GetValueOrDefault(key) };
         }
-        return new System.Text.Json.Nodes.JsonObject
+        var report = new System.Text.Json.Nodes.JsonObject
         {
             ["transitions"] = new System.Text.Json.Nodes.JsonObject
             {
@@ -268,6 +274,13 @@ public sealed class Coverage
             ["unsupportedSteps"] = Arr(UnsupportedSteps),
             ["missingTransitions"] = Arr(t.Where(x => !Satisfied(none, x)).Select(x => x.ToString())),
         };
+        if (BrowserTargets(space) is { Count: > 0 } browser)
+            report["browser"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["targets"] = browser.Count, ["covered"] = browser.Count(Browser.Contains),
+                ["missing"] = new System.Text.Json.Nodes.JsonArray(browser.Where(k => !Browser.Contains(k)).Order(StringComparer.Ordinal).Select(k => (System.Text.Json.Nodes.JsonNode?)k).ToArray()),
+            };
+        return report;
     }
 
     private static System.Text.Json.Nodes.JsonObject TransitionJson(LocalTransition x, string? status)
@@ -303,6 +316,7 @@ public sealed class Coverage
         CodesChecked.UnionWith(other.CodesChecked);
         CodesUnchecked.UnionWith(other.CodesUnchecked);
         Params.UnionWith(other.Params);
+        Browser.UnionWith(other.Browser);
         Held.UnionWith(other.Held);
         Disagreed.UnionWith(other.Disagreed);
         foreach (var (id, unseen) in other.HalfSeen) HalfSeen.TryAdd(id, unseen);

@@ -63,7 +63,7 @@ public static class ModelLoader
         return wanted ?? throw new ModelException([$"{file}: the model has no variant '{variant}' ({(variants.Count == 0 ? "it declares none" : "it has " + string.Join(", ", variants.Select(v => v.Name)))})"]);
     }
 
-    /// <summary>The nodes a model or a variant of it is read from, with no variant in them: what <c>expand</c> prints.</summary>
+    /// <summary>The nodes a model or a variant of it is read from, with no variant in them and the browser steps written out: what <c>expand</c> prints.</summary>
     public static IReadOnlyList<KdlNode> Expand(string path, string? variant = null) => ExpandText(File.ReadAllText(path), path, variant);
 
     public static IReadOnlyList<KdlNode> ExpandText(string text, string path, string? variant = null)
@@ -71,8 +71,8 @@ public static class ModelLoader
         var model = Parse(text, path, variant);
         var all = ReadNodes(text, path);
         var nodes = all.Where(n => n.Name != "variant").ToList();
-        if (variant == null) return nodes;
-        return Renamed(Variants.Apply([.. nodes.Where(n => n.Name != "page")], all.First(n => n.Name == "variant" && n.Arg(0) == variant), (_, _) => { })!, model.Name);
+        if (variant == null) return BrowserSteps.Expand(nodes, path);
+        return BrowserSteps.Expand(Renamed(Variants.Apply([.. nodes.Where(n => n.Name != "page")], all.First(n => n.Name == "variant" && n.Arg(0) == variant), (_, _) => { })!, model.Name), path);
     }
 
     private static List<KdlNode> Renamed(IReadOnlyList<KdlNode> nodes, string name) =>
@@ -107,6 +107,7 @@ public static class ModelLoader
     {
         var problems = new List<string>();
         void Problem(KdlNode n, string message) => problems.Add($"{n.File ?? file}:{n.Line}: {message}");
+        nodes = BrowserSteps.Expand(nodes, file);
 
         string? name = null;
         var kind = ModelKind.Application;
@@ -245,7 +246,8 @@ public static class ModelLoader
             problems.Add($"{file}: action '{m.Name}.{a.Name}': param '{p.Name}' refers to machine '{p.Ref}', which the model does not declare");
             return p;
         }
-        return m with { Fields = known, Actions = [.. m.Actions.Select(a => a.Params.All(p => p.Ref == null) ? a : a with { Params = [.. a.Params.Select(p => Param(a, p))] })] };
+        List<ActionDef> Read(IReadOnlyList<ActionDef> actions) => [.. actions.Select(a => a.Params.All(p => p.Ref == null) ? a : a with { Params = [.. a.Params.Select(p => Param(a, p))] })];
+        return m with { Fields = known, Actions = Read(m.Actions), BrowserSteps = Read(m.BrowserSteps) };
     }
 
     private const string None = "none";
@@ -367,6 +369,7 @@ public static class ModelLoader
                     {
                         WhenText = c.Prop("when"),
                         When = c.Prop("when") is { } when ? Condition(when, c, $"state '{sn}'", problem) : null,
+                        SaysSupport = c.Children.Any(x => x.Name is "supports" or "unsupported"),
                     });
                     break;
                 case "instance":
@@ -402,7 +405,7 @@ public static class ModelLoader
         if (fair != Fairness.None)
         {
             // What follows has no turn of its own, and a fault is never owed one.
-            static bool HasTurn(ActionDef a) => !a.Follows && !a.Fault;
+            static bool HasTurn(ActionDef a) => !a.Follows && !a.Fault && a.Browser == null;
             if (!actions.Any(HasTurn)) problem(n, $"{n.Name} '{machineName}': fair= has no meaning, since it has no action that somebody takes and that is no fault");
             actions = [.. actions.Select(a => a.Fair == Fairness.None && HasTurn(a) ? a with { Fair = fair } : a)];
         }
@@ -437,7 +440,7 @@ public static class ModelLoader
             if (initial != null && states.Any(s => s.Name == initial) && n.Children.Any(c => c.Name == "state" && c.Flag("initial") || c.Name == "instance" && c.Prop("initial") != null))
                 problem(n, $"machine '{machineName}': its states are views, so the fields' initial values say where an instance starts, not initial");
         }
-        return new MachineDef(machineName, states, instances, actions) { Fields = fields, Lets = lets };
+        return new MachineDef(machineName, states, instances, [.. actions.Where(a => a.Browser == null)]) { Fields = fields, Lets = lets, BrowserSteps = [.. actions.Where(a => a.Browser != null)] };
     }
 
     private static Dictionary<string, object> ReadInitials(KdlNode n, string instance, IReadOnlyList<FieldDef> fields, Action<KdlNode, string> problem)
@@ -615,7 +618,7 @@ public static class ModelLoader
                     var surface = c.Prop("surface") is { } sf ? List(sf) : null;
                     if (surface is { Count: 0 }) problem(c, $"action '{name}': surface names the adapters that can perform the move (surface=\"api\")");
                     if (from == null || to == null) problem(c, $"action '{name}': a move needs from=\"...\" and to=\"...\"");
-                    else moves.Add(new Move(from, to, moveOps) { Effects = moveEffects, Surface = surface });
+                    else moves.Add(new Move(from, to, moveOps) { Effects = moveEffects, Surface = surface, Keeps = BrowserSteps.Words(c.Prop("keeps")) });
                     break;
                 case "case" or "else":
                     if (cases.Count > 0 && cases[^1].WhenText == null) problem(c, $"action '{name}': nothing is tried after else");
@@ -717,13 +720,16 @@ public static class ModelLoader
                         When = c.Prop("when") is { } told ? Condition(told, c, $"action '{name}': refusal '{code}'", problem) : null,
                     });
                     break;
+                case "unsupported":
+                    // Read where the browser steps are written out (BrowserSteps.Expand).
+                    break;
                 case "control":
                     var names = c.StringArgs().ToList();
                     if (names.Count == 0) problem(c, $"action '{name}': a control needs the accessible name of at least one control");
                     else controls.Add(new ControlDef(names, c.Prop("adapter"), List(c.Prop("from")), c.Prop("description")));
                     break;
                 default:
-                    problem(c, $"unknown node '{c.Name}' in action '{name}' (expected move, case, else, roles, requires, effect, change, param, report, set, add, keep, refusal, control, no-route or clock)");
+                    problem(c, $"unknown node '{c.Name}' in action '{name}' (expected move, case, else, roles, requires, effect, change, param, report, set, add, keep, refusal, control, no-route, clock or unsupported)");
                     break;
             }
         }
@@ -745,6 +751,8 @@ public static class ModelLoader
             Clock = clock,
             Follows = n.Flag("follows"),
             Fault = n.Flag("fault"),
+            Sends = n.Props.TryGetValue("sends", out var sends) ? sends as bool? : null,
+            Browser = BrowserSteps.Read(n, problem),
             Fair = ReadFair(n, $"action '{name}'", problem),
         };
     }
@@ -853,95 +861,11 @@ public static class ModelLoader
         var file = model.SourceFile;
         var roles = model.Actors.Select(a => a.Role).ToHashSet();
         foreach (var m in model.Machines)
-        {
-            foreach (var a in m.Actions)
-            {
-                var where = $"{file}: action '{m.Name}.{a.Name}'";
-                foreach (var mv in a.Moves)
-                {
-                    if (!m.HasState(mv.From)) problems.Add($"{where}: move from '{mv.From}', which the machine does not declare");
-                    if (!m.HasState(mv.To)) problems.Add($"{where}: move to '{mv.To}', which the machine does not declare");
-                }
-                foreach (var dup in a.Moves.GroupBy(x => x.From).Where(g => g.Count() > 1))
-                    problems.Add($"{where}: two moves leave '{dup.Key}', so the action is not deterministic");
-                foreach (var r in a.Roles.Where(r => !roles.Contains(r)))
-                    problems.Add($"{where}: role '{r}' is held by no actor");
-                if (a.Fault && a.Fair != Fairness.None) problems.Add($"{where}: fault=#true, and a fault is never owed a turn, so fair= has no meaning");
-                if (a.Follows) ValidateFollows(a, where, problems);
-                else if (a.Roles.Count == 0 && model.Actors.Count == 0)
-                    problems.Add($"{where}: the model declares no actor to perform it");
-                foreach (var c in a.Cases)
-                {
-                    if (c.To != null && !m.HasState(c.To)) problems.Add($"{where}: {c}: to '{c.To}', which the machine does not declare");
-                    if (c.To != null && m.IsView) problems.Add($"{where}: {c}: to '{c.To}', but the machine's states are views; set the fields");
-                    if (c.When != null) ValidateCondition(model, m, a, c.When, $"{where}: {c}", problems);
-                }
-                if (m.IsView && a.Moves.Count > 0) problems.Add($"{where}: it moves, but the machine's states are views; use cases that set the fields");
-                foreach (var p in model.DecidingParams(a).Where(p => p.IsInt ? p.Min == null || p.Max == null : p.Type == "string"))
-                    problems.Add($"{where}: param '{p.Name}' decides what happens, so every value of it is tried: name them with one-of=, or give an int min= and max=");
-                foreach (var op in a.AllDataOps.Where(o => o.Value?.Names().Any(n => n.Kind == "reported") == true && model.SlotOf(o.Instance ?? m.Instances.FirstOrDefault()?.Name ?? "", o.Field) is >= 0 and var slot && model.Decides && model.IsFact(slot)))
-                    problems.Add($"{where} line {op.Line}: {op.Kind} {op.Target}: a guard or a rule depends on this field, so it cannot come from what the driver reports; make it a param");
-                if (a.Creates && a.Cases.Count > 0)
-                {
-                    if (!m.States.Any(s => s.Unborn)) problems.Add($"{where}: creates=#true but the machine has no unborn state");
-                }
-                else if (a.Creates && !a.Moves.Any(mv => m.HasState(mv.From) && m.State(mv.From).Unborn))
-                    problems.Add($"{where}: creates=#true but no move leaves an unborn state");
-                foreach (var e in a.AllEffects)
-                {
-                    MachineDef? target = null;
-                    if (e.Instance != null)
-                    {
-                        var idx = model.IndexOf(e.Instance);
-                        if (idx < 0) problems.Add($"{where}: effect on unknown instance '{e.Instance}'");
-                        else target = model.MachineOf(e.Instance);
-                    }
-                    else
-                    {
-                        target = model.Machines.FirstOrDefault(x => x.Name == e.Machine);
-                        if (target == null) problems.Add($"{where}: effect on unknown machine '{e.Machine}'");
-                    }
-                    if (target != null)
-                    {
-                        if (target.IsView) problems.Add($"{where}: effect on '{target.Name}', whose states are views of its fields; set the fields");
-                        if (e.When == null && !target.HasState(e.From)) problems.Add($"{where}: effect from '{e.From}', which machine '{target.Name}' does not declare");
-                        if (!target.HasState(e.To)) problems.Add($"{where}: effect to '{e.To}', which machine '{target.Name}' does not declare");
-                    }
-                }
-                foreach (var p in a.Params) ValidateParam(p, where, problems);
-                foreach (var dup in a.Params.GroupBy(p => p.Name).Where(g => g.Count() > 1)) problems.Add($"{where}: param '{dup.Key}' is declared twice");
-                foreach (var r in a.Reports.Where(r => r.Min != null && r.Max != null && r.Min > r.Max)) problems.Add($"{where}: report '{r.Name}' has min above max");
-                if (a.Requires != null)
-                {
-                    ValidateCondition(model, m, a, a.Requires, where, problems);
-                    if (a.Creates && a.Requires.Names().Any(x => x.Kind == "instance" && x.Name == "self"))
-                        problems.Add($"{where}: requires names self, but a creating action's instance does not exist yet");
-                }
-                if (a.RequiresWaits && a.Environment)
-                    problems.Add($"{where}: requires waits=#true, but nobody attempts what the world does, so nobody waits");
-                foreach (var rf in a.RefusalCodes.Where(r => a.RequiresWaits && r.Reason == "guard"))
-                    problems.Add($"{where}: refusal '{rf.Code}' has reason 'guard', but the requires is waits=#true: the product waits there and refuses nothing");
-                if (a.Clock != null && !a.Environment)
-                    problems.Add($"{where}: clock is time passing, so the action must be environment=#true");
-                foreach (var mv in a.Moves.Where(mv => mv.Surface != null && a.Environment))
-                    problems.Add($"{where}: move from '{mv.From}' declares a surface, but an environment action has no adapter surface");
-                ValidateDataOps(model, m, a, where, problems);
-                foreach (var rf in a.RefusalCodes)
-                {
-                    if (rf.When != null) ValidateCondition(model, m, a, rf.When, $"{where}: refusal '{rf.Code}'", problems);
-                    foreach (var s in rf.From.Where(s => !m.HasState(s))) problems.Add($"{where}: refusal '{rf.Code}' from '{s}', which the machine does not declare");
-                    if (rf.Role != null && !roles.Contains(rf.Role)) problems.Add($"{where}: refusal '{rf.Code}' names role '{rf.Role}', which no actor holds");
-                }
-                foreach (var c in a.Controls)
-                foreach (var s in c.From.Where(s => !m.HasState(s)))
-                    problems.Add($"{where}: control '{string.Join(" → ", c.Names)}' from '{s}', which the machine does not declare");
-                foreach (var r in a.NoRoute)
-                {
-                    if (!roles.Contains(r)) problems.Add($"{where}: no-route names role '{r}', which no actor holds");
-                    else if (a.Roles.Count > 0 && a.Roles.Contains(r)) problems.Add($"{where}: no-route names role '{r}', which the action allows; no-route is for roles the model forbids");
-                }
-            }
-        }
+        foreach (var a in m.Actions) ValidateAction(model, m, a, roles, problems);
+        // What is wrong with an action is wrong with the browser steps made from it, and is told once.
+        if (problems.Count == 0)
+            foreach (var m in model.Machines)
+            foreach (var a in m.BrowserSteps) ValidateAction(model, m, a, roles, problems);
         foreach (var m in model.Machines)
         foreach (var s in m.States.Where(s => s.When != null))
         {
@@ -983,6 +907,95 @@ public static class ModelLoader
         if (problems.Count > 0) return;
         foreach (var s in Semantics.Following(model, model.Initial).Select(t => t.Step))
             problems.Add($"{file}: action '{s.Action.Machine}.{s.Action.Name}' follows=#true, but {s.Instance} could take it from the start, before any step it could follow");
+    }
+
+    private static void ValidateAction(Model model, MachineDef m, ActionDef a, IReadOnlySet<string> roles, List<string> problems)
+    {
+        var where = $"{model.SourceFile}: action '{m.Name}.{a.Name}'";
+        BrowserSteps.Validate(m, a, where, problems);
+        foreach (var mv in a.Moves)
+        {
+            if (!m.HasState(mv.From)) problems.Add($"{where}: move from '{mv.From}', which the machine does not declare");
+            if (!m.HasState(mv.To)) problems.Add($"{where}: move to '{mv.To}', which the machine does not declare");
+        }
+        foreach (var dup in a.Moves.GroupBy(x => x.From).Where(g => g.Count() > 1))
+            problems.Add($"{where}: two moves leave '{dup.Key}', so the action is not deterministic");
+        foreach (var r in a.Roles.Where(r => !roles.Contains(r)))
+            problems.Add($"{where}: role '{r}' is held by no actor");
+        if (a.Fault && a.Fair != Fairness.None) problems.Add($"{where}: fault=#true, and a fault is never owed a turn, so fair= has no meaning");
+        if (a.Follows) ValidateFollows(a, where, problems);
+        else if (a.Roles.Count == 0 && model.Actors.Count == 0)
+            problems.Add($"{where}: the model declares no actor to perform it");
+        foreach (var c in a.Cases)
+        {
+            if (c.To != null && !m.HasState(c.To)) problems.Add($"{where}: {c}: to '{c.To}', which the machine does not declare");
+            if (c.To != null && m.IsView) problems.Add($"{where}: {c}: to '{c.To}', but the machine's states are views; set the fields");
+            if (c.When != null) ValidateCondition(model, m, a, c.When, $"{where}: {c}", problems);
+        }
+        if (m.IsView && a.Browser == null && a.Moves.Count > 0) problems.Add($"{where}: it moves, but the machine's states are views; use cases that set the fields");
+        foreach (var p in model.DecidingParams(a).Where(p => p.IsInt ? p.Min == null || p.Max == null : p.Type == "string"))
+            problems.Add($"{where}: param '{p.Name}' decides what happens, so every value of it is tried: name them with one-of=, or give an int min= and max=");
+        foreach (var op in a.AllDataOps.Where(o => o.Value?.Names().Any(n => n.Kind == "reported") == true && model.SlotOf(o.Instance ?? m.Instances.FirstOrDefault()?.Name ?? "", o.Field) is >= 0 and var slot && model.Decides && model.IsFact(slot)))
+            problems.Add($"{where} line {op.Line}: {op.Kind} {op.Target}: a guard or a rule depends on this field, so it cannot come from what the driver reports; make it a param");
+        if (a.Creates && a.Cases.Count > 0)
+        {
+            if (!m.States.Any(s => s.Unborn)) problems.Add($"{where}: creates=#true but the machine has no unborn state");
+        }
+        else if (a.Creates && !a.Moves.Any(mv => m.HasState(mv.From) && m.State(mv.From).Unborn))
+            problems.Add($"{where}: creates=#true but no move leaves an unborn state");
+        foreach (var e in a.AllEffects)
+        {
+            MachineDef? target = null;
+            if (e.Instance != null)
+            {
+                var idx = model.IndexOf(e.Instance);
+                if (idx < 0) problems.Add($"{where}: effect on unknown instance '{e.Instance}'");
+                else target = model.MachineOf(e.Instance);
+            }
+            else
+            {
+                target = model.Machines.FirstOrDefault(x => x.Name == e.Machine);
+                if (target == null) problems.Add($"{where}: effect on unknown machine '{e.Machine}'");
+            }
+            if (target != null)
+            {
+                if (target.IsView) problems.Add($"{where}: effect on '{target.Name}', whose states are views of its fields; set the fields");
+                if (e.When == null && !target.HasState(e.From)) problems.Add($"{where}: effect from '{e.From}', which machine '{target.Name}' does not declare");
+                if (!target.HasState(e.To)) problems.Add($"{where}: effect to '{e.To}', which machine '{target.Name}' does not declare");
+            }
+        }
+        foreach (var p in a.Params) ValidateParam(p, where, problems);
+        foreach (var dup in a.Params.GroupBy(p => p.Name).Where(g => g.Count() > 1)) problems.Add($"{where}: param '{dup.Key}' is declared twice");
+        foreach (var r in a.Reports.Where(r => r.Min != null && r.Max != null && r.Min > r.Max)) problems.Add($"{where}: report '{r.Name}' has min above max");
+        if (a.Requires != null)
+        {
+            ValidateCondition(model, m, a, a.Requires, where, problems);
+            if (a.Creates && a.Requires.Names().Any(x => x.Kind == "instance" && x.Name == "self"))
+                problems.Add($"{where}: requires names self, but a creating action's instance does not exist yet");
+        }
+        if (a.RequiresWaits && a.Environment)
+            problems.Add($"{where}: requires waits=#true, but nobody attempts what the world does, so nobody waits");
+        foreach (var rf in a.RefusalCodes.Where(r => a.RequiresWaits && r.Reason == "guard"))
+            problems.Add($"{where}: refusal '{rf.Code}' has reason 'guard', but the requires is waits=#true: the product waits there and refuses nothing");
+        if (a.Clock != null && !a.Environment)
+            problems.Add($"{where}: clock is time passing, so the action must be environment=#true");
+        foreach (var mv in a.Moves.Where(mv => mv.Surface != null && a.Environment))
+            problems.Add($"{where}: move from '{mv.From}' declares a surface, but an environment action has no adapter surface");
+        ValidateDataOps(model, m, a, where, problems);
+        foreach (var rf in a.RefusalCodes)
+        {
+            if (rf.When != null) ValidateCondition(model, m, a, rf.When, $"{where}: refusal '{rf.Code}'", problems);
+            foreach (var s in rf.From.Where(s => !m.HasState(s))) problems.Add($"{where}: refusal '{rf.Code}' from '{s}', which the machine does not declare");
+            if (rf.Role != null && !roles.Contains(rf.Role)) problems.Add($"{where}: refusal '{rf.Code}' names role '{rf.Role}', which no actor holds");
+        }
+        foreach (var c in a.Controls)
+        foreach (var s in c.From.Where(s => !m.HasState(s)))
+            problems.Add($"{where}: control '{string.Join(" → ", c.Names)}' from '{s}', which the machine does not declare");
+        foreach (var r in a.NoRoute)
+        {
+            if (!roles.Contains(r)) problems.Add($"{where}: no-route names role '{r}', which no actor holds");
+            else if (a.Roles.Count > 0 && a.Roles.Contains(r)) problems.Add($"{where}: no-route names role '{r}', which the action allows; no-route is for roles the model forbids");
+        }
     }
 
     /// <summary>A guard or a case: it decides before the step, on what is known then.</summary>

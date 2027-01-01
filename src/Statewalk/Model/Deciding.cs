@@ -29,7 +29,7 @@ internal sealed class Deciding
         static IEnumerable<Expr> Reads(DataOp o) => new[] { o.When, o.Value }.OfType<Expr>();
         bool ReadsData(Expr e) => e.Names().Any(n => n.Kind is "field" or "param");
         // Who acts is known to the search only when the action is bound to it, so one that reads it anywhere is.
-        foreach (var a in model.Actions.Where(a => a.Params.All(p => p.Name != ActionDef.Actor)))
+        foreach (var a in model.Actions.Concat(model.BrowserSteps).Where(a => a.Params.All(p => p.Name != ActionDef.Actor)))
             if (Conditions(a).Concat(a.AllDataOps.SelectMany(Reads)).SelectMany(e => e.Names()).Any(n => n is { Kind: "param", Name: ActionDef.Actor })) _byActor.Add((a.Machine, a.Name));
         Any = _byActor.Count > 0 || model.Machines.Any(m => m.IsView || m.Fields.Any(f => f.Type is "bool" or "choice" or "set" || f.Min != null || f.Max != null)
                                       || m.Instances.Any(i => i.Initials.Count > 0)
@@ -60,7 +60,7 @@ internal sealed class Deciding
                 foreach (var read in Reads(o)) open.Enqueue((read, m.Name));
             }
         for (var i = 0; i < Facts.Length; i++) Facts[i] = _fields.Contains((model.DataSlots[i].Field.Machine, model.DataSlots[i].Field.Name));
-        foreach (var a in model.Actions)
+        foreach (var a in model.Actions.Concat(model.BrowserSteps))
         {
             var read = Conditions(a).Concat(a.AllDataOps.Where(o => _fields.Contains(Target(a.Machine, o))).SelectMany(Reads))
                 .SelectMany(e => e.Names()).Where(n => n.Kind == "param").Select(n => n.Name).ToHashSet();

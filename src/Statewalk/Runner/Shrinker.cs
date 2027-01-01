@@ -17,7 +17,7 @@ public sealed record PathStep(ActionDef Action, string Instance, string? Actor, 
 {
     internal static PathStep Of(Model.Model model, World world, Step step, IReadOnlyDictionary<string, string> args, Expected expect, string? code = null)
     {
-        var declared = model.Machine(step.Action.Machine).Actions.First(a => a.Name == step.Action.Name);
+        var declared = model.Machine(step.Action.Machine).ActionNamed(step.Action.Name)!;
         var full = Params.Full(step.Action, args);
         return new PathStep(declared, step.Instance, step.Actor, full, expect, expect == Expected.Done ? null : Forbids(model, world, declared, step.Instance, step.Actor, full), code);
     }
@@ -268,7 +268,8 @@ internal sealed class Shrinker(Model.Model model, int limit, Func<IReadOnlyList<
         for (var i = 0; i < path.Count; i++)
         {
             var s = path[i];
-            var fits = PathStep.Forbids(model, world, s.Action, s.Instance, s.Actor, s.Args) == s.Forbidden;
+            var last = allowed.LastOrDefault(a => a.Expect == Expected.Done);
+            var fits = PathStep.Forbids(model, world, s.Action, s.Instance, s.Actor, s.Args) == s.Forbidden && !BrowserSteps.IsOutOfPlace(s.Action, s.Instance, last?.Action, last?.Instance);
             if (fits && s.Expect == Expected.Done)
             {
                 var next = Semantics.Apply(model, world, s.Bound(model).Action, s.Instance);

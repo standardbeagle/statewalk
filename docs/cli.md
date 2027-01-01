@@ -32,7 +32,7 @@ the same. A feed of your own that mirrors statewalk needs these packages too.
 |---|---|
 | `statewalk check <model.kdl> [--out DIR] [--memory SIZE]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. A search that needs more than SIZE of memory ends with exit 4 (see "Memory of a search"). |
 | `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--memory SIZE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most SIZE of memory (`512m`, `2g`; default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks an `eventually` without `within=` as a temporal property, with the fairness the model declares, and names those with `within=`, which it does not check. When something breaks, it runs TLC once more for each rule without a bound, since TLC stops at the first. Its time and memory grow steeply with the number of `fair="strong"` actions times instances: declare it only where weak is too little. |
-| `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N] [--memory SIZE]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`. A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
+| `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N] [--browser-pairs] [--memory SIZE]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`, and when a screen or an action declares browser steps, `browser.feature` (see "Browser steps"). A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
 | `statewalk plan <model.kdl> [<file.feature\|DIR>...] --out FILE [--variant NAME]` | Write scenarios with what has to be seen after every step, for a player without an engine. See "Plans". |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
@@ -44,7 +44,7 @@ the same. A feed of your own that mirrors statewalk needs these packages too.
 | `statewalk spaces <spaces.kdl> [--space NAME] [--estimate] [--out DIR] [options]` | Judge each state space of a project by the kind of evidence it claims, and the rules that span them. See "State spaces". |
 | `statewalk explain <model.kdl> <trace.jsonl\|DIR>...` | Say whether executions somebody else drove are ones the model allows. See "Explaining a trace". |
 | `statewalk testability <FILE\|DIR>... [--threshold N]` | Say how large each driver is and why the large ones are. See "Large drivers". |
-| `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it. The text loads as a model by itself; comments are not kept. |
+| `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it and its browser steps written out. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
 | `statewalk --version` | Version and driver protocol version. |
 
@@ -96,6 +96,46 @@ byte for byte:
 | `samples/timer` | 95 | 95 |
 | `samples/weeks` | 35 | 35 |
 | `drivers/react-hooks/sample/use-search` | 107 | 107 |
+
+### Browser steps
+
+A model can say which steps of a browser a screen supports, and only what it says is tried:
+
+```kdl
+state "Shown" initial=#true {
+    supports "reload" "back" "forward" keeps="filter position"
+    unsupported "second-tab" reason="a second tab may start with the whole list"
+}
+action "place" sends=#true { ... }
+action "add" sends=#true { unsupported "twice" "again-after-back" reason="each press adds one more"; ... }
+action "filter" sends=#false { ... }
+```
+
+Each becomes an action, which a driver is sent as any other (`perform`, with machine, instance, actor and role). **The names are fixed**, so one UI driver can perform them for every app:
+
+| action | the driver | what is checked then |
+|---|---|---|
+| `reload` | reloads the page | the instance is in the same state, and the fields in `keeps` have their values |
+| `back` | goes on to another page, then back | the same |
+| `forward` | goes back, then forward | the same |
+| `second-tab` | opens the same address in a second tab and goes on there | the same |
+| `idle` | lets time pass until nothing is pending (a delayed save) | the same |
+| `click-away` | clicks where nothing is | the same |
+| `ACTION-twice` | presses twice, the second time before the first is answered; with ACTION's parameters | everything: what ACTION does, once |
+| `ACTION-again-after-back` | goes back and sends again with the same values; always right after ACTION | everything: nothing has changed |
+
+- `back` and `forward` end on the screen they started from. A driver that cannot do a step answers `unsupported`, and the scenario is not checked.
+- After a step of a state, the fields not in `keeps` and the other records are taken as they are seen, and the run goes on from there. If the model then has no way to do a later step, the
+  scenario is not checked, with the kind `browser-step`. Invariants are judged as after any step.
+- `gen` writes `browser.feature`: each step once for each state that supports it, and each of the two sends once for each action. The way to a step leaves as many of the fields it keeps as
+  possible at another value than they start with, since a list that forgets its filter looks right when none was set. `--browser-pairs` adds `browser-pairs.feature`: each of
+  them with every step that can come right before or after it.
+- They are no part of the search, so states, transitions, pairs, refusals, `eventually`, the TLA+ module and the state spaces are as without them. Nobody is refused one.
+- With `--binders`, only the binder at level `ui` performs them, and `place` has an obligation of the kind `browser` for each.
+- `check` lists the states that have neither `supports` nor `unsupported` and the actions without `sends`. That is information and never a failure, and only for a model that declares
+  something of this. An `unsupported` in an action needs a reason; in a state it can have one.
+
+`samples/browser` has a shop and a list with faults to put in. The design is in [design/browser-steps.md](design/browser-steps.md).
 
 ### Smaller failures
 
@@ -611,6 +651,9 @@ A model with an `eventually` without `within=` has `assumed`, which its result r
 actions with that fairness. It is also assumed that something goes on as long as any step but a fault can. Each object in `variants` has its own. In the text output the line begins with `assumed for`.
 Where data decides nothing, `files` then ends with `<name>_control.tla` and `.cfg`, the model without its data, which has these rules.
 
+A model that declares browser steps has `browser`: `steps`, each step that is generated (`"Order.reload in Addressed"`, `"Order.place-twice"`), `silentStates` and `silentActions`, those that do not say.
+For others the field is left out.
+
 A model that names its levels has them in `levels`, here and in `statewalk.contract/1`; for others the field is left out.
 
 With `--variants`, `variants` holds one object per variant: `name`, `model` (the expanded model's name), `ok`, `expect`, `missing`
@@ -805,6 +848,7 @@ With `--no-confirm` and a failure that is not about data, it is the model's shor
 - `unsupportedSteps` lists allowed steps the driver could not perform, as `Machine.action@State`.
 - `probes` counts, per `Machine.state` and `Machine.field` a driver read inside the product, how often that was `compared` with the public
   reading and how often it was `notCompared` because the public reading, or the model, has no such field.
+- `browser` is there when the model declares browser steps: `{ "targets": 11, "covered": 10, "missing": ["Order.place-twice"] }`.
 - `params.total` counts each parameter's generation values. `data` counts, per `Machine.field`, the
   observations that compared it and those of an existing instance that left it out.
 

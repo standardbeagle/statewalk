@@ -5,17 +5,17 @@ using Statewalk.Scenarios;
 
 namespace Statewalk.Binders;
 
-public enum ObligationKind { Transition, Refusal, Param, Invariant, Wait, Pair }
+public enum ObligationKind { Transition, Refusal, Param, Invariant, Wait, Pair, Browser }
 
 /// <summary>
-/// Something the model says that a run has to show: a transition, a refusal, a parameter's value, an invariant, a wait or, at a level
-/// (<see cref="Level"/>), two transitions one after the other.
+/// Something the model says that a run has to show: a transition, a refusal, a parameter's value, an invariant, a wait, a browser step
+/// (<see cref="BrowserSteps"/>) or, at a level (<see cref="Level"/>), two transitions one after the other.
 /// <see cref="Key"/> is the name coverage gives it; <see cref="Reason"/> and
 /// <see cref="Code"/> (null when the model names none) are a refusal's. A value that is refused has the reason <c>param</c>.
 /// </summary>
 public sealed record Obligation(ObligationKind Kind, string Key, string? Reason = null, string? Code = null)
 {
-    public static readonly string[] KindNames = ["transition", "refusal", "param", "invariant", "wait", "pair"];
+    public static readonly string[] KindNames = ["transition", "refusal", "param", "invariant", "wait", "pair", "browser"];
 
     public static ObligationKind? KindNamed(string name) => Array.IndexOf(KindNames, name) is >= 0 and var i ? (ObligationKind)i : null;
 
@@ -52,6 +52,11 @@ public sealed class BinderSpace
 
     /// <summary>The transitions of <see cref="Transitions"/> it can take one after the other, by key, each with the first steps that do. Found when asked for: only a level runs them.</summary>
     public IReadOnlyDictionary<string, (Edge First, Edge Second)> Pairs => _pairs ??= PairsIn(Space, e => Transitions.ContainsKey(LocalTransition.Of(Model, e).ToString()));
+
+    /// <summary>The browser steps it can perform and see the record of.</summary>
+    internal IReadOnlyList<Gen.BrowserPath> BrowserPaths => _browser ??= [.. Gen.BrowserPaths.Of(Space, (w, s) => Semantics.HasSurface(s.Action, w[Model.IndexOf(s.Instance)], Binder.Adapter)).Where(p => Semantics.Touches(Model, p.Step.Step.Action).All(Binder.CanObserve))];
+
+    private IReadOnlyList<Gen.BrowserPath>? _browser;
 
     public static string PairKey(LocalTransition first, LocalTransition second) => $"{first}, then {second}";
 
@@ -152,6 +157,7 @@ public sealed class BinderSpace
         ObligationKind.Param => Params.Contains(o.Key),
         ObligationKind.Wait => Waits.ContainsKey(o.Key),
         ObligationKind.Pair => Pairs.ContainsKey(o.Key),
+        ObligationKind.Browser => BrowserPaths.Any(p => p.Key == o.Key),
         _ => Invariants.ContainsKey(o.Key),
     };
 }
@@ -193,6 +199,7 @@ public sealed class ModelObligations
             .. Values(model),
             .. _waits.Keys.Select(k => new Obligation(ObligationKind.Wait, k)),
             .. model.Invariants.Select(i => new Obligation(ObligationKind.Invariant, i.Name)),
+            .. Coverage.BrowserTargets(_space).Select(k => new Obligation(ObligationKind.Browser, k)),
         ];
         _pairs = new(() => BinderSpace.PairsIn(_space));
     }
@@ -203,8 +210,8 @@ public sealed class ModelObligations
 
     /// <summary>What one level has to show (<see cref="Level.Depth"/>).</summary>
     public IEnumerable<Obligation> At(string level) => level == Level.Ui
-        ? All.Where(o => o.Kind is ObligationKind.Transition or ObligationKind.Refusal || o is { Kind: ObligationKind.Param, Reason: not null })
-        : All.Concat(_pairs.Value.Keys.Select(k => new Obligation(ObligationKind.Pair, k)));
+        ? All.Where(o => o.Kind is ObligationKind.Transition or ObligationKind.Refusal or ObligationKind.Browser || o is { Kind: ObligationKind.Param, Reason: not null })
+        : All.Where(o => o.Kind != ObligationKind.Browser).Concat(_pairs.Value.Keys.Select(k => new Obligation(ObligationKind.Pair, k)));
 
     /// <summary>Why none of these binders can check the obligation.</summary>
     public string WhyNot(Obligation o, IReadOnlyList<BinderSpace> spaces)
@@ -248,6 +255,9 @@ public sealed class ModelObligations
             case ObligationKind.Param:
                 var of = Model.Actions.First(x => o.Key.StartsWith($"{x.Machine}.{x.Name} ", StringComparison.Ordinal));
                 return Action(of, Changed(of, Semantics.Touches(Model, of)));
+            case ObligationKind.Browser:
+                var browser = Model.BrowserSteps.First(x => o.Key == $"{x.Machine}.{x.Name}" || o.Key.StartsWith($"{x.Machine}.{x.Name} in ", StringComparison.Ordinal));
+                return binders.Any(b => (b.Level ?? b.Name) == Statewalk.Model.Level.Ui) ? Action(browser, Semantics.Touches(Model, browser)) : "no binder is at the level ui, where the browser is (level=\"ui\")";
             default:
                 var reads = Model.Invariants.First(i => i.Name == o.Key).Reads(Model);
                 return binders.Any(b => reads.All(b.CanObserve))

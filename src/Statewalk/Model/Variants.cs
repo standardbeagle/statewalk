@@ -28,12 +28,14 @@ public static class Variants
         ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe", "when"],
         ["instance"] = ["initial"],
         ["field"] = ["type", "initial", "tolerance", "bound", "observe", "one-of", "set-of", "ref", "min", "max"],
-        ["action"] = ["creates", "environment", "follows", "fault", "fair"],
+        ["action"] = ["creates", "environment", "follows", "fault", "fair", "sends"],
         ["actor"] = ["role"],
         ["invariant"] = [],
         ["eventually"] = ["within"],
         ["requires"] = ["bound", "waits"],
         ["move"] = ["from", "to", "surface"],
+        ["supports"] = ["keeps"],
+        ["unsupported"] = ["reason"],
         ["effect"] = ["instance", "machine", "from", "to"],
         ["param"] = ["type", "default", "min", "max", "min-length", "max-length", "refusal", "one-of"],
         ["report"] = ["type", "min", "max", "default"],
@@ -201,7 +203,8 @@ public static class Variants
             case "add":
                 if (edit.Children.Count == 0) throw new EditException("add takes a block with what it adds");
                 if (direct && edit.Props.Keys.Any(k => k != "kind")) throw new EditException("add takes no from= or to=");
-                if (node.Name is not ("machine" or "record" or "action" or "move" or "param" or "case" or "else" or "instance")) throw new EditException($"add: a {node.Name} holds no nodes");
+                if (node.Name is not ("machine" or "record" or "state" or "action" or "move" or "param" or "case" or "else" or "instance")) throw new EditException($"add: a {node.Name} holds no nodes");
+                if (node.Name == "state" && edit.Children.FirstOrDefault(c => c.Name is not ("supports" or "unsupported")) is { } foreign) throw new EditException($"add: a state holds only supports and unsupported, not '{foreign.Name}'");
                 if (node.Name == "param" && edit.Children.FirstOrDefault(c => c.Name != "choice") is { } other) throw new EditException($"add: a param holds only choice, not '{other.Name}'");
                 return node with { Children = Added(node.Children, edit.Children, $"{node.Name} '{edit.Arg(0)}'") };
             default:

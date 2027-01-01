@@ -10,7 +10,8 @@ namespace Statewalk.Gen;
 /// transitions, every refusal in every reachable world and, for an action with parameters, each
 /// parameter's boundary and class values (params.feature, only when the model declares a parameter) and every two
 /// values of two parameters together (combinations.feature, only when an action has two); and every
-/// attempt that waits (waits.feature, only when a guard is marked <c>waits=#true</c>).
+/// attempt that waits (waits.feature, only when a guard is marked <c>waits=#true</c>); and each browser step a state or a sending
+/// action supports (browser.feature, only when the model declares one, see <see cref="BrowserPaths"/>).
 /// Each scenario spells out the model's
 /// shortest path as Do lines, so what runs is reviewable text, not a search at run time.
 /// A transition, pair or in-domain value whose end looks like another state goes on until the two differ (<see cref="LookAlikes"/>).
@@ -31,7 +32,8 @@ public static class Generator
     /// <param name="combinations">The most scenarios that combine the values of one action's parameters.</param>
     /// <param name="seed">Which of the equally good combinations are chosen; the same seed gives the same files.</param>
     /// <param name="bound">How much memory the search may hold.</param>
-    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed, SearchBound? bound = null)
+    /// <param name="browserPairs">Also writes each browser step with every step before and after it.</param>
+    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed, SearchBound? bound = null, bool browserPairs = false)
     {
         var space = StateSpace.Explore(model, bound: bound);
         var alike = new LookAlikes(space);
@@ -39,6 +41,9 @@ public static class Generator
         if (model.Actions.Any(a => a.RequiresWaits)) files.Add(Waits(model, space));
         if (model.Actions.Any(a => a.Params.Count > 0)) files.Add(ParamValues(model, space, alike));
         if (model.Actions.Any(a => a.Params.Count > 1)) files.Add(Combined(model, space, alike, combinations, seed));
+        if (!model.BrowserSteps.Any()) return files;
+        files.Add(Browser(model, space, alike));
+        if (browserPairs) files.Add(PairsWithBrowser(model, space, alike));
         return files;
     }
 
@@ -76,6 +81,8 @@ public static class Generator
             sb.AppendLine();
             count++;
         }
+        var browser = Keys(ObligationKind.Browser);
+        count += WriteBrowser(sb, b.Model, b.BrowserPaths.Where(p => browser.Contains(p.Key)), alike, b.Binder.CanObserve);
         foreach (var w in b.Space.States)
         {
             var probes = Refusals.In(b.Model, w).Where(p => refusals.Remove(p.Key)).ToList();
@@ -219,6 +226,40 @@ public static class Generator
             count++;
         }
         return new Generated("pairs.feature", sb.ToString(), count);
+    }
+
+    private static Generated Browser(Model.Model model, StateSpace space, LookAlikes alike)
+    {
+        var sb = Header(model, "browser steps", "One scenario per state and browser step it supports, and per action that sends: pressed twice, and sent again after going back.");
+        var count = WriteBrowser(sb, model, BrowserPaths.Of(space), alike);
+        return new Generated("browser.feature", sb.ToString(), count);
+    }
+
+    private static int WriteBrowser(StringBuilder sb, Model.Model model, IEnumerable<BrowserPath> paths, LookAlikes alike, Func<string, bool>? observes = null)
+    {
+        var count = 0;
+        foreach (var p in paths)
+        {
+            sb.AppendLine($"Scenario: {p.Key}");
+            WritePath(sb, model, [.. p.Way, p.Step], observes, alike);
+            sb.AppendLine();
+            count++;
+        }
+        return count;
+    }
+
+    private static Generated PairsWithBrowser(Model.Model model, StateSpace space, LookAlikes alike)
+    {
+        var sb = Header(model, "browser steps in pairs", "One scenario per browser step and step that can come right before or after it.");
+        var count = 0;
+        foreach (var (name, way) in BrowserPaths.Pairs(space))
+        {
+            sb.AppendLine($"Scenario: {name}");
+            WritePath(sb, model, way, alike: alike);
+            sb.AppendLine();
+            count++;
+        }
+        return new Generated("browser-pairs.feature", sb.ToString(), count);
     }
 
     private static Generated RefusalsPerState(Model.Model model, StateSpace space)

@@ -258,6 +258,16 @@ Here is what the model language covers:
   - Each instance is owed its own turn, whatever the parameters are. An action's own value goes before its machine's. An action that `follows` or is a `fault` is never owed
     a turn: a machine's declaration passes it by, and `fair=` on it is an error.
   - It is an **assumption**. `check` prints what each result relies on, and does not test it. A rule with `within=` ignores it.
+- **What a screen supports in a browser.** A state says what comes back after a reload, back or forward, in a second tab, after a wait (`idle`) or a click beside everything
+  (`click-away`). An action says that it sends something, and is then pressed twice, and sent again after going back:
+
+  ```kdl
+  state "Addressed" { supports "reload" "back" "forward" "second-tab" keeps="address"; }
+  action "place" sends=#true { ... }
+  ```
+
+  Nothing is assumed: a state that says nothing gets no such scenario, and `check` lists it. `unsupported "reload"` says that it is not promised. `gen` writes each once, in `browser.feature`.
+  The steps have fixed names, so one UI driver can perform them for every app ([docs/cli.md](docs/cli.md#browser-steps), [docs/design/browser-steps.md](docs/design/browser-steps.md)).
 - **Expressions** can use these forms:
   - `inst is State` and `inst in (A, B)`;
   - `count(Machine, State...)`;
@@ -269,7 +279,7 @@ Here is what the model language covers:
   - field reads, literals, `+` and the value forms above. An expression that reads a value nobody knows
     (a field the driver did not report) neither holds nor breaks.
 
-`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, records that refer to each other, in `samples/runners/runners.kdl`, who acts, in `samples/weeks/weeks.kdl`, and sets, in `samples/poll/poll.kdl`. `statewalk contract <model>` prints the parts a product builder
+`samples/timer/timer.kdl` uses all of it but data that decides, which is in `samples/sign-in/sign-in.kdl`, records that refer to each other, in `samples/runners/runners.kdl`, who acts, in `samples/weeks/weeks.kdl`, sets, in `samples/poll/poll.kdl`, and browser steps, in `samples/browser/shop.kdl` and `list.kdl`. `statewalk contract <model>` prints the parts a product builder
 or driver author reads: each state's observation, the data, each action's refusal codes, parameters and
 controls, and the roles with no route.
 
@@ -482,6 +492,11 @@ ORDER_BUG=unsaved-submit ...     # the page looks right and never sends the orde
 dotnet run --project src/Statewalk -- gen samples/order/order.kdl --out out/order-features
 dotnet run --project src/Statewalk -- run samples/order/order.kdl out/order-features \
     --driver "dotnet samples/order/Order.Driver/bin/Debug/net10.0/Order.Driver.dll" --refusals
+
+# a shop in a browser (python3; a stand-in for the browser)
+dotnet run --project src/Statewalk -- gen samples/browser/shop.kdl --out out/shop
+dotnet run --project src/Statewalk -- run samples/browser/shop.kdl out/shop --driver "python3 samples/browser/shop_driver.py"
+    # with `shop_driver.py double`, a double press makes two orders; also: back, draft, tab
 
 # a shop with a state space of every kind of evidence (python3, and docker for the proof)
 dotnet run --project src/Statewalk -- spaces samples/spaces/spaces.kdl
