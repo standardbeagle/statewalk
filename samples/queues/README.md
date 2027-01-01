@@ -45,7 +45,7 @@ delivery, with nothing wrong in the queue. `messages.kdl` keeps it as the varian
 
 ### "In the end", without fairness
 
-statewalk's `eventually` assumes nothing about whose turn it is. It can state this promise here, for two reasons:
+statewalk's `eventually` with `within=` assumes nothing about whose turn it is. It can state this promise here, for two reasons:
 
 - There are three items. A producer that has put its items is done, so it cannot run for ever and keep the consumers from their turn.
 - A thread that finds nothing sleeps. It does not ask again and again.
@@ -53,9 +53,25 @@ statewalk's `eventually` assumes nothing about whose turn it is. It can state th
 So every step brings the end nearer, whoever takes it, and `check` proves that all three items are consumed within 60 steps on every way
 on. A consumer may die any number of times first (`fault=#true`), and it always returns.
 
-It cannot state the promise for producers that never stop, nor for consumers that keep asking. The variant `asks-again-and-again` shows the
-second: the queue is right, and the rule breaks, because one consumer could take every turn. That a waiting consumer gets its turn against
-endless traffic is therefore **not checked** here.
+With a step bound it cannot state the promise for consumers that keep asking. The variant `asks-again-and-again` shows that: the queue is right, and the
+rule breaks, because one consumer could take every turn.
+
+### "In the end", with fairness
+
+The model can declare that everybody gets a turn, and the rule can then do without its bound. Three changes to `mutex.kdl`:
+
+- `fair="weak"` on both machines: a step that stays possible is taken in the end.
+- `fair="strong"` on both `lock` actions: a step that is possible again and again is taken in the end. Weak is too little here. Each time a polling consumer has the
+  lock, the producer's `lock` is not possible, so it never *stays* possible.
+- no `within=60` on the rule. A consumer may poll any number of times before the producer's turn comes, so no number of steps would do.
+
+With them `asks-again-and-again` keeps the promise, and `lost-wake-up` still breaks it: no turn helps a consumer that nobody wakes. With `fair="weak"` on `lock`, polling
+breaks it again. A test makes these changes and compares `check` with TLC on all three. The file itself does not have them, because its rule holds without any assumption, and that says more.
+
+This is an assumption about the lock and the scheduler, not a finding. `check` prints it (`assumed for ...`), and nothing here tests whether the `Lock` of the mutex queue
+is that fair.
+
+Producers that never stop are still **not checked**: the model has three items.
 
 No single run can show an `eventually` either. For the real code there are two substitutes: the rule `nobody-sleeps-beside-an-item`, which a run
 does judge, and a test that lets every thread go after a lost wake-up and finds the item still in the line.

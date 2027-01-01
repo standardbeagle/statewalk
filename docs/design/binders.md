@@ -143,7 +143,7 @@ speak about templates, not about models: most of these were written for orders o
 
 Built. `eventually "is-released" "l1 is Free" within=6`, with the actions that are faults marked `fault=#true`: from every reachable world, once no fault
 happens any more, every way on reaches it in at most 6 steps. No fairness is assumed, so a loop that avoids it is reported
-with its path.
+with its path. Without `within=` it has to come true in the end, on the ways that are fair as the model declares it (`fair="weak"`, `fair="strong"`; see "Fairness" in [DESIGN.md](../../DESIGN.md)).
 
 ## Waiting is not refusing
 
