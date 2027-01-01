@@ -7,7 +7,7 @@ using Statewalk.Runner;
 
 namespace Statewalk.Tests;
 
-/// <summary>What comes true again once no fault happens any more: eventually "name" "expression" within=N.</summary>
+/// <summary>What comes true again once no fault happens any more: eventually "name" "expression" within=N, or without a bound on every fair way.</summary>
 [Collection("console")]
 public sealed class EventuallyTests : IDisposable
 {
@@ -106,9 +106,9 @@ public sealed class EventuallyTests : IDisposable
     }
 
     [Theory]
-    [InlineData("eventually \"e\" \"lease is Free\"", "it needs within=N")]
-    [InlineData("eventually \"e\" \"lease is Free\" within=0", "it needs within=N")]
-    [InlineData("eventually \"e\" within=2", "an eventually needs a name, an expression and within=")]
+    [InlineData("eventually \"e\" \"lease is Free\" within=0", "within=N is the most steps")]
+    [InlineData("eventually \"e\" \"lease is Free\" within=#null", "within=N is the most steps")]
+    [InlineData("eventually \"e\" within=2", "an eventually needs a name and an expression")]
     [InlineData("eventually \"e\" \"lease is Free\" within=2 bound=#true", "unknown property 'bound'")]
     [InlineData("eventually \"e\" \"lease is Gone\" within=2", "eventually 'e'")]
     [InlineData("eventually \"e\" \"lease.n == 1\" within=2", "eventually 'e'")]

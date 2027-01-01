@@ -50,6 +50,7 @@ public static class ContractView
                 if (a.Environment) head += " [environment]";
                 if (a.Follows) head += " [follows by itself]";
                 if (a.Fault) head += " [fault]";
+                if (a.Fair != Fairness.None) head += $" [{FairText(a)} fairness]";
                 sb.AppendLine(head + (a.Description == null ? "" : $": {a.Description}"));
                 if (a.Cases.Count == 0) sb.AppendLine($"      moves: {string.Join("; ", a.Moves.Select(mv => $"{mv.From} -> {mv.To}"))}");
                 foreach (var c in a.Cases)
@@ -92,7 +93,8 @@ public static class ContractView
         {
             sb.AppendLine();
             sb.AppendLine("in the end, once no fault happens any more:");
-            foreach (var e in model.Eventually) sb.AppendLine($"  {e.Name}: {e.Text}, in at most {e.Within} step{(e.Within == 1 ? "" : "s")}");
+            foreach (var e in model.Eventually) sb.AppendLine($"  {e.Name}: {e.Text}, {(e.Within == null ? "with no bound" : $"in at most {e.Within} step{(e.Within == 1 ? "" : "s")}")}");
+            if (Engine.ModelCheck.Assumed(model) is { } assumed) sb.AppendLine($"  assumed for {assumed}");
         }
         return sb.ToString();
     }
@@ -114,8 +116,11 @@ public static class ContractView
         if (a.RequiresWaits) action["waits"] = true;
         if (a.Follows) action["follows"] = true;
         if (a.Fault) action["fault"] = true;
+        if (a.Fair != Fairness.None) action["fair"] = FairText(a);
         return action;
     }
+
+    private static string FairText(ActionDef a) => a.Fair == Fairness.Strong ? "strong" : "weak";
 
     private static string When(RefusalDef r)
     {

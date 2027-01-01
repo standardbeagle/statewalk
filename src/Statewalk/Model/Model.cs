@@ -212,6 +212,19 @@ public sealed record RefusalDef(string Code, IReadOnlyList<string> From, string?
 /// </summary>
 public sealed record ControlDef(IReadOnlyList<string> Names, string? Adapter, IReadOnlyList<string> From, string? Description);
 
+/// <summary>What a rule without a step bound may assume about an action's turn (<c>fair="weak"</c>), for each instance by itself and whatever the parameters are.</summary>
+public enum Fairness
+{
+    /// <summary>Nothing: it may be passed over for ever.</summary>
+    None,
+
+    /// <summary>A step that stays possible is taken in the end.</summary>
+    Weak,
+
+    /// <summary>A step that is possible again and again is taken in the end, also when it is not possible all the time.</summary>
+    Strong,
+}
+
 /// <summary>
 /// An action of a machine. <see cref="Creates"/> marks an action that brings an instance into being
 /// (its moves leave an unborn state). <see cref="Environment"/> marks something the world does (time
@@ -268,6 +281,9 @@ public sealed record ActionDef(
 
     /// <summary>What goes wrong (a lost reply, a crash): an <see cref="EventuallyDef"/> speaks of the time when it no longer happens.</summary>
     public bool Fault { get; init; }
+
+    /// <summary>What may be assumed about its turn: its own <c>fair=</c>, else its machine's.</summary>
+    public Fairness Fair { get; init; }
 
     public IReadOnlyList<ReportDef> Reports { get; init; } = [];
 
@@ -383,10 +399,10 @@ public sealed record InvariantDef(string Name, string Text, Expr Expr, string? M
 }
 
 /// <summary>
-/// What must come true again in at most <paramref name="Within"/> steps from every reachable world, once no
-/// <see cref="ActionDef.Fault"/> happens any more. Judged by exploring (<see cref="Engine.Eventually"/>): no single run can show it.
+/// What must come true again from every reachable world, once no <see cref="ActionDef.Fault"/> happens any more: in at most
+/// <paramref name="Within"/> steps whoever takes them, or, without it, in the end on every way that is fair (<see cref="ActionDef.Fair"/>). Judged by exploring (<see cref="Engine.Eventually"/>): no single run can show it.
 /// </summary>
-public sealed record EventuallyDef(string Name, string Text, Expr Expr, long Within);
+public sealed record EventuallyDef(string Name, string Text, Expr Expr, long? Within);
 
 /// <summary>
 /// A page of the application: the states a record is in when somebody comes to it (<c>Machine.State</c>) and the actions that belong to it
@@ -446,6 +462,9 @@ public sealed record Model(
     public IReadOnlyList<VariantDef> Variants { get; init; } = [];
 
     public IReadOnlyList<EventuallyDef> Eventually { get; init; } = [];
+
+    /// <summary>The rules without a step bound, which alone rely on fairness.</summary>
+    public IEnumerable<EventuallyDef> InTheEnd => Eventually.Where(e => e.Within == null);
 
     /// <summary>Whether a rule of that name can break: an invariant, or what must come true in the end.</summary>
     public bool HasRule(string name) => Invariants.Any(i => i.Name == name) || Eventually.Any(e => e.Name == name);

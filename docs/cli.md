@@ -31,7 +31,7 @@ the same. A feed of your own that mirrors statewalk needs these packages too.
 | command | does |
 |---|---|
 | `statewalk check <model.kdl> [--out DIR] [--memory SIZE]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. A search that needs more than SIZE of memory ends with exit 4 (see "Memory of a search"). |
-| `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--memory SIZE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most SIZE of memory (`512m`, `2g`; default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks no `eventually`, and says so. |
+| `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--memory SIZE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most SIZE of memory (`512m`, `2g`; default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks an `eventually` without `within=` as a temporal property, with the fairness the model declares, and names those with `within=`, which it does not check. When something breaks, it runs TLC once more for each rule without a bound, since TLC stops at the first. Its time and memory grow steeply with the number of `fair="strong"` actions times instances: declare it only where weak is too little. |
 | `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N] [--memory SIZE]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`. A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
 | `statewalk plan <model.kdl> [<file.feature\|DIR>...] --out FILE [--variant NAME]` | Write scenarios with what has to be seen after every step, for a player without an engine. See "Plans". |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
@@ -607,6 +607,10 @@ disk for example, is a `fault` (exit 3); an input file that does not exist is `u
 path from the initial world. For `eventually`, `state` is a world from which the rule may not come true in time, `path` the way there, `way` the
 steps on from it that show it, and `why` says what is wrong with them. No other kind has `way` and `why`.
 
+A model with an `eventually` without `within=` has `assumed`, which its result relies on and nothing tests: `{ "eventually": [names], "strong": ["Consumer.lock"], "weak": ["Consumer.look"] }`, the
+actions with that fairness. It is also assumed that something goes on as long as any step but a fault can. Each object in `variants` has its own. In the text output the line begins with `assumed for`.
+Where data decides nothing, `files` then ends with `<name>_control.tla` and `.cfg`, the model without its data, which has these rules.
+
 A model that names its levels has them in `levels`, here and in `statewalk.contract/1`; for others the field is left out.
 
 With `--variants`, `variants` holds one object per variant: `name`, `model` (the expanded model's name), `ok`, `expect`, `missing`
@@ -622,12 +626,15 @@ With `--variants`, `variants` holds one object per variant: `name`, `model` (the
 {
   "schema": "statewalk.tlc/1", "ok": true, "exitCode": 0, "model": "timer", "kind": "application",
   "completed": true, "tlcExitCode": 0, "statesGenerated": 448, "distinctStates": 47,
-  "findings": [ { "kind": "invariant", "rule": "day_cap", "trace": [ { "number": 1, "action": "Initial predicate", "values": { "st_e1": "\"Absent\"" } } ] } ],
+  "notJudged": [],
+  "findings": [ { "kind": "invariant", "rule": "Inv_day_cap", "backTo": null, "trace": [ { "number": 1, "action": "Initial predicate", "values": { "st_e1": "\"Absent\"" } } ] } ],
   "output": "/home/you/.cache/statewalk/out/timer-1f0c9a3e/tlc.out"
 }
 ```
 
 `distinctStates` equals `check`'s `data.states` (or `states` with no data). `completed: false` exits 3.
+A finding of kind `eventually` has the rule as `Ev_<name>`, and `backTo`: the number of the state its trace goes back to for ever, or 0 when nothing happens any more. `notJudged` names the rules without a
+step bound for which TLC did not complete; if nothing else broke, that exits 3 too.
 
 ### `statewalk.gen/1`
 
@@ -896,7 +903,8 @@ is no verdict.
 ```
 
 An action whose guard is marked `waits=#true` also has `"waits": true`, and one marked `follows=#true` has `"follows": true`.
-One marked `fault=#true` has `"fault": true`. A model with an `eventually` has `"eventually": [ { "name", "text", "within" } ]` beside `invariants`.
+One marked `fault=#true` has `"fault": true`. A model with an `eventually` has `"eventually": [ { "name", "text", "within" } ]` beside `invariants`; `within` is `null` for a rule without a bound.
+An action with fairness has `"fair": "weak"` or `"strong"`, its own or its machine's.
 
 The text form marks anything the model does not state as `(not stated in the model)`.
 

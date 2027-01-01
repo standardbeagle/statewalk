@@ -154,7 +154,7 @@ One kind of fault needs more than that. A queue that delivers an item twice stan
 - **Only the orders that were driven were tested on real code.** The scenarios cover every step and every pair of steps in the models. They do not cover every longer order.
 - **The model decides what counts as a step.** If the code can be interrupted at a place where the model has no step and the queue no pause point, neither will find a fault there.
 - **The order promise was broken only in a model.** The queue has no switch for that fault, so I have not seen the driver catch it in real code.
-- **Fairness is not checked.** Rule 5 holds here because the producers stop after three items and a consumer that finds nothing sleeps. Whether a waiting consumer gets its turn while producers never stop is open.
+- **Fairness is an assumption.** Rule 5 holds here without one, because the producers stop after three items and a consumer that finds nothing sleeps. If the consumers polled instead, one of them could take every turn, and the rule would break. A model can declare that turns are fair: weakly (a step that stays possible is taken in the end) or strongly (so is one that is possible again and again, which a thread needs to get a lock that others keep taking). With that declared, polling keeps rule 5 and a lost wake-up still breaks it. But `check` only assumes it. Whether your lock and scheduler are that fair is not tested. Producers that never stop are not in the model.
 - **The death of a consumer is played.** Its work throws an exception, and its end of the queue reports that. No process was killed.
 - **Giving up is left out.** No call in the models stops waiting. The queues do not support cancelling one call and carrying on.
 
