@@ -50,6 +50,7 @@ public sealed record BinderDef(string Name, string Driver, string? Adapter, IRea
     /// <summary>The model with only the actions this binder performs, and those nobody does because they follow: what it can reach, plan and be asked.</summary>
     public Model.Model Narrow(Model.Model model) => model with
     {
+        Whole = model.Whole,
         Machines = [.. model.Machines.Select(m => m with { Actions = [.. m.Actions.Where(a => a.Follows || CanPerform(a)).Select(Surfaced)] })],
     };
 

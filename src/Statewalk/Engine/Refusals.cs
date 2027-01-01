@@ -57,6 +57,17 @@ public static class Refusals
         bool GuardHolds() => Semantics.Allowed(model, world, step.Action, step.Instance);
     }
 
+    /// <summary>Says in words why the model forbids an attempt in a world.</summary>
+    public static string Explain(Model.Model model, World world, Probe probe, IReadOnlyDictionary<string, string>? args = null) => probe.Reason switch
+    {
+        "state" when probe.Step.Action.Cases.Count > 0 => $"no case of {probe.Step.Action.Name} holds in {world.Describe(model)}",
+        "state" => $"{probe.Step.Instance} is {probe.InstanceState} and {probe.Step.Action.Name} has no move from it",
+        "guard" => $"requires '{probe.Step.Action.RequiresText}' does not hold in {world.Describe(model)}",
+        "role" => $"role '{probe.Role}' may not {probe.Step.Action.Name}",
+        "param" => $"'{Params.FirstOutOfDomain(probe.Step.Action, args)?.Name}' is outside its domain",
+        _ => "the scenario expects a refusal",
+    };
+
     /// <summary>
     /// The forbidden attempts worth making in a world, in declaration order. Skipped, because the
     /// product cannot be asked them: environment actions (time passing cannot be refused) and those that only follow another; any action

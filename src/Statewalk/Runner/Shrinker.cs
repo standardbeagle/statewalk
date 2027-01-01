@@ -52,7 +52,7 @@ public sealed record PathStep(ActionDef Action, string Instance, string? Actor, 
 public sealed record ShrunkPath(IReadOnlyList<PathStep> Path, int Attempts, bool Minimal);
 
 /// <summary>What makes two failures the same one. The values that were expected and seen are no part of it: they change with the parameters.</summary>
-/// <param name="Detail">The refusal code, or the invariant, the failure is about.</param>
+/// <param name="Detail">The refusal code, the invariant or the extra step the failure is about.</param>
 /// <param name="Fields">The instances and fields that differed.</param>
 internal sealed record SameFailure(string Kind, string? Machine, string? Action, string? Forbidden, string? Detail, string Fields);
 
