@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Statewalk.Contract;
+using Statewalk.Driver;
 using Statewalk.Engine;
 using Statewalk.Export;
 using Statewalk.Gen;
@@ -296,6 +297,96 @@ public class DataRunnerTests
         Assert.Equal(("e1.minutes", "25", "50"), (mm.Instance, mm.Expected, mm.Observed));
         Assert.Contains("add minutes param.elapsed (cap 1440)", r.Failure.Message);
         Assert.Contains("stop on e1 as olive with elapsed=25", r.Failure.ShortestPath);
+    }
+
+    /// <summary>A product whose fault needs an edit on the way: from then on <paramref name="faulty"/> answers in its place where it has an answer.</summary>
+    private sealed class AfterAnEdit(ModelFake inner, Func<Request, string?, Reply?> faulty, Func<Request, Reply?>? before = null) : IDriver
+    {
+        private bool _edited;
+        private string? _last;
+
+        public async Task<Reply> SendAsync(Request r, CancellationToken ct = default)
+        {
+            if (r.Op == "reset") (_edited, _last) = (false, null);
+            if (r.Op == "perform") _last = $"{r.Action} {r.Instance}";
+            var reply = await inner.SendAsync(r, ct);
+            var instead = _edited ? faulty(r, _last) : before?.Invoke(r);
+            if (r.Action == "edit" && reply.Result == "done") _edited = true;
+            return instead ?? reply;
+        }
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    private static readonly string[] WithAnEdit =
+        ["start on e1 as olive", "stop on e1 as olive with elapsed=40", "edit on e1 as olive with duration=60"];
+
+    private static async Task<Failure> FailsAfterAnEdit(string last, Func<Request, string?, Reply?> faulty, Func<Request, Reply?>? before = null, bool confirm = true)
+    {
+        var model = Timer.Load();
+        var s = ScenarioParser.Parse($"Scenario: x\n{string.Concat(WithAnEdit.Select(x => $"  Do {x}\n"))}{last}", "t.feature").Scenarios.Single();
+        Assert.Empty(ScenarioParser.Validate(model, s));
+        var options = new RunOptions { ShrinkLimit = 0, ConfirmRepro = confirm };
+        var r = await new ScenarioRunner(model, new AfterAnEdit(new ModelFake(model), faulty, before), options, new Coverage()).RunAsync(s);
+        Assert.Equal(Outcome.Failed, r.Outcome);
+        return r.Failure!;
+    }
+
+    /// <summary>After an edit, a tracked entry shows as one that is running.</summary>
+    private static Reply? ShowsRunning(Request r, string? last) =>
+        r.Op == "observe" && r.Instance == "e2" && last == "track e2" ? new Reply { Result = "ok", State = "Running" } : null;
+
+    [Fact]
+    public async Task A_state_mismatch_the_shortest_path_does_not_show_prints_the_path_the_run_took()
+    {
+        const string track = "  Do track on e2 as olive with duration=90\n";
+        var f = await FailsAfterAnEdit(track, ShowsRunning);
+        Assert.Equal("state-mismatch", f.Kind);
+        Assert.Equal([.. WithAnEdit, "track on e2 as olive with duration=90"], f.ShortestPath);
+        Assert.Equal("the run took this path; not reproduced: the model's shortest path passed", f.Reproduced);
+
+        f = await FailsAfterAnEdit(track, ShowsRunning, confirm: false);
+        Assert.Equal(["track on e1 as olive", "track on e2 as olive"], f.ShortestPath);
+        Assert.Null(f.Reproduced);
+    }
+
+    [Theory]
+    [InlineData("refused", "not reproduced: the model's shortest path failed differently: refused-allowed at track on e1 as olive")]
+    [InlineData("error", "not reproduced: the replay of the model's shortest path could not finish: ")]
+    public async Task A_replay_that_ends_otherwise_prints_the_path_the_run_took_and_says_how_it_ended(string answer, string why)
+    {
+        var f = await FailsAfterAnEdit("  Do track on e2 as olive with duration=90\n", ShowsRunning,
+            r => r.Action == "track" ? new Reply { Result = answer, Message = "no" } : null);
+        Assert.Equal([.. WithAnEdit, "track on e2 as olive with duration=90"], f.ShortestPath);
+        Assert.StartsWith($"the run took this path; {why}", f.Reproduced);
+    }
+
+    [Fact]
+    public async Task A_step_the_product_did_not_perform_ends_the_path_the_run_took()
+    {
+        Reply? Track(Request r, string? _, Reply answer) => r.Action == "track" ? answer : null;
+
+        var accepted = await FailsAfterAnEdit("  Do track on e2 as olive with duration=1441\n  Expect refused\n", (r, l) => Track(r, l, new Reply { Result = "done" }));
+        Assert.Equal("accepted-forbidden", accepted.Kind);
+        Assert.Equal([.. WithAnEdit, "track on e2 as olive with duration=1441 (expect refused)"], accepted.ShortestPath);
+        Assert.Equal("the run took this path; not reproduced: the model allows track on e2 as olive without the values the run sent", accepted.Reproduced);
+
+        var refused = await FailsAfterAnEdit("  Do track on e2 as olive with duration=90\n", (r, l) => Track(r, l, new Reply { Result = "refused", Code = "busy" }));
+        Assert.Equal("refused-allowed", refused.Kind);
+        Assert.Equal([.. WithAnEdit, "track on e2 as olive with duration=90"], refused.ShortestPath);
+        Assert.Equal("the run took this path; not reproduced: the model's shortest path passed", refused.Reproduced);
+    }
+
+    [Fact]
+    public async Task A_run_that_took_the_shortest_steps_prints_their_parameters()
+    {
+        var (r, fake, _) = await Run("""
+            Scenario: x
+              Do track on e1 as olive with duration=90
+            """, f => f.RefuseAllowed.Add("track"));
+        Assert.Equal(["track on e1 as olive with duration=90"], r.Failure!.ShortestPath);
+        Assert.Equal("the run took this path", r.Failure.Reproduced);
+        Assert.Equal(1, fake.Resets);
     }
 
     [Theory]

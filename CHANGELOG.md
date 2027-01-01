@@ -32,6 +32,8 @@
 - `run --requests N` and `--minutes N` are a budget. What it left out is named, in `--json` as `notRun`.
 - `samples/spaces`: a shop with a space of every kind, a scout, a spanning rule, and twelve faults to put back.
 - **The React hooks kit's caches no longer grow without end.** Each keeps the 100 results used last.
+- **A failure the model's shortest path does not show prints the path the run took**, with its parameters, and says what the shortest path did instead. This is for `--shrink-limit 0` and a run of
+  a page, which printed the shortest path all the same. A run that already took the shortest steps now prints their parameters too.
 
 ## 1.11.0 (2026-12-30)
 
