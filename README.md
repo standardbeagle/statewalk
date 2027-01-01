@@ -1,8 +1,26 @@
 # statewalk
 
-Programs with state fail on an action at the wrong moment or two actions in an order nobody tried. statewalk tries those orders against the real program. You get more checking per line, not fewer lines.
+You write down how an order, post, or account changes state in a short file called a model. statewalk writes paths: short lists of actions with expected states. It runs them against your code and names the shortest failing path. Try [your first model](https://dev.standardbeagle.com/statewalk/start/first-model/).
 
-You list a feature's states, actions, and rules in a text format (KDL). That is the model. Code connecting it to the real program runs actions and reports state. That is the driver. statewalk runs generated sequences through the driver and checks each step against the model. The same model runs through each level of the program, its classes, its API and its UI, so a fault is named at the level where it first shows. It exports the model as a formal specification (TLA+) and a Mermaid diagram, checks the specification with TLC, and can replay the model’s shortest path to see whether a mismatch recurs.
+Here's what statewalk printed for a small Python blog where a deleted post could be published again. It compared each step against the model, named the shortest path it found, and replayed it to be sure.
+
+```text
+smallest path that fails (1 attempts): reset → delete on p1 as ann → publish on p1 as ann (expect refused)  [reproduced by replaying this path]
+```
+
+It's a free, open-source command line tool (MIT or Apache-2.0) needing the .NET 10 runtime.
+
+```bash
+dotnet tool install -g Statewalk
+```
+
+Rather than trying every sequence, it writes each move, each following pair, and each action that should be refused.
+
+A small program you write, the driver, runs each action on your code and reports its state. Because it reads and writes JSON lines, you can test any language. statewalk sits beside your tests, only checks what's in the model, and isn't for calculations or layout.
+
+statewalk explores the model, writes the paths, walks them through your code, and judges each one. [The testwalk runner](https://dev.standardbeagle.com/testwalk/) starts and schedules those runs beside your unit and end-to-end tests in one command, though statewalk works without it.
+
+The same model runs through each level of the program, its classes, its API and its UI, so a fault is named at the level where it first shows. It exports the model as a formal specification (TLA+) and a Mermaid diagram, checks the specification with TLC, and can replay the model’s shortest path to see whether a mismatch recurs.
 
 In the terminal program BeagleTerm, a desktop is a tab. Closing it puts it away; shutting it down removes it for good.
 
