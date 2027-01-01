@@ -34,6 +34,8 @@
 - **The React hooks kit's caches no longer grow without end.** Each keeps the 100 results used last.
 - **A failure the model's shortest path does not show prints the path the run took**, with its parameters, and says what the shortest path did instead. This is for `--shrink-limit 0` and a run of
   a page, which printed the shortest path all the same. A run that already took the shortest steps now prints their parameters too.
+- **The React hooks kit's driver command works under any `TMPDIR`**, as `hookModel` does since 1.11.0, and ends with the path and its length when it cannot bind its socket. It now needs
+  Node 22.18 or later.
 
 ## 1.11.0 (2026-12-30)
 
