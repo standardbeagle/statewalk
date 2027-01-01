@@ -26,6 +26,10 @@
     <ToolPackageRuntimeIdentifiers>win-x64;win-arm64;linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;osx-arm64;any</ToolPackageRuntimeIdentifiers>
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
     <SelfContained>false</SelfContained>
+    <!-- What a package for any platform has. The default for one platform installs statewalk.cmd on Windows, which a program cannot start the
+         way it starts statewalk.exe. -->
+    <ToolCommandRunner>dotnet</ToolCommandRunner>
+    <ToolEntryPoint>Statewalk.dll</ToolEntryPoint>
   </PropertyGroup>
   <!-- Also set when no platform is, which is the restore: it is what fetches the compiler. -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != 'any'">

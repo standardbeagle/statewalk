@@ -50,6 +50,8 @@ dll=$(find "$work/tool/.store" -name Statewalk.dll)
 [ "$(echo "$dll" | wc -l)" -eq 1 ] && [ -n "$dll" ] || { echo "expected one Statewalk.dll, found: $dll" >&2; exit 1; }
 if has_native_code "$portable"; then echo "$portable is not portable" >&2; exit 1; fi
 if has_native_code "$dll"; then got=compiled; else got=portable; fi
+# Programs start statewalk.exe; a statewalk.cmd they could only start through cmd.exe.
+if [ "${OS:-}" = Windows_NT ] && [ ! -f "$work/tool/statewalk.exe" ]; then echo "no statewalk.exe: $(ls "$work/tool")" >&2; exit 1; fi
 echo "installed: $got, ${dll#"$work"/tool/.store/}"
 [ "$got" = "$expected" ] || { echo "expected: $expected" >&2; exit 1; }
 
