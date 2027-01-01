@@ -1,0 +1,38 @@
+---
+// A short film, framed for the screen it is on: the portrait cut on a narrow screen, the landscape one elsewhere. Its files are
+// public/videos/<name>-{wide,tall}.{webm,mp4}, their posters (.webp) and the captions <name>.vtt (site/demo makes them).
+import fs from 'node:fs';
+
+interface Props {
+	name: string;
+	/** What the film shows, for somebody who cannot see it. */
+	alt: string;
+}
+const { name, alt } = Astro.props;
+for (const file of [`${name}-wide.webm`, `${name}-wide.mp4`, `${name}-wide.webp`, `${name}-tall.webm`, `${name}-tall.mp4`, `${name}-tall.webp`, `${name}.vtt`]) {
+	if (!fs.existsSync(`public/videos/${file}`)) throw new Error(`public/videos/${file} is missing: record the film first (site/demo/README.md)`);
+}
+const src = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/videos/${name}`;
+const cuts = [{ size: 'wide', width: 1920, height: 1080 }, { size: 'tall', width: 1080, height: 1350 }];
+---
+
+<div class="teaser not-content">
+	{cuts.map(({ size, width, height }) => (
+		<video class={size} controls preload="none" playsinline poster={`${src}-${size}.webp`} aria-label={alt} width={width} height={height}>
+			<source src={`${src}-${size}.webm`} type="video/webm" />
+			<source src={`${src}-${size}.mp4`} type="video/mp4" />
+			<track kind="captions" src={`${src}.vtt`} srclang="en" label="English" />
+			<p>Your browser cannot play this video. <a href={`${src}-${size}.mp4`}>Download it</a> instead.</p>
+		</video>
+	))}
+</div>
+
+<style>
+	.teaser { margin: 1.25rem 0; }
+	video { width: 100%; height: auto; display: block; border: 1px solid var(--sl-color-hairline); border-radius: 0.5rem; background: #06251c; }
+	.tall { display: none; }
+	@media (max-width: 40rem) {
+		.wide { display: none; }
+		.tall { display: block; max-height: 70svh; width: auto; max-width: 100%; margin-inline: auto; }
+	}
+</style>
