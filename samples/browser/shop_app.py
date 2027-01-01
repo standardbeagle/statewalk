@@ -27,7 +27,8 @@ class Page:
     def __init__(self, server, browser, tab):
         self.server, self.browser = server, browser
         self.cart_in = tab.session if server.fault == "tab" else browser.storage
-        self.address = browser.storage.get(f"address of {self.cart}", "none")
+        # What was ordered is the server's to say; before that only the browser has the address.
+        self.address = dict(server.orders).get(self.cart) or browser.storage.get(f"address of {self.cart}", "none")
 
     @property
     def cart(self):
@@ -35,7 +36,7 @@ class Page:
 
     @property
     def state(self):
-        if any(cart == self.cart for cart, _ in self.server.orders):
+        if self.cart in dict(self.server.orders):
             return "Ordered"
         return "Empty" if self.cart is None else "InCart" if self.address == "none" else "Addressed"
 
