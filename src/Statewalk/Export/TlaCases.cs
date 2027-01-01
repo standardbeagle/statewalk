@@ -65,13 +65,13 @@ internal static class TlaCases
         sb.AppendLine($"InBound == {Bounds("")}");
         sb.AppendLine();
         if (model.HasFollows) Follow(sb, model, $"{Bounds("s.")}{string.Concat(Fits(model, facts))}");
-        var names = new List<string>();
+        var actions = new List<(ActionDef Action, string Name)>();
         foreach (var m in model.Machines)
         foreach (var a in m.Actions.Where(a => !a.Follows && Semantics.ActorsFor(model, a).Any()))
         foreach (var i in m.Instances)
         {
             var name = Ident($"{a.Name}_{i.Name}");
-            names.Add(name);
+            actions.Add((a, name));
             sb.AppendLine($"\\* {a.Name} on {i.Name}{(a.Roles.Count > 0 ? $", by {string.Join(" or ", a.Roles)}" : "")}");
             var by = model.ReadsActor(a) ? $"\\E p_{ActionDef.Actor} \\in {Set(Semantics.ActorsFor(model, a).Select(x => x.Name))} : " : "";
             sb.AppendLine($"{name} == {by}{string.Concat(model.DecidingParams(a).Select(p => $"\\E p_{Ident(p.Name)} \\in {(proof && p.IsInt ? $"{p.Min}..{p.Max}" : $"{{{string.Join(", ", Deciding.ValuesOf(p).Select(Lit))}}}")} : "))}");
@@ -97,20 +97,20 @@ internal static class TlaCases
             sb.AppendLine();
         }
         // Whether a creating action waits for a record is asked only where nothing else goes on, as the search does: its guard may read what is none before.
-        var step = !proof && names.Count > 0 && model.Actions.Any(a => a.Creates && a.Requires != null && ReadsNone(a.Requires));
+        var step = !proof && actions.Count > 0 && model.Actions.Any(a => a.Creates && a.Requires != null && ReadsNone(a.Requires));
         if (step)
         {
             sb.AppendLine("Step ==");
-            foreach (var n in names) sb.AppendLine($"    \\/ {n}");
+            foreach (var (_, n) in actions) sb.AppendLine($"    \\/ {n}");
             sb.AppendLine();
         }
         if (!proof) End(sb, model, step);
         sb.AppendLine("Next ==");
-        foreach (var n in step ? ["Step"] : names) sb.AppendLine($"    \\/ {n}");
+        foreach (var n in step ? ["Step"] : actions.Select(a => a.Name)) sb.AppendLine($"    \\/ {n}");
         sb.AppendLine(proof ? "    \\/ UNCHANGED vars" : "    \\/ Done");
         sb.AppendLine();
-        sb.AppendLine("Spec == Init /\\ [][Next]_vars");
-        sb.AppendLine();
+        if (proof) sb.AppendLine("Spec == Init /\\ [][Next]_vars").AppendLine();
+        else TlaInTheEnd.Write(sb, model, actions, Capacity(model, step: false, faults: false));
         foreach (var inv in model.Invariants)
         {
             sb.AppendLine($"\\* {inv.Text}{(inv.Machine == null ? "" : $" (for every {inv.Machine} that exists)")}");
@@ -244,13 +244,15 @@ internal static class TlaCases
             sb.AppendLine($"    /\\ {StateIn(model, i.Name, m.States.Where(m.Ends).Select(s => s.Name))}");
         }
         sb.AppendLine("\\* A world where a creating action waits only for an instance the model does not declare: the model's bound.");
-        var capacity = model.Machines.SelectMany(m => m.Actions.Where(a => a.Creates && Semantics.ActorsFor(model, a).Any()).Select(a =>
-            "(" + string.Join(" /\\ ", m.Instances.Select(i => $"~{StateIn(model, i.Name, m.States.Where(s => s.Unborn).Select(s => s.Name))}")
-                .Concat(a.Requires == null ? [] : [ReadsActor(a.Requires) ? "FALSE" : step && ReadsNone(a.Requires) ? $"~Settled /\\ ~ENABLED Step /\\ (IF {Expr(a.Requires, model)} THEN TRUE ELSE FALSE)" : Expr(a.Requires, model)])) + ")")).ToList();
-        sb.AppendLine($"AtCapacity == {(capacity.Count == 0 ? "FALSE" : string.Join(" \\/ ", capacity))}");
+        sb.AppendLine($"AtCapacity == {Capacity(model, step, faults: true)}");
         sb.AppendLine("Done == (Settled \\/ AtCapacity \\/ ~InBound) /\\ UNCHANGED vars");
         sb.AppendLine();
     }
+
+    private static string Capacity(Model.Model model, bool step, bool faults) =>
+        string.Join(" \\/ ", model.Machines.SelectMany(m => m.Actions.Where(a => a.Creates && (faults || !a.Fault) && Semantics.ActorsFor(model, a).Any()).Select(a =>
+            "(" + string.Join(" /\\ ", m.Instances.Select(i => $"~{StateIn(model, i.Name, m.States.Where(s => s.Unborn).Select(s => s.Name))}")
+                .Concat(a.Requires == null ? [] : [ReadsActor(a.Requires) ? "FALSE" : step && ReadsNone(a.Requires) ? $"~Settled /\\ ~ENABLED Step /\\ (IF {Expr(a.Requires, model)} THEN TRUE ELSE FALSE)" : Expr(a.Requires, model)])) + ")")).DefaultIfEmpty("FALSE"));
 
     /// <summary>A guard about the instance to be created or about what is asked says nothing once there is none to create.</summary>
     private static bool ReadsActor(Model.Expr e) => e.Names().Any(n => n.Kind is "param" or "self" or "self-instance" || n.Kind == "instance" && n.Name == "self" || n.Kind == "field" && n.Scope is null or "self");

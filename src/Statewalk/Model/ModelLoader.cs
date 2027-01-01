@@ -280,19 +280,19 @@ public static class ModelLoader
     {
         if (n.Arg(0) is not { Length: > 0 } name || n.Arg(1) is not { } text || n.Args.Count > 2)
         {
-            problem(n, "an eventually needs a name, an expression and within=: eventually \"name\" \"expression\" within=6");
+            problem(n, "an eventually needs a name and an expression: eventually \"name\" \"expression\", with within=6 for the most steps it may take");
             return null;
         }
         if (n.Props.Keys.FirstOrDefault(k => k is not ("within" or "description")) is { } odd) problem(n, $"eventually '{name}': unknown property '{odd}' (expected within or description)");
         var within = Long(n, "within", problem);
-        if (within is null or < 1)
+        if (n.Props.ContainsKey("within") && within is null or < 1)
         {
-            problem(n, $"eventually '{name}': it needs within=N, the most steps it may take (1 or more)");
+            problem(n, $"eventually '{name}': within=N is the most steps it may take (1 or more); without it, it has to come true in the end");
             return null;
         }
         try
         {
-            return new EventuallyDef(name, text, ExprParser.Parse(text), within.Value);
+            return new EventuallyDef(name, text, ExprParser.Parse(text), within);
         }
         catch (ExprException e)
         {
@@ -311,6 +311,20 @@ public static class ModelLoader
         if (v is string s && long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var p)) return p;
         problem(n, $"{key}= must be a whole number, not '{v}'");
         return null;
+    }
+
+    /// <summary>What <c>fair=</c> of a machine or an action says; none without it.</summary>
+    private static Fairness ReadFair(KdlNode n, string of, Action<KdlNode, string> problem)
+    {
+        if (!n.Props.ContainsKey("fair")) return Fairness.None;
+        switch (n.Prop("fair"))
+        {
+            case "weak": return Fairness.Weak;
+            case "strong": return Fairness.Strong;
+            default:
+                problem(n, $"{of}: fair= is \"weak\" (a step that stays possible is taken in the end) or \"strong\" (one that is possible again and again is), not '{n.Props["fair"] ?? "#null"}'");
+                return Fairness.None;
+        }
     }
 
     private static MachineDef ReadMachine(KdlNode n, Action<KdlNode, string> problem, List<(KdlNode, string?)> invariantNodes)
@@ -383,6 +397,14 @@ public static class ModelLoader
                     problem(c, $"unknown node '{c.Name}' in machine '{machineName}' (expected state, field, let, instance, action or invariant)");
                     break;
             }
+        }
+        var fair = ReadFair(n, $"{n.Name} '{machineName}'", problem);
+        if (fair != Fairness.None)
+        {
+            // What follows has no turn of its own, and a fault is never owed one.
+            static bool HasTurn(ActionDef a) => !a.Follows && !a.Fault;
+            if (!actions.Any(HasTurn)) problem(n, $"{n.Name} '{machineName}': fair= has no meaning, since it has no action that somebody takes and that is no fault");
+            actions = [.. actions.Select(a => a.Fair == Fairness.None && HasTurn(a) ? a with { Fair = fair } : a)];
         }
         initial ??= states.FirstOrDefault()?.Name;
         var instances = new List<InstanceDef>();
@@ -723,6 +745,7 @@ public static class ModelLoader
             Clock = clock,
             Follows = n.Flag("follows"),
             Fault = n.Flag("fault"),
+            Fair = ReadFair(n, $"action '{name}'", problem),
         };
     }
 
@@ -843,6 +866,7 @@ public static class ModelLoader
                     problems.Add($"{where}: two moves leave '{dup.Key}', so the action is not deterministic");
                 foreach (var r in a.Roles.Where(r => !roles.Contains(r)))
                     problems.Add($"{where}: role '{r}' is held by no actor");
+                if (a.Fault && a.Fair != Fairness.None) problems.Add($"{where}: fault=#true, and a fault is never owed a turn, so fair= has no meaning");
                 if (a.Follows) ValidateFollows(a, where, problems);
                 else if (a.Roles.Count == 0 && model.Actors.Count == 0)
                     problems.Add($"{where}: the model declares no actor to perform it");
@@ -991,6 +1015,7 @@ public static class ModelLoader
         No(a.Clock != null, "clock");
         No(a.Environment, "environment=#true");
         No(a.Fault, "fault=#true");
+        No(a.Fair != Fairness.None, "fair=");
         No(a.Creates, "creates=#true");
         No(a.RequiresWaits, "waits=#true");
         No(a.RequiresIsBound, "bound=#true");

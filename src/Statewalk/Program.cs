@@ -367,6 +367,7 @@ public static class Program
             var variant = new VariantCheck(def, Explore(LoadModel(file, def.Name), bound));
             var check = variant.Check;
             allOk &= variant.Ok;
+            if (ModelCheck.Assumed(check.Model) is { } assumed && assumed != ModelCheck.Assumed(model)) o.WriteLine($"variant {def.Name}: assumed for {assumed}");
             foreach (var r in def.Expect)
             {
                 if (variant.Breaking(r) is not { } v)
@@ -378,7 +379,7 @@ public static class Program
                 WritePath(o, v);
             }
             if (variant.AlsoBreaks.Count > 0) o.WriteLine($"  also breaks: {string.Join(", ", variant.AlsoBreaks)}");
-            json.Add(new JsonObject
+            var one = new JsonObject
             {
                 ["name"] = def.Name,
                 ["model"] = check.Model.Name,
@@ -389,10 +390,20 @@ public static class Program
                 ["states"] = check.Space.States.Count,
                 ["truncated"] = check.Truncated,
                 ["violations"] = ViolationsJson(check.Violations),
-            });
+            };
+            if (check.Model.InTheEnd.Any()) one["assumed"] = AssumedJson(check.Model);
+            json.Add(one);
         }
         return (allOk, json);
     }
+
+    /// <summary>What the rules without a step bound rely on. Besides the fairness that is listed: something goes on as long as it can.</summary>
+    private static JsonObject AssumedJson(Model.Model model) => new()
+    {
+        ["eventually"] = Strings(model.InTheEnd.Select(e => e.Name)),
+        ["strong"] = Strings(ModelCheck.Names(model, Fairness.Strong)),
+        ["weak"] = Strings(ModelCheck.Names(model, Fairness.Weak)),
+    };
 
     /// <summary>Explores the model; the terminal is told how many states there are so far.</summary>
     private static ModelCheck Explore(Model.Model model, SearchBound bound) => ModelCheck.Of(model, (states, withData) =>
@@ -415,10 +426,10 @@ public static class Program
         var outDir = a["--out"] ?? DefaultOut(a.Positional[0], model);
         Directory.CreateDirectory(outDir);
         var name = TlaExport.ModuleName(model);
-        var files = new[] { ".tla", ".cfg", ".mmd" }.Select(x => Path.Combine(outDir, name + x)).ToList();
-        File.WriteAllText(files[0], TlaExport.Module(model));
-        File.WriteAllText(files[1], TlaExport.Config(model));
-        File.WriteAllText(files[2], MermaidExport.Render(model, space));
+        var written = TlaExport.Files(model).ToList();
+        written.Insert(2, (name + ".mmd", MermaidExport.Render(model, space)));
+        foreach (var (file, text) in written) File.WriteAllText(Path.Combine(outDir, file), text);
+        var files = written.Select(f => Path.Combine(outDir, f.Name)).ToList();
         var (t, p, r) = Coverage.Targets(space);
         var pt = Coverage.ParamTargets(model);
         var (warnings, violations, truncated) = (check.Warnings(), check.Violations, check.Truncated);
@@ -434,6 +445,7 @@ public static class Program
             var unread = model.DataSlots.Where((_, i) => !model.IsFact(i)).Select(s => $"{s.Field.Machine}.{s.Field.Name}").Distinct().ToList();
             o.WriteLine($"  a state holds the fields a guard or rule reads{(unread.Count > 0 ? $"; nothing reads {string.Join(", ", unread)}, which only a run compares" : "")}{(space.OutOfBound > 0 ? $"; {space.OutOfBound} states past a field's bound" : "")}");
         }
+        if (ModelCheck.Assumed(model) is { } assumed) o.WriteLine($"assumed for {assumed}");
         o.WriteLine($"coverage targets: {t.Count} transitions, {p.Count} transition pairs, {r.Count} refusal probes{(pt.Count > 0 ? $", {pt.Count} parameter values" : "")}");
         foreach (var w in warnings) o.WriteLine($"warning: {w}");
         foreach (var v in violations)
@@ -441,7 +453,7 @@ public static class Program
             o.WriteLine($"VIOLATION {v.Kind} {v.Rule}{(v.Instance == null ? "" : $" for {v.Instance}")} in {v.State}");
             WritePath(o, v);
         }
-        o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd");
+        o.WriteLine($"wrote {outDir}/{name}.tla, .cfg, .mmd{string.Concat(written.Skip(3).Select(f => $", {f.Name}"))}");
         var variants = a.Has("--variants") ? CheckVariants(a.Positional[0], model, bound, o) : (Ok: true, Json: (JsonArray?)null);
         var exit = check.Ok && variants.Ok ? ExitPass : ExitFailures;
         if (_json)
@@ -479,6 +491,7 @@ public static class Program
             // Only where it was asked for: the report of a plain check stays as it was.
             if (variants.Json != null) report["variants"] = variants.Json;
             if (model.Levels.Count > 0) report["levels"] = Strings(model.Levels);
+            if (model.InTheEnd.Any()) report["assumed"] = AssumedJson(model);
             Emit(report);
         }
         _status.Done(violations.Count > 0 ? $"{model.Name}: violation found: {violations[0].Rule}"
@@ -509,10 +522,12 @@ public static class Program
         }
         Out.Write(TlcRunner.Report(result));
         SayKind(model, NothingRan);
-        if (model.Eventually.Count > 0) Out.WriteLine($"not in the TLA+ module, checked by 'statewalk check' alone: eventually {string.Join(", ", model.Eventually.Select(e => e.Name))}");
+        if (ModelCheck.Assumed(model) is { } assumed) Out.WriteLine($"assumed for {assumed}");
+        var bounded = model.Eventually.Where(e => e.Within != null).Select(e => e.Name).ToList();
+        if (bounded.Count > 0) Out.WriteLine($"not in the TLA+ module, checked by 'statewalk check' alone: eventually {string.Join(", ", bounded)} (with within=)");
         var output = Path.Combine(outDir, "tlc.out");
         Out.WriteLine($"TLC output: {output}");
-        var exit = result.Findings.Count > 0 ? ExitFailures : result.Completed ? ExitPass : ExitFault;
+        var exit = result.Findings.Count > 0 ? ExitFailures : result.Completed && result.NotJudged.Count == 0 ? ExitPass : ExitFault;
         if (_json)
             Emit(new JsonObject
             {
@@ -525,10 +540,12 @@ public static class Program
                 ["tlcExitCode"] = result.ExitCode,
                 ["statesGenerated"] = result.StatesGenerated,
                 ["distinctStates"] = result.DistinctStates,
+                ["notJudged"] = Strings(result.NotJudged),
                 ["findings"] = new JsonArray(result.Findings.Select(f => (JsonNode?)new JsonObject
                 {
                     ["kind"] = f.Kind,
                     ["rule"] = f.Rule,
+                    ["backTo"] = f.BackTo,
                     ["trace"] = new JsonArray(f.Trace.Select(s => (JsonNode?)new JsonObject
                     {
                         ["number"] = s.Number,

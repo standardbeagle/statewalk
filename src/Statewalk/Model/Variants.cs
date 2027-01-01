@@ -23,12 +23,12 @@ public static class Variants
     /// </summary>
     private static readonly Dictionary<string, string[]> Properties = new()
     {
-        ["machine"] = [],
+        ["machine"] = ["fair"],
         ["record"] = [],
         ["state"] = ["initial", "terminal", "unborn", "observe-as", "observe", "when"],
         ["instance"] = ["initial"],
         ["field"] = ["type", "initial", "tolerance", "bound", "observe", "one-of", "set-of", "ref", "min", "max"],
-        ["action"] = ["creates", "environment", "follows", "fault"],
+        ["action"] = ["creates", "environment", "follows", "fault", "fair"],
         ["actor"] = ["role"],
         ["invariant"] = [],
         ["eventually"] = ["within"],
