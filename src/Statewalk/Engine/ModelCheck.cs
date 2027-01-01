@@ -27,10 +27,22 @@ public sealed record ModelCheck(StateSpace Space, DataSpace? Data)
         return new ModelCheck(space, model.HasData && !model.Decides ? DataSpace.Explore(model, limit, seen: n => seen?.Invoke(n, true), bound: bound) : null);
     }
 
+    /// <summary>What the rules without a step bound rely on, which no exploration can show; null when there is no such rule.</summary>
+    public static string? Assumed(Model.Model model)
+    {
+        if (!model.InTheEnd.Any()) return null;
+        IEnumerable<string> Fair(Fairness f, string word) => Names(model, f) is { Count: > 0 } of ? [$"{word} fairness of {string.Join(", ", of)}"] : [];
+        return $"{string.Join(", ", model.InTheEnd.Select(e => e.Name))}: something goes on as long as it can; {string.Join("; ", Fair(Fairness.Strong, "strong").Concat(Fair(Fairness.Weak, "weak")).DefaultIfEmpty("no fairness"))}";
+    }
+
+    /// <summary>The actions of which that much fairness is assumed.</summary>
+    public static IReadOnlyList<string> Names(Model.Model model, Fairness fair) => [.. model.Actions.Where(a => a.Fair == fair).Select(a => $"{a.Machine}.{a.Name}")];
+
     /// <summary>What is no violation and still worth a look: moves nothing enables, and an eventually that is an invariant.</summary>
     public IReadOnlyList<string> Warnings() =>
     [
         .. Space.UnreachableMoves().Select(u => $"no reachable state enables {u}"),
+        .. Model.Actions.Any(a => a.Fair != Fairness.None) && !Model.InTheEnd.Any() ? new[] { "fair= changes nothing: only an eventually without within= relies on it, and the model has none" } : [],
         .. Model.Eventually.Where(e => !Space.Truncated && Space.States.All(w => e.Expr.Holds(Model, w))).Select(e => $"eventually '{e.Name}' holds in every reachable state: make it an invariant"),
     ];
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A model can declare fairness: `fair="weak"` or `fair="strong"`, on an action or a whole machine.** `within=` on an `eventually` is now optional. Without it the rule has to come true in the end on
+  every way that is fair, so a consumer that polls no longer breaks it. Weak: a step that stays possible is taken in the end. Strong: so is one that is possible again and again, which a thread waiting for
+  a contended lock needs. It is off by default, and `check` and `contract` print what a result assumes. A rule with `within=` is judged as before.
+- **TLC checks an `eventually` without `within=`** as a temporal property with the same fairness, and reports the trace with the state it goes back to. `statewalk.tlc/1` has the new fields `notJudged` and, in
+  a finding, `backTo`.
 - **A run notices a step that the product is ready to take and the model does not have.** A driver that lists `ready` in its hello capabilities is asked after every step what the
   product is about to do by itself, and a step the model does not have there fails with the new kind `extra-step`. With it, `run --variants` can also test a variant that differs in
   an environment step. A DriverKit handler overrides `ReadyAsync`. A driver that does not list it runs as before, and `run` says in one line what would go unseen. In `samples/queues` the

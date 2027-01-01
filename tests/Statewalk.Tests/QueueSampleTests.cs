@@ -1,7 +1,9 @@
 using System.Text.Json.Nodes;
 using Queues;
+using Statewalk.Engine;
 using Statewalk.Model;
 using Statewalk.Seams;
+using Statewalk.Tlc;
 
 namespace Statewalk.Tests;
 
@@ -62,6 +64,33 @@ public class QueueSampleTests : IDisposable
     {
         var (exit, json) = await Cli("check", Sample($"{model}.kdl"), "--variants", "--out", _dir);
         Assert.True(exit == 0, json.ToJsonString());
+    }
+
+    /// <summary>
+    /// Consumers that poll keep the promise when everybody gets a turn. The lock has to be strongly fair: it is free only now and then, so a producer
+    /// that waits for it is not owed it weakly. What no turn can mend, a wake-up that is lost, breaks the promise all the same.
+    /// </summary>
+    [Theory]
+    [InlineData("asks-again-and-again", "strong", true)]
+    [InlineData("asks-again-and-again", "weak", false)]
+    [InlineData("lost-wake-up", "strong", false)]
+    public async Task With_fair_turns_polling_keeps_the_promise_and_a_lost_wake_up_still_breaks_it(string variant, string locks, bool keeps)
+    {
+        var text = File.ReadAllText(Sample("mutex.kdl"));
+        var fair = text.Replace("machine \"Producer\" {", "machine \"Producer\" fair=\"weak\" {").Replace("machine \"Consumer\" {", "machine \"Consumer\" fair=\"weak\" {")
+            .Replace("action \"lock\" {", $"action \"lock\" fair=\"{locks}\" {{").Replace(" == 3\" within=60", " == 3\"");
+        // The variant is held to what it breaks when the file is read, not to what it keeps.
+        var model = ModelLoader.Parse(fair, Sample("mutex.kdl"), variant);
+        Assert.Equal(2, model.Actions.Count(a => a.Name == "lock" && a.Fair == (locks == "strong" ? Fairness.Strong : Fairness.Weak)));
+        Assert.Null(Assert.Single(model.Eventually).Within);
+        var check = ModelCheck.Of(model);
+        Assert.Equal(!keeps, check.Violations.Any(v => v.Rule == InTheEnd));
+
+        if (!OperatingSystem.IsLinux() || !TlcOwnershipTests.OnPath("docker")) return;
+        var tlc = await TlcRunner.RunAsync(model, _dir);
+        Assert.True(tlc.Completed && tlc.NotJudged.Count == 0, tlc.Output);
+        Assert.Equal(!keeps, tlc.Findings.Any(f => f.Rule == "Ev_every_item_is_consumed_in_the_end"));
+        if (keeps) Assert.Equal((0, (long?)check.Space.States.Count), (tlc.Findings.Count, tlc.DistinctStates));
     }
 
     [Theory]

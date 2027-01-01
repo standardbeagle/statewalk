@@ -116,7 +116,7 @@ public static class TlaExport
         }
         var follows = model.HasFollows;
         if (follows) Follow(sb, model);
-        var actionNames = new List<string>();
+        var actions = new List<(ActionDef Action, string Name)>();
         foreach (var m in model.Machines)
         foreach (var a in m.Actions)
         {
@@ -124,7 +124,7 @@ public static class TlaExport
             foreach (var inst in m.Instances)
             {
                 var name = Ident($"{a.Name}_{inst.Name}");
-                actionNames.Add(name);
+                actions.Add((a, name));
                 sb.AppendLine($"\\* {a.Name} on {inst.Name}{(a.Roles.Count > 0 ? $", by {string.Join(" or ", a.Roles)}" : "")}");
                 var domains = model.HasData ? DataSpace.Domains(a) : [];
                 var head = string.Concat(domains.Select(d => $"\\E {(d.Reported ? "r_" : "p_")}{Ident(d.Name)} \\in {{{string.Join(", ", d.Values.Select(Lit))}}} : "));
@@ -192,24 +192,21 @@ public static class TlaExport
             sb.AppendLine($"    /\\ {V(inst.Name)} \\in {{{string.Join(", ", ok)}}}");
         }
         sb.AppendLine("\\* A world where a creating action waits only for an instance the model does not declare: the model's bound.");
-        var capacity = new List<string>();
-        foreach (var m in model.Machines)
-        foreach (var a in m.Actions.Where(a => a.Creates && Semantics.ActorsFor(model, a).Any()))
+        string Capacity(bool faults) => string.Join(" \\/ ", model.Machines.SelectMany(m => m.Actions.Where(a => a.Creates && (faults || !a.Fault) && Semantics.ActorsFor(model, a).Any()).Select(a =>
         {
             var unborn = m.States.Where(s => s.Unborn).Select(s => Q(s.Name)).ToList();
             var parts = m.Instances.Select(i => $"{V(i.Name)} \\notin {{{string.Join(", ", unborn)}}}").ToList();
             if (a.Requires != null) parts.Add(Expr(a.Requires, model));
-            capacity.Add("(" + string.Join(" /\\ ", parts) + ")");
-        }
-        sb.AppendLine($"AtCapacity == {(capacity.Count == 0 ? "FALSE" : string.Join(" \\/ ", capacity))}");
+            return "(" + string.Join(" /\\ ", parts) + ")";
+        })).DefaultIfEmpty("FALSE"));
+        sb.AppendLine($"AtCapacity == {Capacity(faults: true)}");
         sb.AppendLine($"Done == (Settled \\/ AtCapacity{(model.HasData ? " \\/ ~InBound" : "")}) /\\ UNCHANGED vars");
         sb.AppendLine();
         sb.AppendLine("Next ==");
-        foreach (var n in actionNames) sb.AppendLine($"    \\/ {n}");
+        foreach (var (_, n) in actions) sb.AppendLine($"    \\/ {n}");
         sb.AppendLine("    \\/ Done");
         sb.AppendLine();
-        sb.AppendLine("Spec == Init /\\ [][Next]_vars");
-        sb.AppendLine();
+        TlaInTheEnd.Write(sb, model, actions, Capacity(faults: false));
         foreach (var inv in model.Invariants)
         {
             sb.AppendLine($"\\* {inv.Text}{(inv.Machine == null ? "" : $" (for every {inv.Machine} that exists)")}");
@@ -305,14 +302,27 @@ public static class TlaExport
     public static string Config(Model.Model model)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("INIT Init");
-        sb.AppendLine("NEXT Next");
+        var properties = TlaInTheEnd.Properties(model);
+        sb.AppendLine(properties.Count > 0 ? "SPECIFICATION Spec" : $"INIT Init{Environment.NewLine}NEXT Next");
         sb.AppendLine("INVARIANT TypeOK");
         if (model.Decides && model.Machines.Any(m => m.IsView)) sb.AppendLine("INVARIANT OneState");
         foreach (var inv in model.Invariants) sb.AppendLine($"INVARIANT {InvariantName(inv)}");
+        foreach (var e in properties) sb.AppendLine($"PROPERTY {PropertyName(e)}");
         sb.AppendLine("CHECK_DEADLOCK TRUE");
         return sb.ToString().ReplaceLineEndings("\n");
     }
+
+    /// <summary>The config that judges one rule without a step bound by itself: TLC stops at the first thing that breaks, and does not always name it.</summary>
+    public static string ConfigOf(EventuallyDef rule) => $"SPECIFICATION Spec\nPROPERTY {PropertyName(rule)}\nCHECK_DEADLOCK FALSE\n";
+
+    /// <summary>
+    /// The files of a model, by name: its module and config, and, where data decides nothing and there are rules without a step bound,
+    /// those of the model without its data, which has these rules.
+    /// </summary>
+    public static IReadOnlyList<(string Name, string Text)> Files(Model.Model model) =>
+        [.. new[] { model, TlaInTheEnd.ModelOf(model) }.Distinct(ReferenceEqualityComparer.Instance).Cast<Model.Model>().SelectMany(m => new[] { (ModuleName(m) + ".tla", Module(m)), (ModuleName(m) + ".cfg", Config(m)) })];
+
+    public static string PropertyName(EventuallyDef rule) => "Ev_" + Ident(rule.Name);
 
     public static string InvariantName(InvariantDef inv) => "Inv_" + Ident(inv.Name);
 

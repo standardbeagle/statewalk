@@ -229,7 +229,7 @@ Here is what the model language covers:
 - **Records that models share.** `record "Notice" { field ... }` is a machine that only holds data: no states, no actions, and one instance with
   its name in lower case (`notice`) unless it lists others. `include "notice.kdl"` reads the records of a file beside the model.
   An included file holds nothing else: models share what a thing is, not what happens to it.
-- **`eventually "name" "expression" within=N`**, at the top level, says what comes true again in the end: from every reachable world, once
+- **`eventually "name" "expression" within=N`**, at the top level, says what comes true again: from every reachable world, once
   nothing marked `fault=#true` happens any more, every way on gets there in at most N steps.
 
   ```kdl
@@ -239,6 +239,22 @@ Here is what the model language covers:
 
   `check` looks at every way on, so a circle that never gets there breaks the rule, however unlikely it is in the product. It prints the way.
   A step that changes no state does not count. The expression reads states and fields (`entryP.lock`).
+- **Fairness: whose turn comes.** Without `within=`, an `eventually` has no step bound: it has to come true in the end on every way that is *fair*. What is
+  fair, the model declares, on an action or on a whole `machine`. By default nothing is.
+
+  ```kdl
+  machine "Consumer" fair="weak" {
+      action "lock" fair="strong" { requires "lock is Free" waits=#true; move from="Outside" to="Locked"; }
+  }
+  eventually "is-consumed" "item is Consumed"
+  ```
+
+  - `fair="weak"`: a step that stays possible is taken in the end.
+  - `fair="strong"`: a step that is possible again and again is taken in the end, even if it is not possible all the time. A thread that waits for a lock which
+    others take and release needs this. Whether the real lock is that fair is for you to know: many are not.
+  - Each instance is owed its own turn, whatever the parameters are. An action's own value goes before its machine's. An action that `follows` or is a `fault` is never owed
+    a turn: a machine's declaration passes it by, and `fair=` on it is an error.
+  - It is an **assumption**. `check` prints what each result relies on, and does not test it. A rule with `within=` ignores it.
 - **Expressions** can use these forms:
   - `inst is State` and `inst in (A, B)`;
   - `count(Machine, State...)`;

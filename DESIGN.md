@@ -81,11 +81,24 @@ it has: `complete`, `partial`, `fuzzed`, `proved` or `concept`. [docs/design/sta
     follower not been taken, its transition is not checked, and `place` says so.
   - Each is a transition of its own for coverage and for binders, shown by the step that brings it about. Pairs are of performed steps only.
 - `eventually "name" "expression" within=N` speaks of the ways on from a world, so it is judged on the whole graph and no run of the
-  product can show it: it is no obligation of a run or a binder, and the TLA+ export leaves it out (`tlc` says so). A driver can still be tested with a variant that breaks it.
+  product can show it: it is no obligation of a run or a binder. The TLA+ export leaves a rule with a bound out (`tlc` says so). A driver can still be tested with a variant that breaks it.
   - Actions marked `fault=#true` are taken to reach a world, never to go on from it. The bound is the longest way, not the shortest.
-  - No fairness is assumed. In a model where two parties can go on taking turns for ever while the lease waits to expire, the rule breaks, with that circle as
-    the way. The model then has to say what ends it.
+  - With `within=N` no fairness is assumed. In a model where two parties can go on taking turns for ever while the lease waits to expire, the rule breaks, with that circle as
+    the way. The model then has to say what ends it, or the rule gives up its bound.
   - A step that leaves the world as it was is no way on. A world at the model's capacity is judged only by the ways on it has (a creation that is a fault makes no capacity: it does not happen any more), and a graph cut off at the state limit is not judged at all.
+- **Fairness** (`fair="weak"`, `fair="strong"`, on an action or a machine) is what an `eventually` without `within=` may assume. It is off by default, and `check` and the contract print it beside
+  the rules, because their result depends on it and nothing tests it.
+  - Without a bound, because under fairness a party may take any finite number of turns before another's comes, so no N could hold.
+  - Weak: a step that stays possible is taken in the end. Strong: one that is possible again and again is. Weak is too little for a poller behind a lock: each time it takes the lock, the
+    producer's `lock` is not possible, so it never *stays* possible. There `lock` has to be strong, and weak is enough for every step taken while holding it.
+  - A turn is an action's on one instance, whatever its parameters. Actions that follow have no turn of their own, and a fault is never owed one.
+  - Besides, something goes on as long as any step but a fault can. A rule with a bound takes that for granted too.
+  - The search (`FairWays`) looks among the worlds without the expression for one nothing goes on from, and for a fair circle. It takes each strongly connected set: one that
+    passes over a weakly fair step which is possible in all of it has no fair circle; where it passes over a strongly fair one, the worlds where that is possible are taken out and the rest is
+    looked at again. The way it prints takes each declared turn, so it can be longer than the shortest circle.
+  - The TLA+ export says it as `WF_vars` and `SF_vars` in `Spec`, with `WF_vars(Goes)` for "something goes on", and each rule as `<>[][Goes]_vars => []<>(...)`: if faults stop, it comes true again and
+    again. `ModelEnds` is the exemption at capacity. Where data decides nothing the search leaves it out, and a step that only counts is no way on, so the property is in a module without the data.
+  - TLC stops at the first thing that breaks, and older releases do not name a temporal property. `tlc` then runs each rule by itself. TLC splits on every `SF`, so its cost is exponential in them.
 - **Settled** means every instance is terminal or unborn. A world with no enabled step that is not settled
   is a **deadlock**. The exception is a world where a creating action is held back only because every
   declared instance already exists. That world is at the model's capacity, not stuck, and both the BFS and

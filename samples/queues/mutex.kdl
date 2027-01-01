@@ -136,8 +136,9 @@ variant "looks-before-locking" expect="the-capacity-is-kept" description="a prod
     add "Producer.sleep" { move from="Locked" to="Asleep"; }
 }
 
-// No fault of the queue, but the limit of `eventually`: it assumes nothing about whose turn it is. A consumer that asks again and again,
-// in place of sleeping, can do so for ever while the producer never gets a turn.
+// No fault of the queue: with `within=`, an `eventually` assumes nothing about whose turn it is. A consumer that asks again and again, in place
+// of sleeping, can do so for ever while the producer never gets a turn. With fair="weak" on both machines, fair="strong" on both `lock` actions and no
+// `within=`, the rule holds here too (README.md, "In the end"). That is not declared in this file, since a variant is here to break something.
 variant "asks-again-and-again" expect="every-item-is-consumed-in-the-end" description="a consumer that finds nothing tries again at once" {
     change "Consumer.sleep" "move" from="Looked" to="Outside"
 }

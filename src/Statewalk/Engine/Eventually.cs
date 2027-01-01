@@ -12,6 +12,7 @@ public sealed record Overdue(EventuallyDef Rule, World From, IReadOnlyList<Step>
 /// <c>eventually "name" "expression" within=N</c>: from every reachable world, once no fault happens any more, every way on
 /// comes to a world where the expression holds in at most N steps. No fairness is assumed, so a circle that can go on without
 /// it breaks the rule. A step that changes no state is no way on: doing nothing for ever is not what the rule is about.
+/// Without <c>within=</c> there is no count, and only a way that is fair to the actions that declare it breaks the rule (<see cref="FairWays"/>).
 /// </summary>
 public static class Eventually
 {
@@ -24,12 +25,21 @@ public static class Eventually
         var model = space.Model;
         var without = space.States.Where(w => !rule.Expr.Holds(model, w)).ToHashSet();
         var on = without.ToDictionary(w => w, _ => new List<Edge>());
-        var into = without.ToDictionary(w => w, _ => new List<World>());
+        var into = without.ToDictionary(w => w, _ => new List<Edge>());
         foreach (var e in space.Edges.Where(e => !e.Step.Action.Fault && !e.To.Equals(e.From)))
         {
             if (!on.TryGetValue(e.From, out var ways)) continue;
             ways.Add(e);
-            if (into.TryGetValue(e.To, out var from)) from.Add(e.From);
+            if (into.TryGetValue(e.To, out var from)) from.Add(e);
+        }
+        // Where the model has no more instances to create, it is the model that ends, not the product.
+        bool ModelEnds(World w) => on[w].Count == 0 && Semantics.AtCapacity(model, w, faults: false);
+        if (rule.Within == null)
+        {
+            var ways = new FairWays(model, [.. space.States.Where(without.Contains)], on, into, ModelEnds);
+            foreach (var w in space.States.Where(without.Contains))
+                if (ways.From(w) is var (way, why)) yield return new Overdue(rule, w, space.PathTo(w), way, why);
+            yield break;
         }
         // How many steps the longest way takes, found backwards from where it comes true. What is never found has a way that does not end there.
         var steps = new Dictionary<World, int>();
@@ -37,15 +47,13 @@ public static class Eventually
         var ready = new Queue<World>();
         foreach (var w in without)
         {
-            if (on[w].Count > 0 && open[w] == 0) ready.Enqueue(w);
-            // Where the model has no more instances to create, it is the model that ends, not the product.
-            else if (on[w].Count == 0 && Semantics.AtCapacity(model, w, faults: false)) ready.Enqueue(w);
+            if (on[w].Count > 0 && open[w] == 0 || ModelEnds(w)) ready.Enqueue(w);
         }
         while (ready.TryDequeue(out var w))
         {
             steps[w] = on[w].Count == 0 ? 0 : 1 + on[w].Max(e => steps.GetValueOrDefault(e.To));
             foreach (var before in into[w])
-                if (--open[before] == 0) ready.Enqueue(before);
+                if (--open[before.From] == 0) ready.Enqueue(before.From);
         }
         foreach (var w in space.States.Where(without.Contains))
         {
