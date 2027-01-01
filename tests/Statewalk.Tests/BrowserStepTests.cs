@@ -227,6 +227,13 @@ public class BrowserStepTests
         Assert.Contains("right after place", Assert.Single(ScenarioParser.Validate(model, Lines([.. way, "Do reload on order as buyer", "Do place-again-after-back on order as buyer"]))));
     }
 
+    [Fact]
+    public void Nobody_refuses_a_browser_step()
+    {
+        Assert.Contains("nobody refuses", Assert.Single(ScenarioParser.Validate(Sample("shop"), Lines("Do reload on order as buyer", "Expect refused"))));
+        Assert.Contains("does not declare reload", Assert.Single(ScenarioParser.Validate(Sample("shop"), Lines("Do reload on order as buyer"))));
+    }
+
     [Theory]
     [InlineData("supports \"refresh\"", "", "'refresh' is no step a state can support")]
     [InlineData("supports \"reload\" keeps=\"nothing\"", "", "keeps 'nothing', which is no field")]

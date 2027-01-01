@@ -474,7 +474,7 @@ public sealed class ScenarioRunner(Model.Model model, IDriver driver, RunOptions
             return step == null ? "after reset" : ctx.Waiting ? $"while {step} waits" : probeCheck ? $"after the refused {step}" : $"after {step}{followed}";
         }
         var read = await ReadAsync(ctx, before, step, What, ct, probeCheck);
-        var ofState = step?.Action.Browser is { IsOfState: true };
+        var ofState = !probeCheck && step?.Action.Browser is { IsOfState: true };
         if (ofState) read = Promised(ctx, step!, read);
         var (observed, observedData, data, mismatches, dataMismatches) = read;
         if (mismatches.Count > 0)

@@ -176,6 +176,11 @@ public static class ScenarioParser
                         P(step, $"unknown actor '{d.Actor}'");
                         return problems;
                     }
+                    if (action.Browser != null && k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep or ExpectWaitingStep)
+                    {
+                        P(step, $"'{d.Action}' is a browser step, which nobody refuses or has wait: where the model does not declare it, it is not tried");
+                        return problems;
+                    }
                     if (BrowserSteps.IsOutOfPlace(action, d.Instance, last?.Action, last?.Instance))
                     {
                         P(step, $"'{d.Action}' goes back to {action.Browser!.Of} and sends it again, so it comes right after {action.Browser.Of} on {d.Instance}");
@@ -196,7 +201,8 @@ public static class ScenarioParser
                     if (waitingNext) break;
                     var refusedNext = k + 1 < s.Steps.Count && s.Steps[k + 1] is ExpectRefusedStep;
                     if (allowed && refusedNext) P(step, $"the model allows {d.Action} on {d.Instance} as {d.Actor} here ({world.Describe(model)}), but the next line expects a refusal");
-                    if (!allowed && !refusedNext) P(step, $"the model forbids {d.Action} on {d.Instance} as {d.Actor} here ({world.Describe(model)}); follow it with 'Expect refused'");
+                    if (!allowed && action.Browser != null) P(step, $"the model does not declare {d.Action} for {d.Instance} here ({world.Describe(model)})");
+                    else if (!allowed && !refusedNext) P(step, $"the model forbids {d.Action} on {d.Instance} as {d.Actor} here ({world.Describe(model)}); follow it with 'Expect refused'");
                     if (allowed) (world, last) = (Semantics.Apply(model, world, model.Bind(action, d.Args, d.Actor)!, d.Instance)!, (action, d.Instance));
                     break;
                 case ExpectStateStep e:
