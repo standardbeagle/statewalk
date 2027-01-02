@@ -13,7 +13,7 @@ public class DriverExitTests : ShopSpaces
 {
     /// <summary>Does as its model says, and ends as its argument says.</summary>
     private const string Script = """"
-        import json, os, sys, time
+        import json, os, signal, sys, time
         end, state = sys.argv[1], "Open"
         for line in sys.stdin:
             r = json.loads(line)
@@ -39,10 +39,7 @@ public class DriverExitTests : ShopSpaces
             if r["op"] == "bye":
                 break
         if end == "abort":
-            # On purpose, so no core dump: PR_SET_DUMPABLE 0 holds also where the kernel pipes dumps to a program.
-            import ctypes
-            ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
-            os.abort()
+            os.kill(os.getpid(), signal.SIGKILL)
         sys.exit(4 if end in ("4", "fault-4", "wrong") else 0)
         """";
 
@@ -82,7 +79,7 @@ public class DriverExitTests : ShopSpaces
     [InlineData("0", 0, null)]
     [InlineData("mute", 0, null)] // It said nothing to bye, and its code says that all is well.
     [InlineData("4", 3, "the driver exited with code 4 after 'bye'")]
-    [InlineData("abort", 3, "the driver exited with code 134 after 'bye'")]
+    [InlineData("abort", 3, "the driver exited with code 137 after 'bye'")]
     [InlineData("fault", 3, "the driver answered 'bye' with a fault: the server is still up")]
     [InlineData("fault-4", 3, "the server is still up; it exited with code 4")]
     public async Task A_run_whose_scenarios_passed_exits_3_when_its_driver_failed_at_the_end(string end, int expected, string? said)
