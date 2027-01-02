@@ -19,6 +19,7 @@ public sealed record StartedDriver(IDriver Driver, bool Clock, bool ObserveAll =
 /// <para>
 /// One product driver is up at a time. It is kept for the scenarios of the same model and replaced when another model's turn
 /// comes, or when it answered with a fault: what a driver says after a fault may belong to an earlier request.
+/// How a driver ended counts for the request during which it was replaced, and for the exit code when no reply is left to say it.
 /// </para>
 /// </summary>
 public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions options, Func<ServedModel, Task<StartedDriver>> start,
@@ -51,16 +52,21 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
             return reply;
         }
 
+        public string? EndFault => (driver as IDriverLifetime)?.EndFault;
+
         public ValueTask DisposeAsync() => driver.DisposeAsync();
     }
 
     private (ServedModel Model, Watched Driver, StartedDriver Started)? _up;
     private string _root = Environment.CurrentDirectory;
 
+    /// <summary>A driver ended with a fault, and neither a reply nor the exit code has said so yet.</summary>
+    private bool _endFault;
+
     /// <summary>The refusals the driver could not attempt that were already told.</summary>
     private readonly HashSet<string> _unattempted = new(StringComparer.Ordinal);
 
-    /// <summary>Answers requests until <c>bye</c> or the end of the input. Returns 0, or 2 for a line that is no request.</summary>
+    /// <summary>Answers requests until <c>bye</c> or the end of the input. Returns 0, 2 for a line that is no request, or 3 when a driver ended with a fault that no reply told.</summary>
     public async Task<int> ServeAsync(TextReader input, TextWriter output, CancellationToken ct = default)
     {
         async Task Send(JsonObject reply)
@@ -86,7 +92,7 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
                 log?.WriteLine($"statewalk serve: a line that is no request ({e.Message})");
                 return Program.ExitInput;
             }
-            if (op == "bye") return Program.ExitPass;
+            if (op == "bye") break;
             try
             {
                 switch (op)
@@ -110,7 +116,7 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
                 await Send(new JsonObject { ["id"] = id, ["op"] = "error", ["message"] = e.Message });
             }
         }
-        return Program.ExitPass;
+        return await EndAsync() ? Program.ExitFault : Program.ExitPass;
     }
 
     private JsonObject Hello(int id, JsonObject request)
@@ -180,7 +186,10 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
                     exit = r.Outcome == Outcome.Failed ? Program.ExitFailures : Program.ExitFault;
             }
             await send(e);
+            // Now rather than when the next scenario needs another: how it ends then belongs to the request it failed in.
+            if (_up is { Driver.Spent: true }) await EndDriverAsync();
         }
+        if (TakeEndFault() && exit == Program.ExitPass) exit = Program.ExitFault;
         return new JsonObject { ["id"] = id, ["op"] = "done", ["exitCode"] = exit };
     }
 
@@ -195,11 +204,7 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
     /// <summary>Runs one scenario on the driver that is up, or on a new one; returns its result and what a serial run would have printed.</summary>
     public async Task<(ScenarioResult Result, string Text)> RunOneAsync(ServedModel m, ServedScenario s, CancellationToken ct = default)
     {
-        if (_up is { } up && (up.Model != m || up.Driver.Spent))
-        {
-            _up = null;
-            await up.Driver.DisposeAsync();
-        }
+        if (_up is { } up && (up.Model != m || up.Driver.Spent)) await EndDriverAsync();
         if (_up == null)
         {
             var started = await start(m);
@@ -229,10 +234,29 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
                + (path.Count > 0 ? $"; path: {string.Join(" → ", path)}" : "") + (f.AtStep == null ? "" : $" ({f.AtStep})");
     }
 
-    public async ValueTask DisposeAsync()
+    /// <summary>Ends the driver that is up. Returns whether a driver ended with a fault that no reply has told; the log says which.</summary>
+    public async Task<bool> EndAsync()
+    {
+        await EndDriverAsync();
+        return TakeEndFault();
+    }
+
+    private async Task EndDriverAsync()
     {
         if (_up is not { } up) return;
         _up = null;
         await up.Driver.DisposeAsync();
+        if (up.Driver.EndFault is not { } fault) return;
+        _endFault = true;
+        log?.WriteLine($"statewalk serve: {up.Model.Name}: {fault}");
     }
+
+    private bool TakeEndFault()
+    {
+        var was = _endFault;
+        _endFault = false;
+        return was;
+    }
+
+    public async ValueTask DisposeAsync() => await EndDriverAsync();
 }
