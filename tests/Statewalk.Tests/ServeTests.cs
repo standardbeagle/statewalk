@@ -509,4 +509,31 @@ public class ServeTests
         Assert.Equal(2, (await Start("", null, "--only", "order/refusals/none")).Exit);
         Assert.Equal(2, (await Start("", null, "--json")).Exit);
     }
+
+    /// <summary>Nothing is known of the model then, and a reply of an error would have the runner go on asking.</summary>
+    [Fact]
+    public async Task A_model_too_large_for_the_memory_bound_ends_the_server_with_exit_4()
+    {
+        var folder = Directory.CreateTempSubdirectory("statewalk-serve-");
+        try
+        {
+            var model = Path.Combine(folder.FullName, "grid.kdl");
+            await File.WriteAllTextAsync(model, SameOutputTests.Grid(9));
+            var tool = Path.Combine(Models.RepoRoot, "src", "Statewalk", "bin", AppContext.BaseDirectory.Contains("Release") ? "Release" : "Debug", "net10.0", "Statewalk.dll");
+            using var p = Process.Start(new ProcessStartInfo("dotnet", [tool, "serve", model, "--driver", "no-such-driver", "--memory", "64m"])
+            {
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false),
+            })!;
+            var (o, e) = (p.StandardOutput.ReadToEndAsync(), p.StandardError.ReadToEndAsync());
+            await p.StandardInput.WriteAsync("""{"id":1,"op":"list"}""" + "\n");
+            await p.StandardInput.FlushAsync();
+            await p.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            Assert.Equal((4, ""), (p.ExitCode, await o));
+            Assert.StartsWith("statewalk: grid: the search needs more memory than its bound of 64 MB; ", await e);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
 }
