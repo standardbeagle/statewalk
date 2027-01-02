@@ -60,6 +60,7 @@ statewalk run      <model.kdl> <features|DIR>... --driver "<command>" [--adapter
                    [--refusals] [--junit FILE] [--coverage FILE] [--deadline S] [--jobs N] [--no-confirm]
                    [--shrink-limit N]
 statewalk contract <model.kdl>                    the public contract: observations, codes, controls
+statewalk batch                                   many commands in one process, one a line on stdin
 statewalk --version
 ```
 
