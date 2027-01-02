@@ -30,9 +30,9 @@ the same. A feed of your own that mirrors statewalk needs these packages too.
 
 | command | does |
 |---|---|
-| `statewalk check <model.kdl> [--out DIR] [--memory SIZE]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. A search that needs more than SIZE of memory ends with exit 4 (see "Memory of a search"). |
-| `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE] [--memory SIZE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most SIZE of memory (`512m`, `2g`; default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks an `eventually` without `within=` as a temporal property, with the fairness the model declares, and names those with `within=`, which it does not check. When something breaks, it runs TLC once more for each rule without a bound, since TLC stops at the first. Its time and memory grow steeply with the number of `fair="strong"` actions times instances: declare it only where weak is too little. |
-| `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N] [--browser-pairs] [--memory SIZE]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`, and when a screen or an action declares browser steps, `browser.feature` (see "Browser steps"). A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
+| `statewalk check <model.kdl> [--out DIR]` | Validate the model; explore its states (invariants, `eventually`, deadlocks, unreachable moves) and, when it declares data, its data within bounds; write `<name>.tla`, `.cfg`, `.mmd` to DIR. Without `--out` that is a folder of its own in the user's cache (`$XDG_CACHE_HOME` or `~/.cache`, on Windows `%LOCALAPPDATA%`; below it `statewalk/out/<model>-<hash of the model file's path>`), never the current folder; the last line names it. `tlc` does the same. |
+| `statewalk tlc <model.kdl> [--out DIR] [--image IMAGE]` | Export and run TLC in a container (default `eclipse-temurin:21-jre`, `--rm --network none`, labelled `tman.run=$TMAN_RUN_ID`). The container gets at most `--memory SIZE` (default `1024m`, at least `256m`), half of it Java's heap; a run that needs more exits 3 and says so. It checks an `eventually` without `within=` as a temporal property, with the fairness the model declares, and names those with `within=`, which it does not check. When something breaks, it runs TLC once more for each rule without a bound, since TLC stops at the first. Its time and memory grow steeply with the number of `fair="strong"` actions times instances: declare it only where weak is too little. |
+| `statewalk gen <model.kdl> --out DIR [--combinations N] [--seed N] [--browser-pairs]` | Write `transitions.feature`, `pairs.feature`, `refusals.feature` and, when an action has parameters, `params.feature`, when one has two or more, `combinations.feature` (see "Combined values"), and when a guard is marked `waits=#true`, `waits.feature`, and when a screen or an action declares browser steps, `browser.feature` (see "Browser steps"). A scenario that would end in a state that looks like another one (`observe-as`) goes on until the two differ, after a comment `# goes on, since ...`. |
 | `statewalk plan <model.kdl> [<file.feature\|DIR>...] --out FILE [--variant NAME]` | Write scenarios with what has to be seen after every step, for a player without an engine. See "Plans". |
 | `statewalk run <model.kdl> <file.feature\|DIR>... --driver "<cmd>" [options]` | Run scenarios against a driver. |
 | `statewalk run <model.kdl> [<file.feature\|DIR>...] --binders FILE --binder NAME [options]` | Run as one binder. See "Binders". |
@@ -65,7 +65,7 @@ the same. A feed of your own that mirrors statewalk needs these packages too.
 | `--requests N`, `--minutes N` | A budget, with `--driver` only: no scenario starts once that many requests were sent or that much time has gone. The rest is named, in the text and as `notRun`, and is not a failure. The greeting is not counted; replays of a failure are. |
 | `--driver-source FILE\|DIR` | Add to the report what `testability` says of this source, with its default threshold. May be given more than once. Not with `--variants`. It never fails the run. |
 
-Every command takes `--json`. An unknown option is a usage error.
+Every command takes `--json`, but for `serve` and `batch`, and every command that searches a model takes `--memory SIZE` (see "Memory of a search"). An unknown option is a usage error.
 
 ### Combined values
 
@@ -590,23 +590,28 @@ and is answered with one line on stdout:
 - `run`, `tlc`, `serve`, `spaces` and `batch` itself are answered with exit 2 and a message that names `batch`. Run them as processes of their own.
 - When the process ends without an answer (a stack overflow, no memory left), the command it was given last is the one that ended it. Run that one again by itself.
 - Relative paths start at the folder `batch` was started in.
-- `--memory` bounds the whole process, as always. What earlier commands left is collected first, so it does not count.
+- `--memory` bounds the whole process, as always. What earlier commands left is collected first, so it does not count. A command over its bound is answered with exit 4, and the next one runs.
 - A statewalk without it answers `unknown command 'batch'` and exits 2.
 
 [performance.md](performance.md#many-small-checks) has what it saves.
 
 ## Memory of a search
 
-The state limit of 200,000 does not bound what `check` and `gen` hold: every step is kept, and with parameters that decide, one state can have thousands. So
-both also have a bound in bytes, which the search looks at after every step.
+The state limit of 200,000 does not bound what a search holds: every step is kept, and with parameters that decide, one state can have thousands. So every
+command that searches a model also has a bound in bytes, which the search looks at after every step: `check`, `gen`, `plan`, `run`, `place`, `serve`, `spaces` and `explain`.
+All take `--memory` the same way.
 
 - `--memory SIZE` sets it, as `512m` or `2g`: the most the process may hold while it searches, its own few megabytes and what it found in earlier searches included.
 - Without it, the bound is half of the memory that is free when the command starts, or a sixteenth of all there is when that is more. The limits of a container count.
   The other half is for what comes after the search. A SIZE near all there is leaves no room for that, and the command can still run out of memory.
-- Past the bound the command ends with exit 4 and one message on stderr that names the model, the bound and the states reached. It writes no files, and says nothing about the model.
-- It holds for the variants of `check --variants`, which share it with the model, and for `gen --binders`. The report on the model itself is printed before its variants are searched,
+- Past the bound the command ends with exit 4 and one message on stderr that names the model, the bound and the states reached, with `--json` also a `statewalk.error/1` of kind `memory`. It says
+  nothing about the model, and a search that ends before the command's first output leaves no files.
+- All searches of a command share it: those of the variants of `check --variants`, of each binder, of each space. The report on the model itself is printed before its variants are searched,
   and its files are written.
-- The other commands that search a model have no such bound.
+- `run` explores the model before it starts a driver, so one that is too large ends before any scenario runs. `spaces` explores each space when its turn comes: the ones before it were driven by then,
+  and there is no report on them.
+- `serve` ends without a reply to the request that needed the search. The runner sees a driver that exited, and the message is on stderr.
+- `tlc` leaves the search to TLC. Its `--memory` is the limit of the container, and a TLC that needs more is exit 3.
 
 ## Exit codes
 
@@ -616,7 +621,7 @@ both also have a bound in bytes, which the search looks at after every step.
 | 1 | Failures: a model violation or deadlock, a truncated exploration, a failed scenario, a level nothing ran at or that was not run through, a TLC finding. A run with failures and driver faults together exits 1. |
 | 2 | Input error: the model does not load or validate, a scenario is invalid (`run` validates every scenario before it starts the driver), a missing file, a bad option. |
 | 3 | Fault: the driver could not start, refused `hello`, faulted on a scenario, answered `bye` with a fault or exited with a code other than 0; TLC or docker could not run or did not complete; a file or folder could not be read or written (a full disk, an unwritable `--out`, `--junit` or `--coverage`), also when scenarios failed before it. Never a verdict on the product. |
-| 4 | The search of `check` or `gen` needs more memory than its bound (`--memory`). Never a verdict on the model. |
+| 4 | A search needs more memory than its bound (`--memory`, see "Memory of a search"). Never a verdict on the model. |
 | 130, 143 | Stopped by SIGINT or SIGTERM before it finished. With `--json` no object is printed. |
 
 `run`, `serve` and `tlc` first end what they started. A driver gets the end of its input (it shuts down as on `bye`) and 5 seconds, then it and

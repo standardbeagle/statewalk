@@ -31,11 +31,10 @@ public static class Generator
 
     /// <param name="combinations">The most scenarios that combine the values of one action's parameters.</param>
     /// <param name="seed">Which of the equally good combinations are chosen; the same seed gives the same files.</param>
-    /// <param name="bound">How much memory the search may hold.</param>
     /// <param name="browserPairs">Also writes each browser step with every step before and after it.</param>
-    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed, SearchBound? bound = null, bool browserPairs = false)
+    public static IReadOnlyList<Generated> Generate(Model.Model model, int combinations = DefaultCombinations, int seed = DefaultSeed, bool browserPairs = false)
     {
-        var space = StateSpace.Explore(model, bound: bound);
+        var space = StateSpace.Explore(model);
         var alike = new LookAlikes(space);
         var files = new List<Generated> { Transitions(model, space, alike), Pairs(model, space, alike), RefusalsPerState(model, space) };
         if (model.Actions.Any(a => a.RequiresWaits)) files.Add(Waits(model, space));

@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using Statewalk.Binders;
 using Statewalk.Engine;
+using Statewalk.Gen;
+using Statewalk.Traces;
 
 namespace Statewalk.Tests;
 
@@ -193,15 +195,46 @@ public class CliTests : IDisposable
     }
 
     [Fact]
-    public void Each_search_looks_at_the_bound()
+    public async Task Each_search_looks_at_the_bound()
     {
-        // The process holds more than this before it starts, so the first look ends the search.
-        var bound = new SearchBound(1);
         var model = Models.Load(Timer.Text);
-        Assert.Throws<SearchBoundException>(() => StateSpace.Explore(model, bound: bound));
-        Assert.Throws<SearchBoundException>(() => DataSpace.Explore(model, bound: bound));
-        Assert.Throws<SearchBoundException>(() => new ModelObligations(model, bound));
-        Assert.Throws<SearchBoundException>(() => new BinderSpace(new BinderDef("all", "p", null, ["Job.*"], ["Job"]), model, bound));
+        var invitation = Models.Load(Models.Invitation);
+        var trace = TraceFile.Parse(invitation, """{"sees": ["Invitation.*", "Invitation"]}""" + "\n" + """{"action": "accept", "id": "i-1", "role": "invitee"}""", "t.jsonl").Single();
+        Action[] searches =
+        [
+            () => StateSpace.Explore(model),
+            () => DataSpace.Explore(model),
+            () => ModelCheck.Of(model),
+            () => Generator.Generate(model),
+            () => _ = new ModelObligations(model),
+            () => _ = new BinderSpace(new BinderDef("all", "p", null, ["Job.*"], ["Job"]), model),
+            () => Planner.ShortestPath(model, model.Initial, _ => false),
+            () => new Explainer(invitation).Explain(trace),
+        ];
+        // On a thread of the pool, as in a command that waits for a driver. What is set there is gone when it returns.
+        await Task.Run(async () =>
+        {
+            // The process holds more than this before it starts, so the first look ends the search.
+            SearchBound.Current = new SearchBound(1);
+            foreach (var search in searches) await Task.Run(() => Assert.Throws<SearchBoundException>(search));
+        });
+        foreach (var search in searches) search();
+    }
+
+    /// <summary>A command that goes on on another thread fills the same memory.</summary>
+    [Fact]
+    public void A_search_ends_at_the_bound_whichever_thread_filled_the_memory()
+    {
+        var model = Models.Load(Timer.Text);
+        GC.Collect();
+        var bound = new SearchBound(GC.GetTotalMemory(true) + 64L * 1024 * 1024);
+        bound.Check(model, 1, 0);
+        byte[]? held = null;
+        var other = new Thread(() => held = new byte[128 * 1024 * 1024]);
+        other.Start();
+        other.Join();
+        Assert.Throws<SearchBoundException>(() => bound.Check(model, 1, 0));
+        GC.KeepAlive(held);
     }
 
     [Theory]
