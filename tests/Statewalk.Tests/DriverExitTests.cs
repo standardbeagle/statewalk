@@ -39,6 +39,9 @@ public class DriverExitTests : ShopSpaces
             if r["op"] == "bye":
                 break
         if end == "abort":
+            # On purpose, so no core dump: PR_SET_DUMPABLE 0 holds also where the kernel pipes dumps to a program.
+            import ctypes
+            ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
             os.abort()
         sys.exit(4 if end in ("4", "fault-4", "wrong") else 0)
         """";
