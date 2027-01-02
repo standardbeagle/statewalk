@@ -11,6 +11,7 @@ public static class Planner
     /// only that actor's allowed steps are used; otherwise each step takes the first actor allowed.
     /// Null when no such world is reachable.
     /// </summary>
+    /// <exception cref="SearchBoundException">It needs more memory than <see cref="SearchBound.Current"/>.</exception>
     public static IReadOnlyList<Step>? ShortestPath(Model.Model model, World start, Func<World, bool> goal, string? actor = null, int limit = StateSpace.DefaultLimit)
     {
         if (goal(start)) return [];
@@ -18,8 +19,10 @@ public static class Planner
         var seen = new HashSet<World> { start };
         var queue = new Queue<World>();
         queue.Enqueue(start);
+        var bound = SearchBound.Current;
         while (queue.Count > 0 && seen.Count < limit)
         {
+            bound.Check(model, seen.Count, seen.Count - queue.Count);
             var w = queue.Dequeue();
             foreach (var edge in Semantics.EdgesFrom(model, w))
             {

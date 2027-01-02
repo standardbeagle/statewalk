@@ -114,8 +114,10 @@ internal static class BrowserPaths
             var open = wanted.ToList();
             var seen = new HashSet<DataNode> { new(model.Initial, model.InitialData) };
             var queue = new Queue<Node>([new Node(model.Initial, model.InitialData, null, null)]);
+            var bound = SearchBound.Current;
             while (open.Count > 0 && queue.TryDequeue(out var n))
             {
+                bound.Check(model, seen.Count, seen.Count - queue.Count - 1);
                 if (Semantics.Unfit(model, n.World) != null) continue;
                 foreach (var w in open.ToList())
                 foreach (var instance in model.Machine(w.Machine).Instances.Where(i => n.World[model.IndexOf(i.Name)] == w.Move.From))

@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Statewalk.Driver;
+using Statewalk.Engine;
 using Statewalk.Runner;
 
 namespace Statewalk.Serve;
@@ -111,7 +112,8 @@ public sealed class ScenarioServer(IReadOnlyList<ServedModel> models, RunOptions
                         break;
                 }
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            // Past the memory bound the process ends, as every command does: asked again, it would search as far again.
+            catch (Exception e) when (e is not (OperationCanceledException or SearchBoundException))
             {
                 await Send(new JsonObject { ["id"] = id, ["op"] = "error", ["message"] = e.Message });
             }

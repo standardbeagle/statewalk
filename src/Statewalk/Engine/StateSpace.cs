@@ -434,9 +434,10 @@ public sealed class StateSpace
 
     /// <summary>Explores the model; with <paramref name="can"/>, only by the steps it lets through (what one binder is able to do).</summary>
     /// <param name="seen">Told now and then how many states were explored.</param>
-    /// <param name="bound">How much memory the search may hold; past it a <see cref="SearchBoundException"/> ends it.</param>
-    public static StateSpace Explore(Model.Model model, int limit = DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null, SearchBound? bound = null)
+    /// <exception cref="SearchBoundException">It needs more memory than <see cref="SearchBound.Current"/>.</exception>
+    public static StateSpace Explore(Model.Model model, int limit = DefaultLimit, Func<World, Step, bool>? can = null, Action<int>? seen = null)
     {
+        var bound = SearchBound.Current;
         var space = new StateSpace(model);
         space._known.Add(model.Initial, 0);
         space._found.Add((model.Initial, null, -1));
@@ -444,7 +445,7 @@ public sealed class StateSpace
         var orders = model.HasFollows ? new FollowOrders(model, limit) : null;
         for (var at = 0; at < space._found.Count; at++)
         {
-            bound?.Check(model, space._found.Count, at);
+            bound.Check(model, space._found.Count, at);
             var w = space._found[at].World;
             space.States.Add(w);
             space._out.Add(space.Edges.Count);
@@ -486,7 +487,7 @@ public sealed class StateSpace
                 }
                 space._to.Add(to);
                 // One state can have so many steps that asking once for each state would be too late.
-                bound?.Check(model, space._found.Count, at);
+                bound.Check(model, space._found.Count, at);
             }
             if (!any && !Semantics.Settled(model, w) && !Semantics.AtCapacity(model, w))
                 space.Violations.Add(new Violation("deadlock", "NoDeadlock", w, space.PathTo(w)));

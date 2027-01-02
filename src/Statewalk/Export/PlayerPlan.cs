@@ -214,8 +214,10 @@ public sealed class PlayerPlan(Model.Model model, bool joined)
         var parents = new Dictionary<DataNode, (DataNode From, Sent By)?> { [from] = null };
         var queue = new Queue<(DataNode Node, int Far)>([(from, 0)]);
         (Played Scenario, int At, DataNode Node, int Cost)? best = null;
+        var bound = SearchBound.Current;
         while (queue.TryDequeue(out var n) && (best == null || n.Far < best.Value.Cost))
         {
+            bound.Check(model, parents.Count, parents.Count - queue.Count - 1);
             foreach (var (scenario, at) in entries[n.Node])
                 if (n.Far + scenario.Steps.Count - at is var cost && (best == null || cost < best.Value.Cost)) best = (scenario, at, n.Node, cost);
             if (parents.Count >= SearchLimit) continue;

@@ -373,8 +373,10 @@ public sealed class Explainer
             }
             Add(start);
             var best = start;
+            var memory = SearchBound.Current;
             while (queue.TryDequeue(out var p, out _))
             {
+                memory.Check(_model, order, order - queue.Count - 1);
                 if (p.Used > best.Used) best = p;
                 if (p.Low >= _ended) return new GroupResult(_group, true, false, _events.Count, PathTo(p), []);
                 if (budget-- <= 0)

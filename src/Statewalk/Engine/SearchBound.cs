@@ -3,11 +3,29 @@ namespace Statewalk.Engine;
 /// <summary>
 /// How much memory the process may hold while it searches, in bytes. The state limit does not bound that: a state can have
 /// thousands of steps out of it, and each is kept. One bound serves every search of a command, since what the earlier ones
-/// found is still held. The searches it is given to run on one thread.
+/// found is still held: each search asks <see cref="Current"/>, so none runs without one and nobody has to hand it on.
 /// </summary>
 public sealed class SearchBound(long bytes)
 {
-    /// <summary>What this thread will have allocated when the bound can have been reached: until then there is nothing to measure.</summary>
+    private static readonly AsyncLocal<SearchBound?> s_current = new();
+
+    /// <summary>For a search outside of any command.</summary>
+    private static readonly Lazy<SearchBound> s_ofProcess = new(OfFreeMemory);
+
+    /// <summary>
+    /// The bound of the command that is running, on whichever thread it goes on: <see cref="Program.Main"/> sets it. Commands that run side by
+    /// side in one process, as in tests, each have their own.
+    /// </summary>
+    public static SearchBound Current
+    {
+        get => s_current.Value ?? s_ofProcess.Value;
+        set => s_current.Value = value;
+    }
+
+    /// <summary>
+    /// What the process will have allocated when the bound can have been reached: until then there is nothing to measure. Searches on several
+    /// threads may each write it, and each writes what holds for all of them.
+    /// </summary>
     private long _next;
 
     public long Bytes { get; } = bytes;
@@ -29,8 +47,8 @@ public sealed class SearchBound(long bytes)
     /// <param name="explored">How many of them it has looked at.</param>
     internal void Check(Model.Model model, int reached, int explored)
     {
-        var allocated = GC.GetAllocatedBytesForCurrentThread();
-        if (allocated < _next) return;
+        var allocated = GC.GetTotalAllocatedBytes();
+        if (allocated < Volatile.Read(ref _next)) return;
         var least = Bytes / 16;
         // With what is garbage by now, which is only worth collecting near the bound.
         var held = GC.GetTotalMemory(false);
@@ -40,7 +58,7 @@ public sealed class SearchBound(long bytes)
             held = GC.GetTotalMemory(false);
         }
         if (held > Bytes) throw new SearchBoundException(model.Name, Bytes, reached, explored);
-        _next = allocated + Math.Max(Bytes - held, least);
+        Volatile.Write(ref _next, allocated + Math.Max(Bytes - held, least));
     }
 }
 

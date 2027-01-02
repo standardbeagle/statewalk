@@ -154,6 +154,22 @@ public sealed class BatchTests : IDisposable
     }
 
     [Fact]
+    public async Task A_command_over_its_memory_bound_fails_alone()
+    {
+        var (timer, order, binders) = (Write("timer.kdl", Timer.Text), "samples/order/order.kdl", "samples/order/binders.kdl");
+        var grid = Write("grid.kdl", SameOutputTests.Grid(9));
+        var plan = Path.Combine(_dir, "plan.json");
+
+        var answers = await Batch(Line("plan", grid, "--out", plan, "--memory", "64m"), Line("plan", timer, "--out", plan), Line("gen", grid, "--out", _dir, "--memory", "64m", "--json"),
+            Line("place", order, "--binders", binders), Line("check", timer, "--out", _dir));
+
+        // No binder of the sample has run, which place reports as a failure.
+        Assert.Equal([4, 0, 4, 1, 0], answers.Select(a => a.Exit));
+        Assert.StartsWith("statewalk: grid: the search needs more memory than its bound of 64 MB; ", answers[0].Err);
+        Assert.Equal("memory", JsonNode.Parse(answers[2].Out)!["kind"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task It_takes_no_command_of_its_own_command_line()
     {
         var answer = await Alone("batch", "check");

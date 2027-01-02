@@ -29,6 +29,9 @@ public sealed class PageRun
 {
     private readonly Model.Model _model;
 
+    /// <summary>What the page is said to do, from wherever in the model. Searched for before a driver starts, as all else.</summary>
+    private readonly IReadOnlyList<string> _transitions;
+
     public PageDef Page { get; }
     public BinderDef Api { get; }
     public BinderDef Ui { get; }
@@ -51,6 +54,7 @@ public sealed class PageRun
             throw new ModelException([$"page '{page}': binder '{Ui.Name}' needs {string.Join(", ", lacks.Select(l => $"'{l}'"))}, and binder '{Api.Name}', which gets there, gives none"]);
         Both = BinderDef.Of($"{Api.Name}-{Ui.Name}", [new PartUse(Api, []), new PartUse(Ui, [])], model);
         Starts = [.. StartsOf(new BinderSpace(Api, model).Space)];
+        _transitions = [.. StateSpace.Explore(model).LocalTransitions().Where(t => model.Actions.Any(a => a.Machine == t.Machine && a.Name == t.Action && Page.Has(a))).Select(t => t.ToString())];
     }
 
     /// <summary>For each record and each state the page starts from, the nearest state of the whole that has it; what an earlier one shows, a later one does not repeat.</summary>
@@ -115,7 +119,7 @@ public sealed class PageRun
                 if (!rows.TryGetValue((row.Kind, row.What), out var known) || Better(row, known)) rows[(row.Kind, row.What)] = row;
         }
         // What a page is said to do and none of its starts leads to is a gap in the page's starts, so it is told.
-        foreach (var t in StateSpace.Explore(_model).LocalTransitions().Where(t => _model.Actions.Any(a => a.Machine == t.Machine && a.Name == t.Action && Page.Has(a))).Select(t => t.ToString()))
+        foreach (var t in _transitions)
             rows.TryAdd(("transition", t), new PlaceRow(PlaceReport.NotBindable, Ui.Name, "transition", t, "no state the page starts from leads there"));
         return new PageResult(Report(results, [.. rows.Values]), results, arriving.Elapsed, whole.Elapsed - arriving.Elapsed,
             // A state the product was not really in is not kept, and neither is one of a run that broke off.
