@@ -46,6 +46,7 @@ the same. A feed of your own that mirrors statewalk needs these packages too.
 | `statewalk testability <FILE\|DIR>... [--threshold N]` | Say how large each driver is and why the large ones are. See "Large drivers". |
 | `statewalk expand <model.kdl> [--variant NAME]` | Print the model, or that variant of it, as plain KDL with no `variant` in it and its browser steps written out. The text loads as a model by itself; comments are not kept. |
 | `statewalk contract <model.kdl>` | Print the public contract: per machine, observable states and their observation, data, actions with refusal codes, parameters and controls, roles with no route. |
+| `statewalk batch` | Run the commands on stdin one after another in this process. See "Several commands in one process". |
 | `statewalk --version` | Version and driver protocol version. |
 
 `run` options:
@@ -568,6 +569,32 @@ For each place the application should take over:
 - The places are signs found in the text; nothing is compiled. One can be harmless, and a large driver without any is listed as such.
 - What a driver moved into classes of its own is not in its size. Shared helpers that host or fake the application say the same about it.
 
+### Several commands in one process
+
+Nearly all the time of a small `check` is the start of the program. `statewalk batch` starts once and runs one command after another. Each line of stdin is a command line:
+
+```json
+{"args":["check","models/order.kdl","--json","--out","dir"]}
+```
+
+and is answered with one line on stdout:
+
+```json
+{"schema":"statewalk.batch/1","exitCode":0,"stdout":"…","stderr":"…"}
+```
+
+- `args` is what follows `statewalk` on a command line. `exitCode`, `stdout` and `stderr` are what that command gives as a process of its own. Both directions are UTF-8, also on Windows, where a command by itself writes in the
+  code page of the console.
+- The next line is read only when the one before it is answered, and no command affects the next. At the end of stdin it exits 0.
+- A usage, model or fault error is an answer with its exit code, and the process goes on. So is a line that is not such an object: exit 2.
+- `run`, `tlc`, `serve`, `spaces` and `batch` itself are answered with exit 2 and a message that names `batch`. Run them as processes of their own.
+- When the process ends without an answer (a stack overflow, no memory left), the command it was given last is the one that ended it. Run that one again by itself.
+- Relative paths start at the folder `batch` was started in.
+- `--memory` bounds the whole process, as always. What earlier commands left is collected first, so it does not count.
+- A statewalk without it answers `unknown command 'batch'` and exits 2.
+
+[performance.md](performance.md#many-small-checks) has what it saves.
+
 ## Memory of a search
 
 The state limit of 200,000 does not bound what `check` and `gen` hold: every step is kept, and with parameters that decide, one state can have thousands. So
@@ -963,6 +990,10 @@ One marked `fault=#true` has `"fault": true`. A model with an `eventually` has `
 An action with fairness has `"fair": "weak"` or `"strong"`, its own or its machine's.
 
 The text form marks anything the model does not state as `(not stated in the model)`.
+
+### `statewalk.batch/1`
+
+`exitCode`, `stdout` and `stderr` of one command, on one line. See "Several commands in one process".
 
 ### `statewalk.version/1`
 

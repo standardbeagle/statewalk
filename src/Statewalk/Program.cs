@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
@@ -110,6 +111,9 @@ public static class Program
           statewalk contract <model.kdl> [--variant NAME] [--json]
               Print, per machine, the observable states, the data, each action's refusal codes and
               parameters, the accessible controls and the roles with no route.
+          statewalk batch
+              Run one command after another in this process: each line of stdin, {"args":["check","model.kdl","--json"]},
+              is answered with a line of its exitCode, stdout and stderr. Not for run, tlc, serve and spaces.
           statewalk --version
 
         Exit codes: 0 pass, 1 failures, 2 model/scenario/usage error, 3 driver fault, or a tool could not run or a file not be read or written,
@@ -156,6 +160,7 @@ public static class Program
                 "serve" => await StoppableAsync(stop => ServeAsync(args[1..], stop)),
                 "explain" => Explain(args[1..]),
                 "testability" => TestabilityCmd(args[1..]),
+                "batch" => BatchCmd(args[1..]),
                 _ => throw new UsageException($"unknown command '{args[0]}'\n{Usage}"),
             };
         }
@@ -216,6 +221,20 @@ public static class Program
     {
         try { write(); }
         catch (IOException) { }
+    }
+
+    private static int BatchCmd(string[] argv)
+    {
+        if (Args.Parse(argv, []).Positional.Count > 0) throw new UsageException("batch takes its commands from stdin, one line each");
+        var utf8 = new UTF8Encoding(false);
+        using var input = new StreamReader(Console.OpenStandardInput(), utf8);
+        using var output = new StreamWriter(Console.OpenStandardOutput(), utf8);
+        new Batch(args => Main(args).GetAwaiter().GetResult(), (args, why) =>
+        {
+            _json = args.Contains("--json");
+            return Error(ExitInput, "usage", why, []);
+        }).Run(input, output);
+        return ExitPass;
     }
 
     private sealed class UsageException(string message) : Exception(message);

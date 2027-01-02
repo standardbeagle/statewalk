@@ -5,7 +5,7 @@ using Statewalk.Bench;
 using Statewalk.Driver;
 
 // What statewalk takes, against the least the same work can take on the same machine at the same moment (docs/performance.md).
-//   dotnet run --project bench/Statewalk.Bench -c Release [-- [--runs N] [--only check|gen|run] [--tool PATH] [--large N]]
+//   dotnet run --project bench/Statewalk.Bench -c Release [-- [--runs N] [--only check|gen|run|batch] [--tool PATH] [--large N]]
 // The other commands are the programs it starts: the bare ones that are the limits, and the driver.
 switch (args.FirstOrDefault())
 {

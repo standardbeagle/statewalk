@@ -9,7 +9,7 @@ How long `check`, `gen` and `run` take, against the least the same work can take
 dotnet run --project bench/Statewalk.Bench -c Release
 ```
 
-It prints the time achieved, the limit, and the limit divided by the time achieved. `--only check|gen|run` measures one command, `--runs N` sets how often each is
+It prints the time achieved, the limit, and the limit divided by the time achieved. `--only check|gen|run|batch` measures one command, `--runs N` sets how often each is
 timed (5), `--large N` the size of the large model (8 instances, 4^8 states), and `--tool PATH` times another build, such as an older one or an installed one. Without `--tool` it publishes this checkout's, which is compiled ahead
 of time as the packages for most platforms are ([below](#compiled-ahead-of-time)).
 
@@ -83,6 +83,19 @@ The packages, as version 1.11.0 would be:
 | `Statewalk.linux-arm64`, `.linux-musl-arm64`, `.win-arm64`, `.osx-arm64` | 1,992, 1,993, 2,019, 1,990 |
 
 An install downloads `Statewalk` and one of the others: up to 2.2 MB instead of 0.8. `Statewalk.any` is larger than the old package because statewalk itself grew in between.
+
+## Many small checks
+
+20 checks of `samples/timer/timer.kdl`, one after another (`--only batch --runs 7`):
+
+| | ms |
+| --- | ---: |
+| 20 processes | 1450 |
+| one `statewalk batch` ([cli.md](cli.md), "Several commands in one process") | 98 |
+| one check by itself | 70 |
+
+So a check after the first takes about 1.5 ms instead of 70. Measured 2027-01-01 with the build compiled ahead of time, on an AMD Ryzen 9 9955HX (4 cores booked of a shared machine, at a load of about 7 on its 32
+threads), Linux, .NET 10.0.16. The shortest of 7 runs each.
 
 ## Profiles
 
